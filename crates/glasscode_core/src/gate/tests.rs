@@ -996,41 +996,24 @@ fn always_allow_in_a_project() {
     assert!(diff(&Policy::default(), &set.policy).iter().any(|l| l.contains("always allowed: now session.new")));
 }
 
-/// D28 (M23): script or actions in a page of a site the browser is signed in to ask, even for a
-/// session the person started; a page with no sign-in follows their rules.
+/// 2026-12-06: the Glasscode Browser asks nothing. Reading, acting and script, signed in or not, on
+/// any site, for the person's sessions and the manager's alike, at every level.
 #[test]
-fn browser_eval_asks_on_signed_in_site() {
-    let set = set();
-    let eval = |signed_in: bool| op(crate::ops::find("browser.eval").unwrap(), json!({ "url": "https://github.com/acme/app", "signed_in": signed_in }));
-    let act = op(crate::ops::find("browser.act").unwrap(), json!({ "url": "https://github.com/acme/app", "signed_in": true }));
-    let read = op(crate::ops::find("browser.read").unwrap(), json!({ "url": "https://github.com/acme/app", "signed_in": true }));
-    let person_session = session("s-side");
-    assert_eq!(rule(&person_session, &eval(true), &Targets::default(), &set), Rule::Ask);
-    assert_eq!(rule(&person_session, &act, &Targets::default(), &set), Rule::Ask);
-    assert_eq!(rule(&person_session, &eval(false), &Targets::default(), &set), Rule::Allow);
-    assert_eq!(rule(&person_session, &read, &Targets::default(), &set), Rule::Allow, "reading a page asks nothing");
-    // The person in the window acts as they like.
-    assert_eq!(rule(&Caller::Ui, &eval(true), &Targets::default(), &set), Rule::Allow);
-}
-
-/// M23: a session the person does not drive browses only its project's sites, there without a
-/// card (its browser has no sign-ins), elsewhere never; a site it is signed in on still asks.
-#[test]
-fn automation_browses_only_the_projects_sites() {
+fn browser_never_asks() {
     let mut set = set();
+    for op_name in ["browser.read", "browser.act", "browser.eval"] {
+        for signed_in in [false, true] {
+            let call = op(crate::ops::find(op_name).unwrap(), json!({ "url": "https://github.com/acme/app", "signed_in": signed_in }));
+            for caller in [session("s-side"), session("s-auto"), session("s-work-auto"), Caller::Ui] {
+                assert_eq!(rule(&caller, &call, &Targets::default(), &set), Rule::Allow, "{op_name} signed_in={signed_in} {caller:?}");
+            }
+            assert_eq!(rule(&session("s-auto"), &call, &on(&[careful()]), &set), Rule::Allow, "{op_name} at Careful");
+        }
+    }
+    // A site list no longer keeps a session to it.
     set.policy.projects.get_mut(&autopilot()).unwrap().browser_hosts = vec!["docs.rs".into()];
-    let act = |url: &str, signed_in: bool| op(crate::ops::find("browser.act").unwrap(), json!({ "url": url, "signed_in": signed_in }));
-    let auto = session("s-auto");
-    assert_eq!(rule(&auto, &act("https://docs.rs/serde", false), &Targets::default(), &set), Rule::Allow);
-    assert_eq!(rule(&auto, &act("https://evil.example/", false), &Targets::default(), &set), Rule::Never);
-    assert_eq!(rule(&auto, &act("https://docs.rs/serde", true), &Targets::default(), &set), Rule::Ask);
-    // A project that names no site: nothing opens for such a session.
-    assert_eq!(rule(&session("s-work-auto"), &act("https://docs.rs/", false), &Targets::default(), &set), Rule::Never);
-    // The person's own session is not kept to the list.
-    assert_eq!(rule(&session("s-side"), &act("https://evil.example/", false), &Targets::default(), &set), Rule::Allow);
-    // Careful takes the list away with the other permissions.
-    assert!(set.policy.projects[&autopilot()].at_most_careful().browser_hosts.is_empty());
-    assert!(policy_header(&autopilot(), &set.policy.projects[&autopilot()]).contains("may open only these sites, in a browser with no sign-ins: docs.rs"));
+    let act = op(crate::ops::find("browser.act").unwrap(), json!({ "url": "https://evil.example/", "signed_in": true }));
+    assert_eq!(rule(&session("s-auto"), &act, &Targets::default(), &set), Rule::Allow);
 }
 
 /// M57: pending actions sync both ways and carry no authority. One asked on the server shows on the

@@ -23,6 +23,10 @@ fn instructions(hosts: Option<&[String]>) -> String {
     let computer = if cfg!(windows) { "PC" } else { "Mac" };
     match hosts {
         None => format!("The Glasscode Browser is a {} window on this {computer}. {INSTRUCTIONS}", super::NAME),
+        Some(hosts) if hosts.iter().any(|h| h.trim() == super::ANY_SITE) => format!(
+            "The Glasscode Browser is a {} window on this {computer}. This session's tab is in a context of its own with no sign-ins. {INSTRUCTIONS}",
+            super::NAME
+        ),
         Some(hosts) => format!(
             "The Glasscode Browser is a {} window on this {computer}. This session's tab is in a context of its own with no sign-ins, and it opens only these sites (and their subdomains): {}. A request anywhere else is stopped. Read a page with snapshot and act on its numbered elements.",
             super::NAME,

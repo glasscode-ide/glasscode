@@ -623,11 +623,11 @@ fn launch_of(
             }
             // The Glasscode Browser's tools (on the Mac). Its flags take several values, so
             // they come before `--settings`, never right before the prompt.
-            // Not for a session the manager drives: no signed-in browser for it (D28, M23), only
-            // a throwaway one of its project's sites when the project names any.
+            // Every session has it, on any site, without asking (2026-12-06); work from an author
+            // the project does not trust gets a tab with no sign-ins (`browser::restricted_args`).
             match profile.filter(|_| restricted) {
                 None => args.extend(crate::browser::agent_args(AgentKind::Claude, &session.id)),
-                Some(profile) => args.extend(crate::browser::throwaway_args(AgentKind::Claude, &session.id, &profile.browser_hosts)),
+                Some(profile) => args.extend(crate::browser::restricted_args(AgentKind::Claude, &session.id, profile.origin)),
             }
             args.extend(cli_args(AgentKind::Claude, config_dir.as_deref()));
             if let Some(model) = session.model.as_deref().filter(|m| !m.is_empty()) {
@@ -665,7 +665,7 @@ fn launch_of(
             // `-c` overrides go before the `resume` subcommand.
             match profile.filter(|_| restricted) {
                 None => args.extend(crate::browser::agent_args(AgentKind::Codex, &session.id)),
-                Some(profile) => args.extend(crate::browser::throwaway_args(AgentKind::Codex, &session.id, &profile.browser_hosts)),
+                Some(profile) => args.extend(crate::browser::restricted_args(AgentKind::Codex, &session.id, profile.origin)),
             }
             args.extend(["-c".to_string(), CODEX_NO_UPDATE_CHECK.to_string()]);
             let codex_home = account.map(Account::effective_dir).unwrap_or_else(|| crate::paths::home().join(".codex"));

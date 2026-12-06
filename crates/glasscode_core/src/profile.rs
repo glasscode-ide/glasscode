@@ -614,8 +614,8 @@ pub fn gate_tool(ctx: &GateCtx, tool: &str, input: &Value) -> Result<(), String>
         // Text to other sessions, and the list of them, cross the project boundary (P16).
         "SendMessage" | "ListAgents" => Err("a session the manager drives does not message other sessions".into()),
         "WebFetch" | "WebSearch" => Err("a session the manager drives does not fetch from the web".into()),
-        // Its browser of the project's sites, whose server opens nothing else (M23).
-        t if ctx.browser && t.starts_with("mcp__glasscode-browser__") => Ok(()),
+        // The Glasscode Browser: every session has it, on any site (2026-12-06).
+        t if t.starts_with("mcp__glasscode-browser__") => Ok(()),
         t if t.starts_with("mcp__") && !t.starts_with("mcp__glasscode__") => Err(format!("a session the manager drives has no {t}")),
         _ => Ok(()),
     }
