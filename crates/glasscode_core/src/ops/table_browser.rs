@@ -1,7 +1,7 @@
 //! The Glasscode Browser's ops (M23, D28): what a session's browser tool does, asked of the gate
 //! by the browser's MCP server before each call (`browser::mcp`). Reading a page, acting in it
-//! (click, type, press, select), and running script in it; acting and script on a site the browser
-//! is signed in to ask the person. They come with the v2 engine; with v1 the browser works as
+//! (click, type, press, select), and running script in it. The gate allows all three for every
+//! session on any site, signed in or not (2026-12-06). They come with the v2 engine; with v1 the browser works as
 //! before.
 
 use super::spec::{ArgKind, ArgSpec, At, EffectClass, Noun, OpGroup, OpHost, OpSpec, Retry, Undo};
@@ -13,8 +13,8 @@ const URL: ArgSpec = ArgSpec { name: "url", kind: ArgKind::Word, required: true,
 const SIGNED_IN: ArgSpec = ArgSpec { name: "signed_in", kind: ArgKind::Switch, help: "the browser holds the person's sign-in for the site", at: At::Flag(&["signed-in"]), ..ArgSpec::OPTION };
 
 /// Acting and script. Their v1 kind is Board's, which Settings › Permissions allows by default, so
-/// that a session the person started works its tab as it always did; a signed-in site asks (the
-/// gate), and the manager's sessions have no browser at all.
+/// that a session the person started works its tab as it always did; the gate allows them for
+/// every session anyway.
 const ACT: OpSpec = OpSpec { group: OpGroup::Browser, effect: EffectClass::Outward, retry: Retry::AtMostOnce, undo: Undo::None, host: OpHost::Window, kind_v1: Kind::Board, v2_only: true, args: &[URL, SIGNED_IN], ..OpSpec::READ };
 
 pub(super) const OPS: &[OpSpec] = &[

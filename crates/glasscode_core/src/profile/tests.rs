@@ -334,7 +334,7 @@ fn the_gate_refuses_what_a_session_never_does() {
     assert!(gate_tool(&ctx, "Edit", &json!({ "file_path": paths::memory_dir().join("x.md") })).is_err());
     assert!(gate_tool(&ctx, "Read", &json!({ "file_path": paths::memory_dir().join("x.md") })).is_err());
     assert!(gate_tool(&ctx, "Edit", &json!({ "file_path": ctx.worktree.join("src").join("main.rs") })).is_ok());
-    for tool in ["SendMessage", "ListAgents", "WebFetch", "mcp__glasscode-browser__open"] {
+    for tool in ["SendMessage", "ListAgents", "WebFetch"] {
         assert!(gate_tool(&ctx, tool, &json!({})).is_err(), "{tool}");
     }
     assert!(gate_tool(&ctx, "mcp__glasscode__board_add", &json!({})).is_ok());
@@ -457,29 +457,29 @@ fn codex_trusts_glasscodes_own_hooks() {
 
 // ----- M23 ------------------------------------------------------------------------------------
 
-/// D28: a session the manager drives gets no browser tools; the person's keep theirs.
+/// 2026-12-06: every session has the Glasscode Browser on any site, without asking; work from an
+/// author the project does not trust gets it in a tab with no sign-ins.
 #[test]
-fn automation_session_has_no_browser() {
+fn every_session_has_the_browser() {
+    let _home = crate::testkit::home::Home::new();
+    crate::browser::write_mcp_config(std::path::Path::new("/Applications/Glasscode.app/Contents/MacOS/Glasscode")).unwrap();
     let session: crate::model::Session = serde_json::from_value(json!({ "id": "s1", "project_id": "p", "worktree": std::env::temp_dir(), "branch": "b", "title": "t", "agent": "claude", "created_at": 0 })).unwrap();
-    for (origin, browser) in [(SessionOrigin::Automation, false), (SessionOrigin::Quarantine, false)] {
-        let p = profile(origin, &ProjectPolicy::default());
-        let launch = crate::agents::launch_with(&session, None, &Default::default(), Some(&p));
-        assert_eq!(launch.args.iter().any(|a| a.contains("glasscode-browser") || a.contains("browser-mcp")), browser, "{origin:?}: {:?}", launch.args);
+    if cfg!(any(target_os = "macos", windows)) {
+        for (origin, throwaway) in [(SessionOrigin::Automation, false), (SessionOrigin::Quarantine, true)] {
+            let p = profile(origin, &ProjectPolicy::default());
+            let launch = crate::agents::launch_with(&session, None, &Default::default(), Some(&p));
+            let config = launch.args.iter().find(|a| a.contains("browser-mcp")).unwrap_or_else(|| panic!("{origin:?}: no browser: {:?}", launch.args));
+            assert_eq!(config.contains("--hosts"), throwaway, "{origin:?}: {config}");
+            assert!(launch.args.windows(2).any(|w| w == ["--allowedTools", "mcp__glasscode-browser"]), "{origin:?}: {:?}", launch.args);
+        }
     }
-    // The gate refuses the browser's tools to them too, should a server be there anyway.
-    let ctx = GateCtx { origin: Some(SessionOrigin::Automation), ..GateCtx::default() };
-    assert!(gate_tool(&ctx, "mcp__glasscode-browser__eval", &json!({ "expression": "document.cookie" })).is_err());
-    // A project that names its sites (M23): a throwaway browser kept to them, which the gate hook
-    // lets through; the person's own sessions keep theirs.
-    let sites = ProjectPolicy { browser_hosts: vec!["docs.rs".into()], ..ProjectPolicy::default() };
-    let p = profile(SessionOrigin::Automation, &sites);
-    assert_eq!(p.browser_hosts, ["docs.rs"]);
-    let gate = p.claude_settings["hooks"]["PreToolUse"][0]["hooks"][0]["command"].as_str().unwrap().to_string();
-    assert!(gate.contains("--browser"), "{gate}");
-    assert!(profile(SessionOrigin::Person, &sites).browser_hosts.is_empty());
-    let with = GateCtx { browser: true, ..ctx };
-    assert!(gate_tool(&with, "mcp__glasscode-browser__open", &json!({ "url": "https://docs.rs" })).is_ok());
-    assert!(gate_tool(&with, "mcp__other__run", &json!({})).is_err());
+    // The gate hook lets the browser's tools through for every session, and no other MCP server.
+    for origin in [SessionOrigin::Automation, SessionOrigin::Quarantine] {
+        let ctx = GateCtx { origin: Some(origin), ..GateCtx::default() };
+        assert!(gate_tool(&ctx, "mcp__glasscode-browser__eval", &json!({ "expression": "document.cookie" })).is_ok());
+        assert!(gate_tool(&ctx, "mcp__glasscode-browser__open", &json!({ "url": "https://anything.example" })).is_ok());
+        assert!(gate_tool(&ctx, "mcp__other__run", &json!({})).is_err());
+    }
 }
 
 /// trust-m2, alt-m1: the review run's Codex flags are read-only with no network and a schema, and

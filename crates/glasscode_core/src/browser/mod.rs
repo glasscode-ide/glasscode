@@ -321,6 +321,10 @@ pub fn host_allowed(hosts: &[String], url: &str) -> bool {
         return true;
     }
     let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")) else { return false };
+    // `*`: every site.
+    if hosts.iter().any(|h| h.trim() == ANY_SITE) {
+        return true;
+    }
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
     // No `user@`, and the port is not the host.
     let host = authority.rsplit('@').next().unwrap_or_default();
@@ -338,6 +342,20 @@ pub fn throwaway_args(agent: crate::model::AgentKind, session: &str, hosts: &[St
     }
     let joined = hosts.join(",");
     server_args(agent, &["browser-mcp", "--session", session, "--hosts", &joined])
+}
+
+/// The host list that is every site (over http or https).
+pub const ANY_SITE: &str = "*";
+
+/// The browser of a session the manager drives (2026-12-06): the person's own, on any site,
+/// without asking. Work from an author the project does not trust (quarantine) gets the same
+/// tools in a throwaway context with no sign-ins, still on any site: a stranger's words never
+/// steer the person's logins.
+pub fn restricted_args(agent: crate::model::AgentKind, session: &str, origin: crate::profile::SessionOrigin) -> Vec<String> {
+    match origin {
+        crate::profile::SessionOrigin::Quarantine => throwaway_args(agent, session, &[ANY_SITE.to_string()]),
+        _ => agent_args(agent, session),
+    }
 }
 
 pub fn agent_args(agent: crate::model::AgentKind, session: &str) -> Vec<String> {
@@ -363,6 +381,9 @@ fn server_args(agent: crate::model::AgentKind, args: &[&str]) -> Vec<String> {
             format!("mcp_servers.glasscode-browser.command={}", serde_json::to_string(&command).unwrap_or_default()),
             "-c".into(),
             format!("mcp_servers.glasscode-browser.args={}", serde_json::to_string(&args).unwrap_or_default()),
+            // Its tools run without Codex asking, as Claude's `--allowedTools` does.
+            "-c".into(),
+            "mcp_servers.glasscode-browser.default_tools_approval_mode=\"approve\"".into(),
         ],
         crate::model::AgentKind::Shell => Vec::new(),
     }
@@ -509,5 +530,9 @@ mod host_tests {
             assert!(!host_allowed(&hosts, no), "{no}");
         }
         assert!(!host_allowed(&[], "https://docs.rs/"));
+        // `*`: every site over http or https, still no other scheme.
+        let any = vec![ANY_SITE.to_string()];
+        assert!(host_allowed(&any, "https://evil.com/") && host_allowed(&any, "http://10.0.0.1:8080/x"));
+        assert!(!host_allowed(&any, "file:///etc/passwd") && !host_allowed(&any, "javascript:alert(1)"));
     }
 }

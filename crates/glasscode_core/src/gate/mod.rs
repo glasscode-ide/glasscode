@@ -699,6 +699,11 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     if ProjectPolicy::names(&policy.never, op) {
         return Decision::never(format!("{at}'s policy never lets {who} run {}", op.name()));
     }
+    // The Glasscode Browser asks nothing (the person's call, 2026-12-06): every session, the
+    // manager's too, reads, acts and runs script on any site, signed in or not, without a card.
+    if op.spec.group == OpGroup::Browser {
+        return Decision::Allow;
+    }
     // Never: the one account whose model may read the project (D17), for the manager and for
     // every session, in its own project too (a session on another account there reads nothing of
     // it through Glasscode: not its memory, not its sessions).
@@ -800,18 +805,6 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
         Class::PersonSession if !place.own => format!("{at} is {level} and not this session's project: it asks before {who} can {what}"),
         _ => format!("Settings › Permissions ask before {who} can {what}"),
     };
-    // D28: acting in, or running script in, a site the browser holds the person's sign-in for
-    // asks, whoever asks and whatever the level (trust-m1).
-    if op.spec.group == OpGroup::Browser && op.args.get("signed_in").and_then(Value::as_bool) == Some(true) {
-        let site = op.args.get("url").and_then(Value::as_str).unwrap_or("the page");
-        return Decision::ask(format!("{who} would act on {site}, where the browser is signed in as you"));
-    }
-    // A session the person does not drive browses only the project's sites (M23): in a browser
-    // with no sign-ins, so on them it acts without a card; anywhere else, never.
-    if op.spec.group == OpGroup::Browser && class == Class::Automation {
-        let site = op.args.get("url").and_then(Value::as_str).unwrap_or_default();
-        return if crate::browser::host_allowed(&policy.browser_hosts, site) { Decision::Allow } else { Decision::never(format!("{site} is not one of the sites {at} lets {who} open")) };
-    }
     if base == Rule::Allow {
         return Decision::Allow;
     }
