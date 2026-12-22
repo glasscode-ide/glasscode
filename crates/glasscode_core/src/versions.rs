@@ -324,11 +324,13 @@ impl CliStatus {
     fn claude_is_npm(&self) -> bool {
         // On Windows the copy on PATH is npm's `claude.cmd` in its global folder (by default
         // `AppData\Roaming\npm`), not a file below `node_modules`; the native installer gives a
-        // `claude.exe` (in `.local\bin`). A Unix path has no `.cmd`.
-        self.path
-            .as_ref()
-            .map(|p| p.to_string_lossy().contains("node_modules") || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")))
-            .unwrap_or(false)
+        // `claude.exe` (in `.local\bin`). A Unix path has no `.cmd`. On a Mac the copy on PATH is
+        // npm's link (`/opt/homebrew/bin/claude`) into `node_modules`: the file it leads to says
+        // which install it is, so an update does not go to the native installer's second copy.
+        self.path.as_ref().is_some_and(|p| {
+            let target = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
+            target.to_string_lossy().contains("node_modules") || p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd"))
+        })
     }
 
     pub fn is_ok(&self) -> bool {
@@ -484,8 +486,20 @@ pub fn check(env: &HashMap<String, String>) -> Vec<CliStatus> {
 /// Every argument list Glasscode builds for `agent`'s CLI, each a call site's (its id in
 /// `cli-flags.json`) with the arguments it passes: sessions in every mode, under no profile and
 /// under each origin's, the headless run, and the manager's brain. The values are stand-ins; the
-/// options and subcommands are what Glasscode passes.
+/// options and subcommands are what Glasscode passes. The files the lists name are in the system's
+/// temporary folder and need not exist: for reading the flags only.
 pub fn argument_lists(agent: crate::model::AgentKind) -> Vec<(&'static str, Vec<String>)> {
+    argument_lists_in(agent, &std::env::temp_dir())
+}
+
+/// The files the argument lists name (the brain's settings, MCP config and instructions, the
+/// headless run's schema), with stand-in contents a CLI takes.
+const STAND_IN_FILES: [(&str, &str); 4] = [("s.json", "{}"), ("mcp.json", r#"{"mcpServers":{}}"#), ("i.md", ""), ("schema.json", r#"{"type":"object"}"#)];
+
+/// [`argument_lists`] with the files they name in `files`: the argument contract writes them
+/// there first ([`STAND_IN_FILES`]), since a CLI may refuse a file that is not there before it
+/// answers `--version` (Claude 2.1.328 does, for `--settings`).
+pub fn argument_lists_in(agent: crate::model::AgentKind, files: &std::path::Path) -> Vec<(&'static str, Vec<String>)> {
     use crate::model::{AgentKind, Session};
     use crate::profile::{ProfileFacts, SessionOrigin};
     let modes: &[Option<&str>] = match agent {
@@ -518,7 +532,7 @@ pub fn argument_lists(agent: crate::model::AgentKind) -> Vec<(&'static str, Vec<
             }
         }
     }
-    let headless = crate::profile::headless_profile(crate::profile::HeadlessKind::AutoReview, agent, &serde_json::json!({ "type": "object" }), &std::env::temp_dir().join("schema.json"), &std::env::temp_dir().join("answer.txt"));
+    let headless = crate::profile::headless_profile(crate::profile::HeadlessKind::AutoReview, agent, &serde_json::json!({ "type": "object" }), &files.join("schema.json"), &files.join("answer.txt"));
     match agent {
         AgentKind::Claude => {
             out.push(("agents::headless claude", crate::agents::headless_args(agent, &headless)));
@@ -544,19 +558,18 @@ pub fn argument_lists(agent: crate::model::AgentKind) -> Vec<(&'static str, Vec<
         brain_env: Vec::new(),
         resume: None,
     };
-    let tmp = std::env::temp_dir();
     for lane in [crate::caller::Lane::Chat, crate::caller::Lane::Wake] {
         let spec = brain(lane);
         match agent {
             AgentKind::Claude => {
-                let files = crate::runtime::claude::Files { mcp: tmp.join("mcp.json"), settings: tmp.join("s.json") };
+                let files = crate::runtime::claude::Files { mcp: files.join("mcp.json"), settings: files.join("s.json") };
                 for resume in [false, true] {
                     out.push(("runtime::claude args", crate::runtime::claude::args(&spec, &files, "00000000-0000-4000-8000-000000000000", resume)));
                 }
             }
             _ => {
                 for thread in [None, Some("00000000-0000-4000-8000-000000000000")] {
-                    out.push(("runtime::codex args", crate::runtime::codex::args(&spec, &tmp.join("i.md"), thread)));
+                    out.push(("runtime::codex args", crate::runtime::codex::args(&spec, &files.join("i.md"), thread)));
                 }
             }
         }
@@ -612,7 +625,13 @@ pub fn argument_contract(agent: crate::model::AgentKind, program: &std::path::Pa
         Err(err) => return Err(vec![format!("no scratch folder for the probes: {err}")]),
     };
     let home_var = if agent == crate::model::AgentKind::Codex { "CODEX_HOME" } else { "CLAUDE_CONFIG_DIR" };
-    for (site, args) in argument_lists(agent) {
+    // The files the lists name, there for real: a missing one is not the CLI refusing an argument.
+    let files = scratch.path().join("stand-ins");
+    let written = std::fs::create_dir_all(&files).and_then(|()| STAND_IN_FILES.iter().try_for_each(|(name, text)| std::fs::write(files.join(name), text)));
+    if let Err(err) = written {
+        return Err(vec![format!("no stand-in files for the probes: {err}")]);
+    }
+    for (site, args) in argument_lists_in(agent, &files) {
         let probe = probe_of(agent, &args);
         let out = crate::sys::command(program).args(&probe).envs(env).env(home_var, scratch.path()).env("DISABLE_AUTOUPDATER", "1").stdin(std::process::Stdio::null()).output();
         match out {
@@ -648,6 +667,27 @@ mod contract_home_tests {
             assert!(homes.iter().all(|h| h == &homes[0] && h.contains("glasscode-cli-contract-")), "{name}: {homes:?}");
             assert!(!std::path::Path::new(&homes[0]).exists(), "{name}: the scratch folder is gone after");
         }
+    }
+
+    /// Claude 2.1.328 refuses a `--settings` file that is not there before it answers `--version`,
+    /// so the contract said every new version refuses the brain's lists. The files the lists name
+    /// are there for the probes, so only an argument the CLI does not take fails.
+    #[test]
+    fn the_files_the_lists_name_are_there() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let cli = dir.path().join("claude");
+        // Settings as JSON on the command line (a session's) or a file that is there (the brain's).
+        let script = "#!/bin/sh\nwhile [ $# -gt 0 ]; do\n  if [ \"$1\" = --settings ]; then\n    case \"$2\" in '{'*) ;; *) [ -f \"$2\" ] || { echo \"Error: Settings file not found: $2\" >&2; exit 1; } ;; esac\n  fi\n  shift\ndone\n";
+        std::fs::write(&cli, script).unwrap();
+        std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The stand-in refuses a missing file, as Claude does.
+        let missing = std::process::Command::new(&cli).args(["--settings", &dir.path().join("none.json").to_string_lossy(), "--version"]).output().unwrap();
+        assert!(!missing.status.success());
+        let env: HashMap<String, String> = [("PATH".to_string(), "/usr/bin:/bin".to_string())].into();
+        let result = argument_contract(crate::model::AgentKind::Claude, &cli, &env);
+        assert!(result.is_ok(), "{result:?}");
+        assert!(argument_lists(crate::model::AgentKind::Claude).iter().any(|(site, args)| *site == "runtime::claude args" && args.iter().any(|a| a == "--settings")), "the brain's lists name a settings file");
     }
 }
 
@@ -790,6 +830,32 @@ mod tests {
         // The Mac as before: below `node_modules` is npm, `.local/bin` is the native installer.
         assert!(at("/opt/homebrew/lib/node_modules/@anthropic-ai/claude-code/cli.js").claude_is_npm());
         assert!(!at("/Users/dev/.local/bin/claude").claude_is_npm());
+    }
+
+    /// The copy on PATH is npm's link (`/opt/homebrew/bin/claude`) into `node_modules`: an update
+    /// installs with npm, not with `claude install`, whose copy lands where PATH does not lead.
+    #[cfg(unix)]
+    #[test]
+    fn claude_on_path_through_npms_link_is_npm() {
+        let dir = tempfile::tempdir().unwrap();
+        let at = |path: PathBuf| CliStatus { path: Some(path), ..claude(Some("2.1.328"), Some("2.1.355")) };
+        let package = dir.path().join("lib/node_modules/@anthropic-ai/claude-code/bin");
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("claude.exe"), "").unwrap();
+        std::fs::create_dir_all(dir.path().join("bin")).unwrap();
+        let link = dir.path().join("bin/claude");
+        std::os::unix::fs::symlink("../lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe", &link).unwrap();
+        let npm = at(link);
+        assert!(npm.claude_is_npm());
+        assert_eq!(npm.install_latest_command(), "npm install -g @anthropic-ai/claude-code@latest");
+        // The native installer's link leads to its own versions folder.
+        let versions = dir.path().join(".local/share/claude/versions");
+        std::fs::create_dir_all(&versions).unwrap();
+        std::fs::write(versions.join("2.1.355"), "").unwrap();
+        std::fs::create_dir_all(dir.path().join(".local/bin")).unwrap();
+        let native = dir.path().join(".local/bin/claude");
+        std::os::unix::fs::symlink(versions.join("2.1.355"), &native).unwrap();
+        assert!(!at(native).claude_is_npm());
     }
 
     #[test]
