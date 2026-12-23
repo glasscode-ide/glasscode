@@ -409,41 +409,15 @@ impl TerminalView {
 
     /// Visible text plus scrollback, used for handoff summaries and search.
     pub fn text_tail(&self, max_lines: usize) -> String {
-        self.tail(max_lines, false, false)
+        grid_tail(&self.term.lock(), max_lines, false)
     }
 
     /// For reading what is typed in a program's input box: rows the terminal wrapped (a line
-    /// longer than the screen is wide) joined back into one, and dimmed text (a suggestion the
-    /// program shows in an empty box) left out.
+    /// longer than the screen is wide) joined back into one, dimmed text (a suggestion the
+    /// program shows in an empty box) left out, and nothing right of where the box's rules end
+    /// on its rows: Claude draws its companion (`/buddy`) there, beside the box.
     pub fn text_tail_typed(&self, max_lines: usize) -> String {
-        self.tail(max_lines, true, true)
-    }
-
-    fn tail(&self, max_lines: usize, unwrap: bool, skip_dim: bool) -> String {
-        let term = self.term.lock();
-        let grid = term.grid();
-        let top = grid.topmost_line().0;
-        let bottom = grid.bottommost_line().0;
-        let start = (bottom - max_lines as i32 + 1).max(top);
-        let mut out = String::new();
-        for line in start..=bottom {
-            let row = &grid[Line(line)];
-            let mut text = String::new();
-            for col in 0..grid.columns() {
-                let cell = &row[Column(col)];
-                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    text.push(if skip_dim && cell.flags.contains(Flags::DIM) { ' ' } else { cell.c });
-                }
-            }
-            let wrapped = unwrap && grid.columns() > 0 && row[Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE);
-            if wrapped {
-                out.push_str(&text);
-            } else {
-                out.push_str(text.trim_end());
-                out.push('\n');
-            }
-        }
-        out
+        grid_tail(&self.term.lock(), max_lines, true)
     }
 
     fn set_size(&mut self, size: GridSize) {
@@ -805,6 +779,125 @@ fn unwrap_lines(text: &str, cols: usize) -> String {
         }
     }
     out
+}
+
+/// The last `max_lines` rows of `term` as text, a line each ([`TerminalView::text_tail`]), or
+/// read as a program's input box is read (`typed`, [`TerminalView::text_tail_typed`]).
+fn grid_tail<T>(term: &Term<T>, max_lines: usize, typed: bool) -> String {
+    let grid = term.grid();
+    let top = grid.topmost_line().0;
+    let bottom = grid.bottommost_line().0;
+    let start = (bottom - max_lines as i32 + 1).max(top);
+    let columns = grid.columns();
+    // The input box's rows (its two rules and what is between them), and its last column.
+    let rows: Vec<i32> = (start..=bottom).collect();
+    let input_box = typed.then(|| input_box_span(rows.iter().map(|&line| (0..columns).map(move |col| grid[Line(line)][Column(col)].c)))).flatten();
+    let mut out = String::new();
+    for (i, &line) in rows.iter().enumerate() {
+        let row = &grid[Line(line)];
+        // Right of the box on its rows is not the box: Claude's companion sits there.
+        let last = match input_box {
+            Some((first, end, last)) if (first..=end).contains(&i) => last + 1,
+            _ => columns,
+        };
+        let mut text = String::new();
+        for col in 0..last {
+            let cell = &row[Column(col)];
+            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                text.push(if typed && cell.flags.contains(Flags::DIM) { ' ' } else { cell.c });
+            }
+        }
+        let wrapped = typed && columns > 0 && row[Column(columns - 1)].flags.contains(Flags::WRAPLINE);
+        if wrapped {
+            out.push_str(&text);
+        } else {
+            out.push_str(text.trim_end());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Where a program's input box is among `rows` (each row's characters, a cell each): the indexes
+/// of its two rules (the last two rows with a rule of `─` at least 20 long) and the last column the
+/// box takes, where the shorter of its rules ends. Claude Code 2.1.355 draws its companion
+/// (`/buddy`) right of the box on the same rows, in a colour of its own, not dimmed.
+fn input_box_span(rows: impl Iterator<Item = impl Iterator<Item = char>>) -> Option<(usize, usize, usize)> {
+    // Each rule row and the column its first run of `─` ends at.
+    let rules: Vec<(usize, usize)> = rows
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let cells: Vec<char> = row.collect();
+            let first = cells.iter().position(|&c| c == '─')?;
+            let run = cells[first..].iter().take_while(|&&c| c == '─').count();
+            (run >= 20).then_some((i, first + run - 1))
+        })
+        .collect();
+    let [.., (top, top_end), (bottom, bottom_end)] = rules[..] else { return None };
+    Some((top, bottom, top_end.min(bottom_end)))
+}
+
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    /// A 120 by 40 terminal that took `bytes`, read as an input box is read.
+    fn typed(bytes: &str) -> String {
+        let mut term = Term::new(Config::default(), &TermSize::new(120, 40), VoidListener);
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut term, bytes.as_bytes());
+        grid_tail(&term, 60, true)
+    }
+
+    /// Claude Code 2.1.355's box on a 120-column screen with its companion beside it, as captured
+    /// (the box's rows from `first`): a rule 106 cells long, then Stamp drawn by cursor moves in
+    /// plain green, its name in grey.
+    fn screen(first: usize, lines: &[&str]) -> String {
+        let rule = "─".repeat(106);
+        let mut out = format!("\x1b[{first};1H{rule}\r\n");
+        for line in lines {
+            out.push_str(&format!("\x1b[m{line}\r\n"));
+        }
+        out.push_str(&format!("{rule}\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"));
+        let owl = 40 - 4;
+        out.push_str(&format!(
+            "\x1b[{owl};110H\x1b[38;2;78;186;101m.-----.\x1b[{};109H((◉)v(◉))\x1b[{};109H(\\\u{a0}'\u{a0}'\u{a0}/)\x1b[{};110H`-m-m-´\x1b[40;111H\x1b[38;2;168;168;168m\u{a0}Stamp\u{a0}\x1b[m",
+            owl + 1,
+            owl + 2,
+            owl + 3
+        ));
+        out
+    }
+
+    #[test]
+    fn the_companion_beside_claudes_box_is_not_in_it() {
+        // An empty box: its suggestion is dimmed; the owl is not.
+        let empty = typed(&screen(37, &["❯\u{a0}\x1b[2mTry \"refactor AppModel.swift\"\x1b[m"]));
+        // The owl's rows beside the box are cut; its name under the footer is not in the box.
+        assert!(!empty.contains("(◉)") && !empty.contains("/)") && !empty.contains("-m-m-"), "{empty}");
+        assert_eq!(crate::ci_fix::prompt_box(&empty).as_deref(), Some(""), "{empty}");
+        // Typed words, and two lines.
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&screen(37, &["❯ fix the token refresh"]))).as_deref(), Some("fix the token refresh"));
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&screen(36, &["❯ fix the token refresh", "  and run the tests"]))).as_deref(), Some("fix the token refresh and run the tests"));
+        // Wide letters take two cells each: the box ends at the same column.
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&screen(37, &["❯ 日本語のテストを直して"]))).as_deref(), Some("日本語のテストを直して"));
+        // The rows above the box are read whole.
+        let above = typed(&format!("\x1b[10;1H{}\x1b[10;110Hthe end of a line{}", "a".repeat(100), screen(37, &["❯ hi"])));
+        assert!(above.contains("the end of a line"), "{above}");
+    }
+
+    #[test]
+    fn a_box_without_a_companion_reads_as_before() {
+        let rule = "─".repeat(40);
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&format!("{rule}\r\n❯ half a sentence\r\n{rule}\r\n"))).as_deref(), Some("half a sentence"));
+        // An old Claude's framed box: its right side is past the rule's end and is no text anyway.
+        let framed = format!("╭{}╮\r\n│ > a framed box{}│\r\n╰{}╯\r\n", "─".repeat(40), " ".repeat(25), "─".repeat(40));
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&framed)).as_deref(), Some("a framed box"));
+        // No box at all: nothing is cut.
+        assert!(typed("a line of output that runs on").contains("runs on"));
+    }
 }
 
 #[cfg(test)]
