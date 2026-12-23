@@ -452,13 +452,14 @@ impl Workspace {
             if !wait.is_zero() {
                 cx.background_executor().timer(wait).await;
             }
-            // What is left in Claude's box (dictation) goes before the paste, all of it.
+            // What is left in Claude's box (dictation, and the last of it still landing) goes
+            // before the paste, all of it: read again each round until the box is empty.
             let left = if check_box { terminal.read_with(cx, |t, _| claude_box(t)) } else { String::new() };
             if !left.is_empty() {
                 let _ = terminal.update(cx, |t, cx| t.write(b"\x0c".to_vec(), cx));
                 for _ in 0..4 {
                     cx.background_executor().timer(Duration::from_millis(250)).await;
-                    if terminal.update(cx, |t, cx| erase_box(t, &left, cx)) {
+                    if terminal.update(cx, |t, cx| erase_box(t, None, cx)) {
                         break;
                     }
                 }
@@ -1547,7 +1548,7 @@ fn clear_claude_box(terminal: &gpui::Entity<crate::terminal::TerminalView>, text
     cx.spawn(async move |cx| {
         for _ in 0..3 {
             cx.background_executor().timer(Duration::from_millis(300)).await;
-            let done = terminal.update(cx, |t, cx| erase_box(t, &text, cx));
+            let done = terminal.update(cx, |t, cx| erase_box(t, Some(&text), cx));
             if done {
                 break;
             }
@@ -1556,11 +1557,16 @@ fn clear_claude_box(terminal: &gpui::Entity<crate::terminal::TerminalView>, text
     .detach();
 }
 
-/// Backspace away what is left of `text` in Claude's box; true when there is nothing of it to
-/// take: the box is empty, or holds something else (a message pasted since), which stays.
-fn erase_box(t: &mut crate::terminal::TerminalView, text: &str, cx: &mut Context<crate::terminal::TerminalView>) -> bool {
+/// Backspace away what is in Claude's box; true when there is nothing to take: the box is empty,
+/// or, with `only`, holds something other than (part of) that text (a message pasted since),
+/// which stays.
+fn erase_box(t: &mut crate::terminal::TerminalView, only: Option<&str>, cx: &mut Context<crate::terminal::TerminalView>) -> bool {
     let left = claude_box(t);
-    if !only_part_of(&left, text) {
+    let take = match only {
+        Some(text) => only_part_of(&left, text),
+        None => !left.is_empty(),
+    };
+    if !take {
         return true;
     }
     let mut keys = b"\x1b[F".to_vec();
