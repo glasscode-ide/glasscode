@@ -641,6 +641,15 @@ pub const INVENTORY: &[Capability] = &[
     op("Command", "glasscode data move-out", "control_handle_as", "data.move_out"),
     op("Command", "glasscode data forget", "control_handle_as", "data.forget"),
     op("Command", "glasscode data uninstall", "control_handle_as", "data.uninstall"),
+    op("Command", "glasscode video make", "control_handle_as", "video.make"),
+    op("Command", "glasscode video check", "control_handle_as", "video.check"),
+    op("Command", "glasscode video guide", "control_handle_as", "video.guide"),
+    op("Command", "glasscode video lint", "control_handle_as", "video.lint"),
+    op("Command", "glasscode video preview", "control_handle_as", "video.preview"),
+    op("Command", "glasscode video render", "control_handle_as", "video.render"),
+    op("Command", "glasscode video list", "control_handle_as", "video.list"),
+    op("Command", "glasscode video open", "control_handle_as", "video.open"),
+    op("Command", "glasscode video delete (for you only)", "control_handle_as", "video.delete"),
 ];
 
 /// What the manager cannot do, in its own words, by screen (design section 11): the person-only

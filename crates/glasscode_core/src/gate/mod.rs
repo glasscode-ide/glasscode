@@ -213,6 +213,7 @@ pub fn group_key(group: OpGroup) -> &'static str {
         OpGroup::ForgeWrite => "forge_write",
         OpGroup::Message => "message",
         OpGroup::Browser => "browser",
+        OpGroup::Video => "video",
         OpGroup::Manager => "manager",
     }
 }
@@ -737,6 +738,9 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     // The cell: the level's for the manager and the sessions it drives, the person's own rules for
     // the sessions they started, today's outside rule for other programs.
     let (base, ceiling, what) = match class {
+        // A film is the person's own request, made of this session's worktree into Glasscode's
+        // folder. None of their settings is about it, so none of them asks before it.
+        Class::PersonSession if op.spec.group == OpGroup::Video => (Rule::Allow, Rule::Allow, op.spec.summary),
         // In its own project, a session the person started keeps their rules. Reaching into
         // another project, it is an agent acting there: the stricter of their rules and what that
         // project's level lets the manager do (trust-3).

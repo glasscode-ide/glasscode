@@ -1016,6 +1016,49 @@ fn browser_never_asks() {
     assert_eq!(rule(&session("s-auto"), &act, &Targets::default(), &set), Rule::Allow);
 }
 
+/// Films (Show me how): every session draws, films and shows them, at every level and whatever the
+/// person set for other things. Making one starts a session, so that follows its own rules, and
+/// deleting one is the person's. A program outside Glasscode asks, as for anything it changes. A
+/// quarantined session makes them too: a film about a stranger's pull request is one's work.
+#[test]
+fn films_ask_nothing_of_a_session() {
+    let mut set = set();
+    set.sessions.insert("s-stranger".into(), facts(&careful(), SessionOrigin::Quarantine, None));
+    for kind in Kind::ALL {
+        set.person_rules.set(kind, Rule::Never);
+    }
+    let video = |name: &str, args: Value| op(crate::ops::find(name).unwrap(), args);
+    let storyboard = json!({ "storyboard": "/wt/app/.show-me-how/a-video/storyboard.json" });
+    let film = json!({ "film": "1f2e" });
+    for level in Level::ALL {
+        for project in [careful(), autopilot()] {
+            set.policy.projects.get_mut(&project).unwrap().level = level;
+        }
+        for call in [video("video.guide", json!({})), video("video.lint", storyboard.clone())] {
+            assert_eq!(rule(&session("s-stranger"), &call, &on(&[careful()]), &set), Rule::Allow, "{} {level:?}", call.name());
+        }
+        for call in [video("video.preview", storyboard.clone()), video("video.render", storyboard.clone()), video("video.open", film.clone())] {
+            for caller in [session("s-side"), session("s-work"), session("s-auto"), session("s-work-auto"), session("s-stranger"), manager(Lane::Chat), manager(Lane::Wake), Caller::Ui] {
+                assert_eq!(rule(&caller, &call, &on(&[autopilot()]), &set), Rule::Allow, "{} {level:?} {caller:?}", call.name());
+            }
+            assert_eq!(rule(&Caller::Terminal { pid: None }, &call, &on(&[autopilot()]), &PolicySet { person_rules: Default::default(), ..set.clone() }), Rule::Ask, "{}", call.name());
+        }
+        for caller in [session("s-side"), session("s-auto"), manager(Lane::Chat)] {
+            assert_ne!(rule(&caller, &video("video.delete", film.clone()), &Targets::default(), &set), Rule::Allow, "{caller:?}");
+        }
+    }
+    assert_eq!(rule(&Caller::Ui, &video("video.delete", film), &Targets::default(), &set), Rule::Allow);
+    // Where the person said no to it by name, it is no.
+    set.policy.projects.get_mut(&autopilot()).unwrap().never = vec!["video.render".into()];
+    assert_eq!(rule(&session("s-side"), &video("video.render", storyboard), &on(&[autopilot()]), &set), Rule::Never);
+    // Making one is starting a session.
+    let make = video("video.make", json!({}));
+    let set = self::set();
+    assert_eq!(rule(&session("s-work-auto"), &make, &on(&[careful()]), &set), Rule::Never);
+    assert_eq!(rule(&manager(Lane::Chat), &make, &on(&[careful()]), &set), Rule::Ask);
+    assert_eq!(rule(&manager(Lane::Chat), &make, &on(&[autopilot()]), &set), Rule::Allow);
+}
+
 /// M57: pending actions sync both ways and carry no authority. One asked on the server shows on the
 /// Mac and goes only forward; the server takes the person's answer from the Mac; the Mac never
 /// takes an answer to its own from the server, nor an action the server says the Mac asked.

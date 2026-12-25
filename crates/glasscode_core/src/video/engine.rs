@@ -238,9 +238,9 @@ fn take_place(new: &Path, place: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Rename a folder of thousands of new files: a virus scanner that still reads one of them makes
+/// Rename a new file, or a folder of thousands: a virus scanner that still reads one of them makes
 /// Windows refuse it for a moment.
-fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path) -> std::io::Result<()> {
     let deadline = Instant::now() + Duration::from_secs(15);
     loop {
         match std::fs::rename(from, to) {

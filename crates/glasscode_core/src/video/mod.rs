@@ -1,15 +1,21 @@
 //! Films: a narrated cartoon of a session, a pull request or a topic, made by the show-me-how
 //! engine (docs/show-me-how-design.md). This file is the contract with the engine (section 5):
 //! one call per command, and what each answers. [`engine`] gets it onto this computer, [`proc`]
-//! runs it.
+//! runs it. [`storyboard`] says which file a command may name, [`make`] draws and films it,
+//! [`films`] keeps the films, and [`guide`] is what the agent that writes one follows.
 //!
 //! The engine is a Node.js program that prints one JSON line per command. Nothing outside this
 //! module knows its flags or its fields, so that it can be replaced.
 //!
 //! Every call starts a process and waits for it: make them from a background task.
 
+pub mod answers;
 pub mod engine;
+pub mod films;
+pub mod guide;
+pub mod make;
 pub mod proc;
+pub mod storyboard;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -238,7 +244,8 @@ pub struct Engine {
     node: PathBuf,
     /// Its folder, with the reference files the guide quotes.
     pub dir: PathBuf,
-    ffmpeg: PathBuf,
+    /// None for one that is only asked for words and pictures.
+    ffmpeg: Option<PathBuf>,
     env: HashMap<String, String>,
 }
 
@@ -258,14 +265,20 @@ impl Engine {
     /// The engine under the Glasscode folder `root`, or the first thing that is missing. `env` is
     /// the login environment.
     pub fn open(root: &Path, env: &HashMap<String, String>) -> Result<Engine, Needs> {
+        let engine = Engine::open_to_look(root, env)?;
+        let engine::Ffmpeg::Ready(ffmpeg) = engine::ffmpeg(root, env) else { return Err(Needs::Ffmpeg) };
+        Ok(Engine { ffmpeg: Some(ffmpeg), ..engine })
+    }
+
+    /// The engine for everything but a film: `lint`, `preview` and the guide need no ffmpeg.
+    pub fn open_to_look(root: &Path, env: &HashMap<String, String>) -> Result<Engine, Needs> {
         let node = match engine::node(env) {
             engine::Node::Ready { path, .. } => path,
             engine::Node::TooOld(version) => return Err(Needs::Node { have: Some(version) }),
             engine::Node::Missing => return Err(Needs::Node { have: None }),
         };
         let engine::State::Ready(dir) = engine::state(root) else { return Err(Needs::Engine) };
-        let engine::Ffmpeg::Ready(ffmpeg) = engine::ffmpeg(root, env) else { return Err(Needs::Ffmpeg) };
-        Ok(Engine { node, dir, ffmpeg, env: env.clone() })
+        Ok(Engine { node, dir, ffmpeg: None, env: env.clone() })
     }
 
     /// Whether a film can be made with this voice, for the repo at `cwd`.
@@ -344,7 +357,7 @@ impl Engine {
     fn run(&self, script: &str, args: Vec<OsString>, key: Option<&str>, limit: Option<Duration>, job: Option<&Job>, on_line: &mut dyn FnMut(&str)) -> Result<Done, Failure> {
         let mut all = vec![self.dir.join("scripts").join(script).into_os_string()];
         all.extend(args);
-        let spec = Spec { program: self.node.clone(), args: all, cwd: self.dir.clone(), env: proc::environment(&self.env, Some(&self.ffmpeg), key), limit };
+        let spec = Spec { program: self.node.clone(), args: all, cwd: self.dir.clone(), env: proc::environment(&self.env, self.ffmpeg.as_deref(), key), limit };
         let mut done = proc::run(&spec, job, on_line)?;
         if let Some(key) = key {
             // A refused request may quote it, and what the engine says is shown and logged.
@@ -440,9 +453,22 @@ pub(crate) mod stand_in {
             Spec { program: crate::agents::resolve_program("node", &self.env).unwrap(), args: args.iter().map(OsString::from).collect(), cwd: self.dir().into(), env: proc::environment(&self.env, None, None), limit }
         }
 
+        /// Make the Glasscode folder `root` one where everything a film needs is there already.
+        pub fn set_up(&self, root: &Path) {
+            self.stamp(root);
+            self.program("ffmpeg", "echo V....D libx264");
+        }
+
+        /// The engine alone, as the pinned one that was fetched.
+        pub fn stamp(&self, root: &Path) {
+            let folder = root.join("show-me-how").join("engine");
+            std::fs::create_dir_all(&folder).unwrap();
+            std::fs::write(folder.join("glasscode-engine.txt"), format!("{} {}\n", engine::PIN.tag, engine::PIN.sha256)).unwrap();
+        }
+
         /// An engine that it plays.
         pub fn engine(&self) -> Engine {
-            Engine { node: crate::agents::resolve_program("node", &self.env).unwrap(), dir: self.dir().into(), ffmpeg: self.dir().join("the-ffmpeg"), env: self.env.clone() }
+            Engine { node: crate::agents::resolve_program("node", &self.env).unwrap(), dir: self.dir().into(), ffmpeg: Some(self.dir().join("the-ffmpeg")), env: self.env.clone() }
         }
     }
 }
@@ -584,11 +610,10 @@ mod tests {
         let needs = |env: &HashMap<String, String>| Engine::open(root.path(), env).err();
         assert_eq!(needs(&HashMap::from([("PATH".to_string(), String::new())])), Some(Needs::Node { have: None }));
         assert_eq!(needs(&stand_in.env), Some(Needs::Engine));
-        let folder = root.path().join("show-me-how").join("engine");
-        std::fs::create_dir_all(&folder).unwrap();
-        std::fs::write(folder.join("glasscode-engine.txt"), format!("{} {}\n", engine::PIN.tag, engine::PIN.sha256)).unwrap();
+        stand_in.stamp(root.path());
         assert_eq!(needs(&stand_in.env), Some(Needs::Ffmpeg));
-        stand_in.program("ffmpeg", "echo V....D libx264");
+        assert!(Engine::open_to_look(root.path(), &stand_in.env).is_ok(), "words and pictures need no ffmpeg");
+        stand_in.set_up(root.path());
         assert_eq!(needs(&stand_in.env), None);
     }
 

@@ -172,6 +172,17 @@ Server mode
   worktree move <worktree> --to server|mac move one worktree, with all its sessions, under its owner record
   worktree owner <worktree>             who owns a worktree now: { owner, epoch, moving }; the probe for a move that may have happened
 
+Videos
+  video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--open] start a session that makes a film about a session, a pull request or a topic
+  video check                           what a film needs on this computer, there or not: Node.js, the film engine, ffmpeg and the Gemini key
+  video guide                           how to make a film, step by step: read it before you write a storyboard
+  video lint <storyboard>               check a storyboard for errors
+  video preview <storyboard> [--at <seconds,seconds>] draw a storyboard's contact sheet, sheet.png beside it
+  video render <storyboard> [--draft] [--voice gemini|system|none] record and render a storyboard, and keep the film
+  video list [--project <p>] [--session <s>] [--pr <n>] the films on this computer, newest first
+  video open <film> [--folder]          play a film in your video player, or show its file in its folder
+  video delete <film>                   delete a film (for you only)
+
 More
   session child "<the part it does>" [--session <parent>] [--title "<name>"] start a child session for one part of a session's work: fresh context, the same worktree, no new tools; its summary comes back (M61)
   pr ready [<session>]                  mark the session's pull request ready for review (for automation, an independent check reads it first, M61)

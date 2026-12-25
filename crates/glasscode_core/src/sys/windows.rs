@@ -28,6 +28,20 @@ impl FileLock {
         file.lock().with_context(|| format!("could not lock {}", path.display()))?;
         Ok(FileLock(file))
     }
+
+    /// The lock when nobody holds it, without waiting: for one who has more to look at meanwhile.
+    pub fn try_take(path: &Path) -> anyhow::Result<Option<FileLock>> {
+        use anyhow::Context as _;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(FileLock(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error).with_context(|| format!("could not lock {}", path.display())),
+        }
+    }
 }
 
 impl Drop for FileLock {

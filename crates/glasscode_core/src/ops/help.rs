@@ -123,6 +123,7 @@ pub(super) const V2_GROUPS: &[V2Group] = &[
     V2Group { topics: &["movein", "moving"], title: "Moving in", prefixes: &["movein."] },
     V2Group { topics: &["ui", "window"], title: "The window", prefixes: &["ui."] },
     V2Group { topics: &["switch", "server"], title: "Server mode", prefixes: &["switch.", "worktree.move", "worktree.owner"] },
+    V2Group { topics: &["video", "videos", "film", "films"], title: "Videos", prefixes: &["video."] },
     V2Group { topics: &["more"], title: "More", prefixes: &[""] },
 ];
 

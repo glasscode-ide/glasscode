@@ -119,6 +119,14 @@ impl World {
             _ => p,
         }
     }
+
+    /// The project whose folder or worktree `path` lies in: a worktree is rarely below its
+    /// project's own folder, and the nearest one counts.
+    pub fn project_at(&self, path: &Path) -> Option<String> {
+        let worktrees = self.worktrees.iter().map(|w| (&w.path, &w.project)).chain(self.sessions.iter().map(|s| (&s.worktree, &s.project)));
+        let folders = worktrees.chain(self.projects.iter().map(|p| (&p.root, &p.id)));
+        folders.filter(|(dir, _)| path.starts_with(dir)).max_by_key(|(dir, _)| dir.as_os_str().len()).map(|(_, project)| project.clone())
+    }
 }
 
 /// A project's id by its id, name, folder or folder name; for the person, also by the start of
@@ -266,6 +274,8 @@ pub fn targets(op: &Op, world: &World) -> Result<Targets, OpError> {
     // A project it names, or the one it is for.
     let project = match name {
         "session.new" | "pr.review" | "pr.build" | "pr.status" | "pr.rerun" | "pr.comment" | "pr.label" | "ticket.start" | "worktree.new" => Some(project_for(world, op.text("project"))?),
+        // About a session it names, it is in that session's project.
+        "video.make" if op.text("session").is_none() => Some(project_for(world, op.text("project"))?),
         "project.remove" | "project.set_account" => Some(find_project(world, op.text("project").unwrap_or_default())?),
         "session.list" | "worktree.list" | "worktree.clean" | "git.status" | "git.log" | "git.diff" => op.text("project").map(|p| find_project(world, p)).transpose()?,
         // A repository named outright is the project that has it, if any; else the project's.
@@ -310,6 +320,13 @@ pub fn targets(op: &Op, world: &World) -> Result<Targets, OpError> {
             let path = world.expand(op.text("path").unwrap_or_default().trim(), world.cwd.as_deref());
             if let Some(p) = world.projects.iter().filter(|p| path.starts_with(&p.root)).max_by_key(|p| p.root.as_os_str().len()) {
                 found.project(&p.id.clone());
+            }
+            found.path(&path);
+        }
+        "video.lint" | "video.preview" | "video.render" => {
+            let path = world.expand(op.text("storyboard").unwrap_or_default().trim(), world.cwd.as_deref());
+            if let Some(project) = world.project_at(&path) {
+                found.project(&project);
             }
             found.path(&path);
         }
@@ -574,6 +591,12 @@ mod tests {
         let file = typed("file.read", serde_json::json!({ "path": "/code/app/src/main.rs" }));
         assert_eq!((file.projects, file.paths), (vec![key("app-3f9a1c").unwrap()], vec![PathBuf::from("/code/app"), PathBuf::from("/code/app/src/main.rs")]));
         assert_eq!(typed("ui.open", serde_json::json!({ "place": APP_SESSION })).sessions, [APP_SESSION]);
+        // A storyboard, and the project of the worktree it lies in.
+        let storyboard = "/wt/shop/feat-checkout/.show-me-how/a-video/storyboard.json";
+        for name in ["video.lint", "video.preview", "video.render"] {
+            let film = typed(name, serde_json::json!({ "storyboard": storyboard }));
+            assert_eq!((film.projects, film.paths, film.leaves_machine), (vec![key("shop-3f9a1c").unwrap()], vec![PathBuf::from("/code/shop"), PathBuf::from(storyboard)], false), "{name}");
+        }
     }
 
     /// A value of each kind of argument, for an op built in a test.

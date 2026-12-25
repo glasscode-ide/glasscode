@@ -1,0 +1,413 @@
+{
+ "about": "The ops of Show me how (docs/show-me-how-design.md, 6.6), which only the v2 engine knows: drawing, filming, listing and showing films. Each case is a command line and the op or error `ops::parse` gives with the engine at v2.",
+ "recorded": "Not recorded: v1 has no such commands.",
+ "rules": "Never edit a case: a changed golden stops the plan (slice plan section 9).",
+ "ctx": {
+  "today": "2026-12-25",
+  "sessions": [
+   {
+    "id": "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+    "title": "Checkout fix",
+    "branch": "fix/checkout-total",
+    "project": "shop"
+   }
+  ],
+  "v2": true
+ },
+ "cases": [
+  {
+   "help": "video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--open]",
+   "words": [
+    "video",
+    "make",
+    "how the cache expires",
+    "--session",
+    "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+    "--pr",
+    "#42",
+    "--project",
+    "shop",
+    "--agent",
+    "codex",
+    "--length",
+    "long",
+    "--tone",
+    "noir",
+    "--voice",
+    "system",
+    "--since",
+    "2h",
+    "--open"
+   ],
+   "op": {
+    "op": "video.make",
+    "args": {
+     "topic": "how the cache expires",
+     "session": "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+     "pr": 42,
+     "project": "shop",
+     "agent": "codex",
+     "length": "long",
+     "tone": "noir",
+     "voice": "system",
+     "since": "2h",
+     "open": true
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "make"
+   ],
+   "caller": "session:8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+   "op": {
+    "op": "video.make",
+    "args": {}
+   }
+  },
+  {
+   "words": [
+    "video",
+    "make",
+    "--session",
+    "this",
+    "--length",
+    "quick"
+   ],
+   "caller": "session:8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+   "op": {
+    "op": "video.make",
+    "args": {
+     "session": "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+     "length": "quick"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "make",
+    "the",
+    "retry",
+    "queue",
+    "--dry-run"
+   ],
+   "op": {
+    "op": "video.make",
+    "args": {
+     "topic": "the retry queue",
+     "dry_run": true
+    }
+   }
+  },
+  {
+   "help": "video check",
+   "words": [
+    "video",
+    "check"
+   ],
+   "op": {
+    "op": "video.check",
+    "args": {}
+   }
+  },
+  {
+   "words": [
+    "video",
+    "check",
+    "--fetch"
+   ],
+   "error": {
+    "code": "usage",
+    "text": "Unknown option --fetch. This command takes: no options."
+   }
+  },
+  {
+   "help": "video guide",
+   "words": [
+    "video",
+    "guide"
+   ],
+   "op": {
+    "op": "video.guide",
+    "args": {}
+   }
+  },
+  {
+   "help": "video lint <storyboard>",
+   "words": [
+    "video",
+    "lint",
+    ".show-me-how/session-8765f51a-video/storyboard.json"
+   ],
+   "op": {
+    "op": "video.lint",
+    "args": {
+     "storyboard": ".show-me-how/session-8765f51a-video/storyboard.json"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "lint",
+    "C:\\code\\my",
+    "shop\\.show-me-how\\a\\storyboard.json"
+   ],
+   "op": {
+    "op": "video.lint",
+    "args": {
+     "storyboard": "C:\\code\\my shop\\.show-me-how\\a\\storyboard.json"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "lint"
+   ],
+   "error": {
+    "code": "usage",
+    "text": "video lint <storyboard>"
+   }
+  },
+  {
+   "help": "video preview <storyboard> [--at <seconds,seconds>]",
+   "words": [
+    "video",
+    "preview",
+    ".show-me-how/session-8765f51a-video/storyboard.json",
+    "--at",
+    "3.2,7"
+   ],
+   "op": {
+    "op": "video.preview",
+    "args": {
+     "storyboard": ".show-me-how/session-8765f51a-video/storyboard.json",
+     "at": "3.2,7"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "preview",
+    ".show-me-how/session-8765f51a-video/storyboard.json"
+   ],
+   "op": {
+    "op": "video.preview",
+    "args": {
+     "storyboard": ".show-me-how/session-8765f51a-video/storyboard.json"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "preview",
+    "--at",
+    "3"
+   ],
+   "error": {
+    "code": "usage",
+    "text": "video preview <storyboard> [--at <seconds,seconds>]"
+   }
+  },
+  {
+   "help": "video render <storyboard> [--draft] [--voice gemini|system|none]",
+   "words": [
+    "video",
+    "render",
+    "--draft",
+    ".show-me-how/session-8765f51a-video/storyboard.json",
+    "--voice",
+    "none"
+   ],
+   "op": {
+    "op": "video.render",
+    "args": {
+     "storyboard": ".show-me-how/session-8765f51a-video/storyboard.json",
+     "draft": true,
+     "voice": "none"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "render",
+    ".show-me-how/session-8765f51a-video/storyboard.json"
+   ],
+   "op": {
+    "op": "video.render",
+    "args": {
+     "storyboard": ".show-me-how/session-8765f51a-video/storyboard.json"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "render"
+   ],
+   "error": {
+    "code": "usage",
+    "text": "video render <storyboard> [--draft] [--voice gemini|system|none]"
+   }
+  },
+  {
+   "help": "video list [--project <p>] [--session <s>] [--pr <n>]",
+   "words": [
+    "video",
+    "list",
+    "--project",
+    "shop",
+    "--session",
+    "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+    "--pr",
+    "42"
+   ],
+   "op": {
+    "op": "video.list",
+    "args": {
+     "project": "shop",
+     "session": "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+     "pr": 42
+    }
+   }
+  },
+  {
+   "words": [
+    "video"
+   ],
+   "op": {
+    "op": "video.list",
+    "args": {}
+   }
+  },
+  {
+   "words": [
+    "videos"
+   ],
+   "op": {
+    "op": "video.list",
+    "args": {}
+   }
+  },
+  {
+   "words": [
+    "videos",
+    "list"
+   ],
+   "op": {
+    "op": "video.list",
+    "args": {}
+   }
+  },
+  {
+   "help": "video open <film> [--folder]",
+   "words": [
+    "video",
+    "open",
+    "1f2e3d4c",
+    "--folder"
+   ],
+   "op": {
+    "op": "video.open",
+    "args": {
+     "film": "1f2e3d4c",
+     "folder": true
+    }
+   }
+  },
+  {
+   "words": [
+    "film",
+    "open",
+    "--folder",
+    "1f2e3d4c"
+   ],
+   "op": {
+    "op": "video.open",
+    "args": {
+     "film": "1f2e3d4c",
+     "folder": true
+    }
+   }
+  },
+  {
+   "words": [
+    "film",
+    "play",
+    "1f2e3d4c"
+   ],
+   "op": {
+    "op": "video.open",
+    "args": {
+     "film": "1f2e3d4c"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "open"
+   ],
+   "error": {
+    "code": "usage",
+    "text": "video open <film> [--folder]"
+   }
+  },
+  {
+   "help": "video delete <film>",
+   "words": [
+    "video",
+    "delete",
+    "1f2e3d4c"
+   ],
+   "caller": "person",
+   "op": {
+    "op": "video.delete",
+    "args": {
+     "film": "1f2e3d4c"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "remove",
+    "1f2e3d4c"
+   ],
+   "caller": "person",
+   "op": {
+    "op": "video.delete",
+    "args": {
+     "film": "1f2e3d4c"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "delete"
+   ],
+   "caller": "person",
+   "error": {
+    "code": "usage",
+    "text": "video delete <film>"
+   }
+  },
+  {
+   "words": [
+    "video",
+    "record"
+   ],
+   "error": {
+    "code": "usage",
+    "text": "Unknown video command “record”. It has: make, check, guide, lint, preview, render, list, open and delete."
+   }
+  }
+ ]
+}

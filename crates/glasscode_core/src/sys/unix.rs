@@ -35,6 +35,21 @@ impl FileLock {
         }
         Ok(FileLock(file))
     }
+
+    /// The lock when nobody holds it, without waiting: for one who has more to look at meanwhile.
+    pub fn try_take(path: &Path) -> anyhow::Result<Option<FileLock>> {
+        use std::os::fd::AsRawFd;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(FileLock(file)));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(anyhow::anyhow!("could not lock {}: {error}", path.display())) }
+    }
 }
 
 impl Drop for FileLock {

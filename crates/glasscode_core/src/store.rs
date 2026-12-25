@@ -1049,11 +1049,11 @@ pub const DATA_MAP: &[DataRow] = &[
     },
     DataRow {
         path: "videos/",
-        planned: Some("S2 of docs/show-me-how-slices.md"),
-        module: "video",
-        writer: "the app",
-        format: "one MP4 and one PNG per film, and `index.json`",
-        retention: "until the person deletes the film",
+        module: "video::films",
+        writer: "the app only, when a film is made or deleted",
+        format: "per film `<id>.mp4` and `<id>.png` (a small copy and subtitles for some); `index.json`: JSON, version 1, one line per film",
+        retention: "until the person deletes the film, or makes the same one again",
+        on_damage: "`index.json` is set aside as `index.damaged-<ms>.json` and a new one starts empty; the films stay",
         export: "no: a film is large, and \"Save a copy…\" takes one out",
         sync: "none: this machine's own",
         ..TODAY

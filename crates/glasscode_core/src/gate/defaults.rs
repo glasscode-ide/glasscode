@@ -94,6 +94,8 @@ pub const TABLE: &[Row] = &[
     same(Settings, "changes settings", NEVER),
     Row { note: "routine pings follow the send policy (M42)", ..same(Message, "sends a message", CARD) },
     same(Browser, "acts in the browser", CARD),
+    // The person asked for the film, and only Glasscode's own folder is written (Show me how).
+    same(Video, "makes and shows films", ALLOW),
     // Before the groups that hold them: a hand-off, a move to the server and back.
     Row { group: SessionStart, effects: Effects::Moves, note: "a hand-off between accounts is offered, never automatic (D17)", ..same(SessionStart, "hands off or moves work", CARD) },
     same(Worktree, "hands off or moves work", CARD).moves(),
@@ -144,11 +146,11 @@ pub fn row_of(spec: &OpSpec) -> Option<&'static Row> {
 
 /// Every group of the registry, for the coverage test: matched without a catch-all, so a new
 /// group cannot be added without its row.
-pub fn all_groups() -> [OpGroup; 16] {
-    let groups = [Read, Navigate, Board, Memory, SessionStart, SessionInput, SessionControl, Worktree, Project, Settings, Tickets, ForgeRead, ForgeWrite, Message, Browser, Manager];
+pub fn all_groups() -> [OpGroup; 17] {
+    let groups = [Read, Navigate, Board, Memory, SessionStart, SessionInput, SessionControl, Worktree, Project, Settings, Tickets, ForgeRead, ForgeWrite, Message, Browser, Manager, Video];
     for group in groups {
         match group {
-            Read | Navigate | Board | Memory | SessionStart | SessionInput | SessionControl | Worktree | Project | Settings | Tickets | ForgeRead | ForgeWrite | Message | Browser | Manager => {}
+            Read | Navigate | Board | Memory | SessionStart | SessionInput | SessionControl | Worktree | Project | Settings | Tickets | ForgeRead | ForgeWrite | Message | Browser | Manager | Video => {}
         }
     }
     groups

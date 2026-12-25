@@ -63,7 +63,7 @@ pub const ALWAYS_LOADED: &[&str] = &["ui.state", "ui.open", "session.list", "ses
 
 /// The ops that can take minutes (a clone, a fetch and a worktree, a push, a question to the
 /// manager): a tool call starts them and answers with their id at once (`Request.detach`).
-pub const LONG: &[&str] = &["project.import", "worktree.new", "pr.open_draft", "manager.ask", "session.new", "pr.review", "pr.build", "ticket.start"];
+pub const LONG: &[&str] = &["project.import", "worktree.new", "pr.open_draft", "manager.ask", "session.new", "pr.review", "pr.build", "ticket.start", "video.render"];
 
 /// The argument of a tool that changes something that is not the op's: the caller's own id for the
 /// call (`Request.op_id`).

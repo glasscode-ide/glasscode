@@ -2246,6 +2246,8 @@ fn past_tense(what: &str) -> String {
     let verb = match first {
         "add" => "Added",
         "remove" => "Removed",
+        "delete" => "Deleted",
+        "draw" => "Drew",
         "close" => "Closed",
         "restart" => "Restarted",
         "rename" => "Renamed",

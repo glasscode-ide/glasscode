@@ -33,7 +33,7 @@ pub fn undo_of(op: &Op, data: &Value) -> Option<Value> {
     match op.name() {
         "board.done" | "board.undo" | "board.snooze" | "board.pin" | "board.unpin" => call(inverse, json!({ "task": text("task")? })),
         "board.add" => call(inverse, json!({ "task": field("id")? })),
-        "session.new" | "session.child" | "pr.review" | "pr.build" | "ticket.start" => call(inverse, json!({ "session": field("id")? })),
+        "session.new" | "session.child" | "pr.review" | "pr.build" | "ticket.start" | "video.make" => call(inverse, json!({ "session": field("id")? })),
         "schedule.add" => call(inverse, json!({ "which": field("id")? })),
         "session.rename" => call(inverse, json!({ "session": text("session")?, "name": field("before")? })),
         "pr.label" => {
@@ -67,7 +67,7 @@ mod tests {
     fn reply_of(op: &str) -> Value {
         match op {
             "board.add" => json!({ "id": "zysg", "item": {} }),
-            "session.new" | "session.child" | "pr.review" | "pr.build" | "ticket.start" => json!({ "id": "8765f51a-8ad5-4e73-9df0-27adaa817aa9" }),
+            "session.new" | "session.child" | "pr.review" | "pr.build" | "ticket.start" | "video.make" => json!({ "id": "8765f51a-8ad5-4e73-9df0-27adaa817aa9" }),
             "schedule.add" => json!({ "id": "check-1a2b3c4d" }),
             "session.rename" => json!({ "id": "8765f51a-8ad5-4e73-9df0-27adaa817aa9", "title": "New", "before": "Old" }),
             "ticket.move" => json!({ "ticket": "ENG-42", "status": "In Review", "before": "Todo" }),

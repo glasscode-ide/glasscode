@@ -179,6 +179,8 @@ pub struct Workspace {
     pub center: crate::center::Center,
     pub server: crate::server_ui::ServerUi,
     pub update: crate::update_ui::UpdateUi,
+    /// The films being made, those that came out and those that did not (Show me how).
+    pub video: crate::video_ops::VideoState,
     pub mirror: crate::mirror_ui::MirrorUi,
     /// The journal's part of the app (M14).
     pub journal: crate::journal_ui::JournalUi,
@@ -355,6 +357,7 @@ impl Workspace {
             center: crate::center::Center::Session,
             server: crate::server_ui::ServerUi::new(),
             update: crate::update_ui::UpdateUi::new(),
+            video: Default::default(),
             mirror: crate::mirror_ui::MirrorUi::new(),
             journal: Default::default(),
             trust: Default::default(),

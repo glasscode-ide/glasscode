@@ -329,7 +329,7 @@ impl Workspace {
     /// With the caller's own op id for the call (`op_id`, ops-10), the effect ledger claims it under
     /// that id, so a call asked again after a restart does not run twice either.
     pub(crate) fn op_plan(&mut self, caller: &Caller, op: &Op, op_id: Option<&str>) -> Result<Plan, Reply> {
-        let Some((_, handler)) = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).find(|(name, _)| *name == op.name()) else {
+        let Some((_, handler)) = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).chain(crate::video_ops::HANDLERS).find(|(name, _)| *name == op.name()) else {
             let text = format!("“{}” is in the registry, and runs once its handler lands (the server-sync plan).", op.spec.cli.join(" "));
             return Err(with_op(error_reply(&OpError::new(ErrorCode::Failed, text)), Some(op.name())));
         };
@@ -3803,11 +3803,11 @@ mod tests {
     #[test]
     fn every_op_has_a_handler() {
         for op in ops::OPS {
-            let handled = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).filter(|(name, _)| *name == op.name).count();
+            let handled = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).chain(crate::video_ops::HANDLERS).filter(|(name, _)| *name == op.name).count();
             // The v2 engine's ops have theirs in `ops_v2`, or none while they wait for their slice.
             assert!(handled == 1 || (handled == 0 && op.v2_only), "{}: {handled} handlers", op.name);
         }
-        for (name, _) in HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS) {
+        for (name, _) in HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).chain(crate::video_ops::HANDLERS) {
             assert!(ops::find(name).is_some(), "{name} is no op");
         }
     }
@@ -3933,6 +3933,12 @@ mod tests {
         let v2 = main_thread(&v2[..v2.find("#[cfg(test)]\nmod tests").unwrap()]);
         for read in ["reads::git_", "reads::file_", "reads::pr_", "reads::ci_", "reads::review_"] {
             assert!(!v2.contains(read), "ops_v2 calls {read} on the main thread");
+        }
+        // And the films': the list, the storyboard's file and the engine.
+        let films = include_str!("video_ops.rs");
+        let films = main_thread(&films[films.find("\nfn video_make(").unwrap()..films.find("#[cfg(test)]\nmod tests").unwrap()]);
+        for call in ["answers::", "make::preview(", "make::render(", "Films::", "films.", "place.find("] {
+            assert!(!films.contains(call), "video_ops calls {call} on the main thread");
         }
         // And the scan sees what it looks for: a call outside those is found.
         assert!(main_thread("checked(p, || git::branch_exists(a, b)); github::repo_slug(r)").contains("github::repo_slug") && !main_thread("checked(p, || git::branch_exists(a, b))").contains("branch_exists"));
