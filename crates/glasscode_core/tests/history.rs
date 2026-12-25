@@ -79,6 +79,7 @@ fn lists_and_resumes_conversations_of_a_folder() {
         model: None,
         mode: None,
         review: None,
+        film: None,
         created_at: 0,
     };
     let env = HashMap::new();

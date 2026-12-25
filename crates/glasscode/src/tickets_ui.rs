@@ -1131,6 +1131,7 @@ impl Workspace {
                         model: None,
                         mode: None,
                         review: review.clone(),
+                        film: None,
                         created_at: now(),
                     };
                     if let Some(t) = &ticket {

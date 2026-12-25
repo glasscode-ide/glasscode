@@ -775,7 +775,7 @@ allow it; do not try another way around it.
         // The words of today's skill and Codex's instructions, and those of the first manager's,
         // which sessions started before M56 still use.
         let v2 = ParseCtx { v2: true, ..ctx.clone() };
-        for (text, ctx) in [(TAUGHT_BEFORE_M56, &v2), (TAUGHT_BEFORE_M56_CODEX, &v2), (crate::cli::SKILL_V2, &v2), (crate::cli::CODEX_INSTRUCTIONS_V2, &v2)] {
+        for (text, ctx) in [(TAUGHT_BEFORE_M56, &v2), (TAUGHT_BEFORE_M56_CODEX, &v2), (crate::cli::SKILL_V2, &v2), (crate::cli::FILM_SKILL, &v2), (crate::cli::CODEX_INSTRUCTIONS_V2, &v2), (crate::video::guide::STEPS, &v2)] {
             let squeezed = squeeze(text);
             for (i, span) in squeezed.split('`').enumerate() {
                 let line = span.trim_start_matches("glasscode ").trim();

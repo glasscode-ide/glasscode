@@ -131,6 +131,13 @@ impl World {
         folders.filter(|(dir, _)| crate::paths::below(dir, path).is_some()).max_by_key(|(dir, _)| dir.components().count()).map(|(_, project)| project.clone())
     }
 
+    /// The worktree, or the project's own folder, that `path` lies in: the nearest one, by the texts
+    /// as in [`World::project_at`].
+    pub fn worktree_at(&self, path: &Path) -> Option<PathBuf> {
+        let folders = self.worktrees.iter().map(|w| &w.path).chain(self.sessions.iter().map(|s| &s.worktree)).chain(self.projects.iter().map(|p| &p.root));
+        folders.filter(|dir| crate::paths::below(dir, path).is_some()).max_by_key(|dir| dir.components().count()).cloned()
+    }
+
     /// Whether the folder `found` on the disk is in the project that `named`, a path, is in by its
     /// text: the one whose rules the gate read. A link or a junction can lead from one to another.
     /// It looks at the disk.
@@ -624,6 +631,9 @@ mod tests {
         let below = ".show-me-how/a-video/storyboard.json";
         assert_eq!(w.project_at(&Path::new("/wt/shop/feat-checkout").join(below)).as_deref(), Some("p-shop"));
         assert_eq!(w.project_at(Path::new("/wt/shop/feat-checkout-2/x")), None);
+        // And the worktree itself, or the project's own folder.
+        assert_eq!(w.worktree_at(&Path::new("/wt/shop/feat-checkout").join(below)), Some("/wt/shop/feat-checkout".into()));
+        assert_eq!((w.worktree_at(Path::new("/code/shop/src")), w.worktree_at(Path::new("/wt/shop/feat-checkout-2/x"))), (Some("/code/shop".into()), None));
         if cfg!(any(target_os = "macos", windows)) {
             assert_eq!(w.project_at(&Path::new("/WT/Shop/FEAT-checkout").join(below)).as_deref(), Some("p-shop"));
         }

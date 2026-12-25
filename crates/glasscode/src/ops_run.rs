@@ -3955,6 +3955,12 @@ mod tests {
         for call in ["answers::", "make::preview(", "make::render(", "make::look_from(", "work::", "storyboard::", "Films::", "films.", "asked.find(", "digest::", "voice::key(", "voice::for_film(", "voice::stays_here("] {
             assert!(!films.contains(call), "video_ops calls {call} on the main thread");
         }
+        // The start of a film session: git, GitHub, the engine and the brief; and what it leaves.
+        let make = include_str!("video_make.rs");
+        let make = main_thread(&make[make.find("\npub(crate) fn ask(").unwrap()..make.find("#[cfg(test)]\nmod tests").unwrap()]);
+        for call in ["start::prepare(", "Pull::ask(", "start::closed(", "start::deleted(", ".forget(", "git::", "github::", "digest::", "chat::", ".is_dir()", ".is_file()"] {
+            assert!(!make.contains(call), "video_make calls {call} on the main thread");
+        }
         // And the scan sees what it looks for: a call outside those is found.
         assert!(main_thread("checked(p, || git::branch_exists(a, b)); github::repo_slug(r)").contains("github::repo_slug") && !main_thread("checked(p, || git::branch_exists(a, b))").contains("branch_exists"));
     }

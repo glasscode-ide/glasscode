@@ -57,7 +57,7 @@ impl Workspace {
             .state
             .sessions
             .iter()
-            .filter(|s| s.agent != AgentKind::Shell && s.review.is_none() && s.team_task.is_none() && !self.state.custom_titles.contains(&s.id))
+            .filter(|s| s.agent != AgentKind::Shell && s.review.is_none() && s.film.is_none() && s.team_task.is_none() && !self.state.custom_titles.contains(&s.id))
             .filter_map(|s| Some((s.id.clone(), s.agent, s.transcript_path.clone()?)))
             .collect();
         if jobs.is_empty() {

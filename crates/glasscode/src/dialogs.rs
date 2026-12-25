@@ -2383,6 +2383,7 @@ impl Workspace {
                         model: None,
                         mode: None,
                         review: review.clone(),
+                        film: None,
                         created_at: now(),
                     };
                     // Started to carry on with a pull request: its work is that pull request's (M32).
@@ -2494,6 +2495,7 @@ impl Workspace {
                 model: None,
                 mode: None,
                 review: None,
+                film: None,
                 created_at: now(),
             };
             self.add_session(created, window, cx);

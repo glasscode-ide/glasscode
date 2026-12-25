@@ -10,7 +10,7 @@
 //!   effect, so neither is recorded as a failure.
 //!
 //! Only the ops in [`CANCELLABLE`] look at it: a clone, a fetch and a worktree, a push and its
-//! draft, a film.
+//! draft, a film and the start of one.
 
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
@@ -22,7 +22,7 @@ use serde_json::json;
 use crate::control::{Reply, code};
 
 /// The ops that stop when asked: each looks at its job between its steps.
-pub const CANCELLABLE: &[&str] = &["project.import", "worktree.new", "pr.open_draft", "video.render"];
+pub const CANCELLABLE: &[&str] = &["project.import", "worktree.new", "pr.open_draft", "video.make", "video.render"];
 
 /// How far an op got: step `step` of `of`, and what it does now ("pushing feat/login").
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

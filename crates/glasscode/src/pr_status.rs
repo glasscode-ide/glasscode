@@ -185,10 +185,17 @@ impl Workspace {
         }
     }
 
+    /// The sessions whose pull request is asked about. A film session works in another session's
+    /// checkout and has none: the pull request of that branch, its checks and its merge are the other
+    /// session's, and only that one is asked to fix them.
+    fn sessions_with_prs(&self) -> impl Iterator<Item = &glasscode_core::model::Session> {
+        self.state.sessions.iter().filter(|s| s.film.is_none())
+    }
+
     /// The checkouts of the sessions, each once.
     fn session_worktrees(&self) -> Vec<PathBuf> {
         let mut seen = HashSet::new();
-        self.state.sessions.iter().filter(|s| seen.insert(s.worktree.clone())).map(|s| s.worktree.clone()).collect()
+        self.sessions_with_prs().filter(|s| seen.insert(s.worktree.clone())).map(|s| s.worktree.clone()).collect()
     }
 
     /// The checkout of the session on screen.
@@ -231,7 +238,7 @@ impl Workspace {
             self.prs.due.remove(worktree);
         }
         let jobs: Vec<(String, PathBuf, Option<u64>)> =
-            self.state.sessions.iter().filter(|s| worktrees.contains(&s.worktree)).map(|s| (s.id.clone(), s.worktree.clone(), s.review.as_ref().map(|r| r.number))).collect();
+            self.sessions_with_prs().filter(|s| worktrees.contains(&s.worktree)).map(|s| (s.id.clone(), s.worktree.clone(), s.review.as_ref().map(|r| r.number))).collect();
         // The open PRs watched for a merge: of the sessions asked about now, and of sessions
         // that were closed (asked about once, then forgotten).
         let in_round: HashSet<&str> = jobs.iter().map(|(id, _, _)| id.as_str()).collect();
@@ -404,7 +411,7 @@ impl Workspace {
             let cache = task.await;
             let _ = this.update(cx, |this, cx| {
                 for session in &this.state.sessions {
-                    if this.prs.map.contains_key(&session.id) {
+                    if session.film.is_some() || this.prs.map.contains_key(&session.id) {
                         continue;
                     }
                     let review = session.review.as_ref().map(|r| r.number);

@@ -769,6 +769,7 @@ mod tests {
             model: None,
             mode: None,
             review: None,
+            film: None,
             created_at: 0,
         }
     }

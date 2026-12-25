@@ -122,6 +122,9 @@ pub struct Session {
     /// A review session: the pull request it reviews (Explain → Plan → private review).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewRef>,
+    /// A film session: the film it was started to make (Show me how).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub film: Option<FilmRef>,
     /// The model the agent starts with (`--model`), when one was chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -151,6 +154,27 @@ pub struct ReviewRef {
     /// The private review being run or already run for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub private_review: Option<String>,
+}
+
+/// The film a film session makes, as the app was asked for it. A film it renders is filed under
+/// this: what a storyboard says of itself is an agent's text.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FilmRef {
+    /// Its folder in the worktree's `.show-me-how`, with the brief and the storyboard:
+    /// `session-1a2b3c4d-video`.
+    pub folder: String,
+    pub subject: crate::video::films::Subject,
+    /// What was asked for, in the person's words; empty when nobody said more than the subject.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub request: String,
+    /// The session it is about, or was asked for from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+    #[serde(default)]
+    pub length: crate::video::films::Length,
+    /// The voice asked for by name; None: the default of Settings when the film is rendered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice: Option<crate::video::voice::Reader>,
 }
 
 impl Session {
@@ -754,6 +778,29 @@ mod pr_link_tests {
         assert_eq!((key.kind, key.id.as_str()), (crate::identity::WorkKind::Pr, "acme/app#42"));
         for bad in ["acme#4", "acme/app#x", "/app#4", "a/b/c#4", "acme/app"] {
             assert_eq!(parse_pr_ref(bad), None, "{bad}");
+        }
+    }
+
+    /// A film session is one after a restart too, and a session that an earlier Glasscode kept is none.
+    #[test]
+    fn a_film_session_survives_save_and_load() {
+        use crate::video::films::{Length, Subject, SubjectKind};
+        use crate::video::voice::Reader;
+        let kept = serde_json::json!({ "id": "s1", "project_id": "p1", "worktree": "/work/app", "branch": "fix-login", "title": "Show me how: Fix login", "agent": "codex", "created_at": 1 });
+        let mut session: Session = serde_json::from_value(kept.clone()).unwrap();
+        assert_eq!(session.film, None);
+        assert!(serde_json::to_value(&session).unwrap().get("film").is_none());
+        for (request, about, voice) in [("the retry", Some("s0"), Some(Reader::System)), ("", None, None)] {
+            session.film = Some(FilmRef {
+                folder: "session-1a2b3c4d-video".into(),
+                subject: Subject { kind: SubjectKind::Session, reference: "s0".into() },
+                request: request.into(),
+                session: about.map(str::to_string),
+                length: Length::Quick,
+                voice,
+            });
+            let back: State = serde_json::from_str(&serde_json::to_string(&State { sessions: vec![session.clone()], ..State::default() }).unwrap()).unwrap();
+            assert_eq!(back.sessions[0].film, session.film);
         }
     }
 }

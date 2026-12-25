@@ -163,7 +163,7 @@ Status: done. 19 digest and 12 git tests pass; on real transcripts (one over 100
 
 ## S6. Making a film
 
-Status: not started
+Status: done. Core 1290 passed, app 402, CLI 8, none failed. With the real engine and this computer's voice, a test went from an empty Glasscode folder to the brief, a film and a clean folder; the storyboard was the engine's example. Not checked: no agent has written a film yet, neither Claude nor Codex; `video make` has not run in the app; no real pull request was fetched. The code for the server (`glasscoded`) does not build on Windows, so its one changed line is not compiled, and nothing was compiled for macOS. The reply gives the session's id and the storyboard, not the film's id, which does not exist before the first render.
 
 **Design:** D6.4, D6.6 (`video make`).
 
@@ -172,7 +172,7 @@ Status: not started
 **Steps**
 1. `video_make::start(request)`, in the background: first use if needed (S1), the worktree by subject, the slug, `work_start`, the brief (digest, pull request facts, topic, or branch facts), `git::exclude`.
 2. The session: same agent and account as the source unless asked; the film field; the first prompt of D6.4; quarantine carried over before the terminal starts.
-3. `video.make` wired to it, with `--since last-seen` accepted and answered "not yet" until S9. Its reply is the film's id and the session's.
+3. `video.make` wired to it, with `--since last-seen` accepted and answered "not yet" until S9. Its reply is the session's id and the film's storyboard.
 4. The skill for Claude and the line for Codex. The test that parses every backticked `glasscode …` in the skill text must pass.
 5. Cleaning: `work_clean` when the film is deleted, its session closed, or its worktree removed.
 

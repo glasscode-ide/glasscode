@@ -926,6 +926,7 @@ mod tests {
             initial_prompt: None,
             team_task: None,
             review: None,
+            film: None,
             model: None,
             mode: None,
             created_at: 0,

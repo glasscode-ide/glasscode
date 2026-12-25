@@ -1429,6 +1429,7 @@ impl Workspace {
         let closed = self.state.sessions.remove(index);
         self.stop_terminal(session_id);
         agents::remove_session_files(session_id);
+        self.film_session_closed(&closed, cx);
         if self.state.active_session.as_deref() == Some(session_id) {
             let next = self
                 .state
@@ -1481,6 +1482,7 @@ impl Workspace {
             model: None,
             mode: None,
             review: None,
+            film: None,
             created_at: now(),
         };
         self.state.active_session = Some(session.id.clone());
@@ -1595,7 +1597,10 @@ impl Workspace {
             self.state.pr_of.remove(id);
             self.state.custom_titles.remove(id);
         }
-        self.state.sessions.retain(|s| s.project_id != project_id);
+        let closed: Vec<Session> = self.state.sessions.extract_if(.., |s| s.project_id == project_id).collect();
+        for session in &closed {
+            self.film_session_closed(session, cx);
+        }
         self.state.projects.retain(|p| p.id != project_id);
         // Its folds in the sidebar go with it.
         let projects: Vec<&str> = self.state.projects.iter().map(|p| p.id.as_str()).collect();

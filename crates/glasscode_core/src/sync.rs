@@ -726,6 +726,7 @@ pub(crate) fn local_session(
         model: session.model.clone(),
         mode: session.mode.clone(),
         review: session.review.clone(),
+        film: None,
         created_at: now(),
     }
 }

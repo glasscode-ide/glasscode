@@ -14,9 +14,10 @@ use glasscode_core::ops::{self, Op, World};
 use glasscode_core::video::answers::{self, told};
 use glasscode_core::video::films::{Film, Films, Filter};
 use glasscode_core::video::make::{self, About, Order, Source, Stranger};
+use glasscode_core::video::start::{self, Left};
 use glasscode_core::video::storyboard::Place;
 use glasscode_core::video::voice::{self, Reader};
-use glasscode_core::{gate, paths};
+use glasscode_core::{gate, model, paths};
 use gpui::{AppContext as _, Context};
 use serde_json::json;
 
@@ -51,6 +52,8 @@ pub struct VideoState {
     pub ready: Vec<String>,
     /// Why the last film a storyboard was to be is not there, until it is tried again.
     pub failed: HashMap<PathBuf, Failure>,
+    /// What film sessions left that is still in use (`Workspace::clean_films`).
+    pub(crate) gone: crate::video_make::Gone,
     /// Counts the films asked for.
     asked: u64,
 }
@@ -126,6 +129,19 @@ impl VideoState {
         new
     }
 
+    /// The films being made from `folder`, or asked for by `session`.
+    fn made_from<'a>(&'a self, session: &'a str, folder: &'a Path) -> impl Iterator<Item = &'a Making> {
+        self.making.iter().filter(move |making| making.session.as_deref() == Some(session) || paths::below(folder, &making.storyboard).is_some())
+    }
+
+    pub(crate) fn is_from(&self, session: &str, folder: &Path) -> bool {
+        self.made_from(session, folder).next().is_some()
+    }
+
+    pub(crate) fn stop_from(&self, session: &str, folder: &Path) {
+        self.made_from(session, folder).for_each(|making| making.job.cancel());
+    }
+
     fn is_making(&self, number: u64) -> bool {
         self.making.iter().any(|making| making.number == number)
     }
@@ -184,7 +200,7 @@ fn asked(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Asked, Reply> {
 
 /// Where the quarantined sessions work. It is asked of the worktree and not of who calls: the
 /// person's own click films such a session's storyboard with the same worktree around it.
-fn strangers(ws: &Workspace) -> Vec<Stranger> {
+pub(crate) fn strangers(ws: &Workspace) -> Vec<Stranger> {
     let quarantined = ws.state.sessions.iter().filter(|session| ws.control.authority.origin(&session.id) == gate::SessionOrigin::Quarantine);
     quarantined.map(|session| Stranger { worktree: session.worktree.clone(), checkout: ws.state.project(&session.project_id).map(|project| project.root.clone()) }).collect()
 }
@@ -205,13 +221,41 @@ fn shown(ws: &Workspace, caller: &Caller) -> impl Fn(&Film) -> bool + Send + 'st
     move |film| film.project.as_ref().is_none_or(|project| !hidden.contains(project) && (person || told.contains(project)))
 }
 
+/// The film session whose film a storyboard is: the caller itself, or for the person the one whose
+/// folder it is in, as when they make its film again by hand. Another session that names a film
+/// session's storyboard makes a film of its own: it does not take the place of that one's.
+fn film_session<'a>(ws: &'a Workspace, caller: &Caller, storyboard: &Path) -> Option<(&'a model::Session, &'a model::FilmRef)> {
+    let makes = |session: &'a model::Session| session.film.as_ref().map(|film| (session, film));
+    match caller.session.as_deref().and_then(|id| ws.state.session(id)) {
+        Some(session) if session.film.is_some() || !ws.caller_is_person(caller) => makes(session),
+        _ if !ws.caller_is_person(caller) => None,
+        _ => ws.state.sessions.iter().filter_map(makes).find(|(session, _)| Left::of(session).is_some_and(|left| paths::below(&left.folder, storyboard).is_some())),
+    }
+}
+
 /// What the list says of a film this caller makes, beside what its storyboard says. The one place
-/// that knows whose film it is: a film session's subject and request come here (S6 of
-/// docs/show-me-how-slices.md); until then a film is about its title.
+/// that knows whose film it is: a film session's is about what the session was started for, and any
+/// other about its title.
 fn about(ws: &Workspace, caller: &Caller, storyboard: &Path) -> About {
+    if let Some((session, film)) = film_session(ws, caller, storyboard) {
+        return About {
+            subject: Some(film.subject.clone()),
+            request: film.request.clone(),
+            project: Some(session.project_id.clone()),
+            session: film.session.clone(),
+            film_session: Some(session.id.clone()),
+            length: Some(film.length),
+            chapter: None,
+        };
+    }
     let session = caller.session.as_deref().and_then(|id| ws.state.session(id));
     let project = session.map(|session| session.project_id.clone()).or_else(|| ws.world(caller).project_at(storyboard));
     About { project, session: session.map(|session| session.id.clone()), ..About::default() }
+}
+
+/// The voice that was asked for when a storyboard's film session was started.
+fn film_voice(ws: &Workspace, caller: &Caller, storyboard: &Path) -> Option<Reader> {
+    film_session(ws, caller, storyboard).and_then(|(_, film)| film.voice)
 }
 
 /// "a-video/storyboard.json", for the words of an op.
@@ -220,8 +264,9 @@ fn short(storyboard: &Path) -> String {
     format!("{}/{}", name(storyboard.parent()), name(Some(storyboard)))
 }
 
-fn video_make(_: &mut Workspace, _: &Caller, _: &Op) -> Planned {
-    Err(failed("Not yet: films are started from here in a later slice."))
+fn video_make(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
+    let ask = crate::video_make::ask(ws, caller, op)?;
+    plan(Kind::Start, ask.words(ws), move |ws, r, window, cx| crate::video_make::start(ws, ask, r, window, cx))
 }
 
 fn video_check(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
@@ -237,7 +282,7 @@ fn video_guide(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
 fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
     let (env, person) = (ws.env.clone(), ws.caller_is_person(caller));
-    let tts = ws.state.film_defaults.voice.to_look();
+    let tts = film_voice(ws, caller, &asked.path).unwrap_or(ws.state.film_defaults.voice).to_look();
     read_later(move || match asked.find() {
         Ok(source) => told(person, answers::lint(&paths::root(), &env, &source, &tts)),
         Err(why) => failed(why),
@@ -247,7 +292,7 @@ fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
 fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
     let at = make::seconds(op.text("at")).map_err(usage)?;
-    let tts = ws.state.film_defaults.voice.to_look();
+    let tts = film_voice(ws, caller, &asked.path).unwrap_or(ws.state.film_defaults.voice).to_look();
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
     let planned = plan(Kind::Board, format!("draw the contact sheet of {}", short(&asked.path)), {
         let asked = asked.clone();
@@ -280,7 +325,9 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
 
 fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
-    let (asked_voice, default) = (Reader::asked(op.text("voice")).map_err(usage)?, ws.state.film_defaults.voice);
+    // One it was started with counts as asked for, when the session forgets to pass it on.
+    let asked_voice = Reader::asked(op.text("voice")).map_err(usage)?.or_else(|| film_voice(ws, caller, &asked.path));
+    let default = ws.state.film_defaults.voice;
     let draft = op.on("draft");
     let about = about(ws, caller, &asked.path);
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
@@ -304,6 +351,7 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 let (film, title, reply) = task.await;
                 let _ = this.update(cx, |ws, cx| {
                     ws.video.end(number, film.as_ref(), &reply);
+                    ws.clean_films(cx);
                     match title {
                         Some(title) => ws.show_toast(format!("Film ready: {title}"), cx),
                         None => cx.notify(),
@@ -368,8 +416,14 @@ fn video_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
 fn video_delete(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let word = op.text("film").unwrap_or_default().to_string();
     let (shown, person) = (shown(ws, caller), ws.caller_is_person(caller));
-    plan(Kind::Remove, format!("delete the film {word}"), move |_, r, _, cx| {
-        let task = cx.background_spawn(async move { answers::delete(&Films::at(&paths::root()), &word, shown) });
+    plan(Kind::Remove, format!("delete the film {word}"), move |ws, r, _, cx| {
+        let (env, open) = (ws.env.clone(), ws.film_folders());
+        let task = cx.background_spawn(async move {
+            let root = paths::root();
+            // While the film is there: the engine looks at it before it removes what it was made from.
+            start::deleted(&root, &env, &open, &word, &shown);
+            answers::delete(&Films::at(&root), &word, shown)
+        });
         cx.spawn(async move |this, cx| {
             let reply = task.await;
             let _ = this.update(cx, |ws, cx| {
@@ -451,6 +505,21 @@ mod tests {
         assert!(state.failed.is_empty() && state.ready == ["d"]);
     }
 
+    /// A film session's folder is not cleaned while a film is made from it, by whoever.
+    #[test]
+    fn a_film_being_made_is_known_by_its_session_and_by_its_folder() {
+        let mut state = VideoState::default();
+        let folder = Path::new("/wt/shop/.show-me-how/a-video");
+        let job = Job::new();
+        // The person makes it again.
+        state.begin(folder.join("storyboard.json"), None, job.clone());
+        state.begin("/wt/shop/.show-me-how/another/storyboard.json".into(), Some("s-2".into()), Job::new());
+        assert!(state.is_from("s-1", folder) && state.is_from("s-2", Path::new("/wt/shop/.show-me-how/a-vide")));
+        assert!(!state.is_from("s-1", Path::new("/wt/shop/.show-me-how/a-vide")));
+        state.stop_from("s-1", folder);
+        assert!(job.cancelled() && !state.making[1].job.cancelled());
+    }
+
     #[test]
     fn an_op_names_a_storyboard_by_its_folder_and_file() {
         assert_eq!(short(Path::new("/wt/shop/.show-me-how/a-video/storyboard.json")), "a-video/storyboard.json");
@@ -468,7 +537,7 @@ mod tests {
             let body = source.split(&format!("\nfn {function}(")).nth(1).unwrap().split("\nfn ").next().unwrap();
             let planned = body.split("plan(Kind::").nth(1).map(|rest| rest.split(',').next().unwrap().to_string());
             let kind = planned.or_else(|| body.contains("read_later(").then(|| "Read".into()));
-            assert!(kind == Some(format!("{:?}", op.kind_v1)) || op.name == "video.make", "{}: {kind:?}", op.name);
+            assert!(kind == Some(format!("{:?}", op.kind_v1)), "{}: {kind:?}", op.name);
         }
     }
 }

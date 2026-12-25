@@ -1254,6 +1254,52 @@ pub fn listed_files(dir: &Path) -> anyhow::Result<Vec<String>> {
     Ok(files)
 }
 
+// ----- a pull request a film is about (`video::start`) ----------------------------------------
+
+/// A pull request to make a film about, at its latest commit, in `video/<n>`: the twin of
+/// [`checkout_review`]. It is a worktree of its own, so that a review of the same pull request and
+/// its film never move each other's files, and nothing is pushed from it either.
+pub fn checkout_video(root: &Path, project_name: &str, number: u64) -> anyhow::Result<PrCheckout> {
+    let branch = format!("video/{number}");
+    let target = format!("refs/glasscode/pr/{number}");
+    // Where this checkout was put last. The pull request's own ref moves with its review too.
+    let placed = format!("refs/glasscode/video/{number}");
+    let previous = rev(root, &placed);
+    fetch_pr(root, number)?;
+    let checkout = match worktrees(root)?.into_iter().find(|w| w.branch == branch && w.path.is_dir()) {
+        Some(wt) => {
+            let note = bring_up_to(&wt.path, &target, previous.as_deref(), &format!("PR #{number}"))?;
+            PrCheckout { path: wt.path, branch: branch.clone(), note }
+        }
+        None => {
+            let dir = free_dir(project_name, &format!("video-{number}"));
+            std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
+            // The branch is Glasscode's own: start it again at the PR's head.
+            let mut cmd = git(root);
+            cmd.args(["worktree", "add", "--quiet", "-B", &branch]).arg(&dir).arg(&target);
+            run(cmd)?;
+            PrCheckout { path: dir, branch: branch.clone(), note: format!("Checked out PR #{number} at its latest commit.") }
+        }
+    };
+    if rev(&checkout.path, "HEAD") == rev(root, &target) {
+        let mut cmd = git(root);
+        cmd.args(["update-ref", &placed, &target]);
+        run(cmd)?;
+    }
+    // No film is worth a checkout that could push over someone's branch: this one must succeed.
+    let mut cmd = git(root);
+    cmd.args(["config", &format!("branch.{branch}.pushRemote"), "video-only-do-not-push"]);
+    run(cmd)?;
+    Ok(checkout)
+}
+
+/// Where a pull request's checkout left `base`, the branch on origin it goes into, as last fetched.
+pub fn left_from(dir: &Path, base: &str) -> Option<String> {
+    let mut cmd = git(dir);
+    cmd.args(["merge-base", "HEAD", &format!("refs/remotes/origin/{base}")]);
+    run(cmd).ok().map(|sha| sha.trim().to_string()).filter(|sha| !sha.is_empty())
+}
+
 #[cfg(test)]
 mod tree_tests {
     use super::*;

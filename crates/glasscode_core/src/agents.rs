@@ -1581,6 +1581,7 @@ mod tests {
             initial_prompt: Some("- fix the retry".into()),
             team_task: None,
             review: None,
+            film: None,
             model: Some("opus".into()),
             mode: Some("plan".into()),
             created_at: 0,

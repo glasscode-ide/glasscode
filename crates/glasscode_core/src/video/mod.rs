@@ -4,7 +4,8 @@
 //! runs it. [`storyboard`] says which file a command may name, [`work`] is the folder the engine
 //! gets it in, [`make`] draws and films it, [`films`] keeps the films, [`guide`] is what the agent
 //! that writes one follows, and [`digest`] is what that agent is told about a session. [`voice`]
-//! says who reads a film, and keeps the key of the narrator that needs one.
+//! says who reads a film, and keeps the key of the narrator that needs one. [`start`] gets a film
+//! session its worktree, its brief and its first prompt.
 //!
 //! The engine is a Node.js program that prints one JSON line per command. Nothing outside this
 //! module knows its flags or its fields, so that it can be replaced.
@@ -18,6 +19,7 @@ pub mod films;
 pub mod guide;
 pub mod make;
 pub mod proc;
+pub mod start;
 pub mod storyboard;
 pub mod voice;
 pub mod work;

@@ -171,21 +171,27 @@ Before the first film, on a background task, with its state shown in the tab:
 
 ### 6.4 The film session
 
-Glasscode starts an ordinary interactive session, marked as a film session (a new saved field naming its film), with a first prompt and a brief file.
+Glasscode starts an ordinary interactive session, marked as a film session (a saved field with its folder, subject, request, length and voice), with a first prompt and a brief file. A film it renders is filed under that field, not under what the storyboard says of itself.
 
 | Subject | Worktree | The brief holds |
 |---|---|---|
 | A session | the same worktree as that session | the digest of 6.8 |
 | A pull request | `video/<n>`, at the pushed head, push disabled (a twin of `git::checkout_review`) | title, body, author, files, and where the diff is |
-| A topic | the worktree the tab was opened in | the topic text |
-| A branch (no session) | that worktree | commits and diff since the base branch |
+| A topic | the worktree it was asked in, else the project's own folder | the topic text |
+| A branch (no session, or a terminal) | that worktree | commits and diff since the base branch, uncommitted changes included |
 
-- The app picks the slug (`session-<id8>`, `pr-<n>`, or the engine's `slug.mjs` of the topic), runs `work.mjs start`, and writes `brief.md` into `<worktree>/.show-me-how/<slug>-video/`, kept out of git with `git::exclude`. Nothing an agent must read lies outside its worktree.
-- The first prompt is short: the subject, the length in seconds, the tone, the brief's path, the storyboard's path, and "run `glasscode video guide` and follow it". It travels as a command-line argument, so the brief is never in it.
-- Claude also gets a second skill in Glasscode's plugin, `skills/show-me-how/SKILL.md`, and Codex a line in its instructions. Both say: to make a film, or when the person asks for a video of something, run `glasscode video make`; inside a film session, follow `glasscode video guide`.
+- The app picks the slug (`session-<id8>`, `pr-<n>`, or the engine's `slug.mjs` of the topic or the branch), runs `work.mjs start`, and writes `brief.md` into `<worktree>/.show-me-how/<slug>-video/`, kept out of git with `git::exclude`. Nothing an agent must read lies outside its worktree. A folder that is there already is never used again, as a stranger's branch can bring one: the next film is `<slug>-2-video`.
+- `--session` or `--pr` with a topic narrows the film: the topic is then its request. `--since` puts its moment into the request, so that such a film does not replace the one of the whole session.
+- The first prompt is short: the kind of subject, the length in seconds, the tone, captions and music when they are off, the voice when one was asked for, the brief's path, the storyboard's path, and "run `glasscode video guide` and follow it". It travels as a command-line argument, so the brief is never in it. Of a topic or a branch it has only the folder's name, in plain letters, digits and dashes; of a pull request or a session, no title.
+- Claude also gets a second skill in Glasscode's plugin, `skills/show-me-how/SKILL.md`, and Codex a line in its instructions. Both say: to make a film, or when the person asks for a video of something, run `glasscode video make`; inside a film session, follow `glasscode video guide`. A film session that runs `video make` itself is refused, or each would start the next.
 - The agent defaults to the source session's agent and account, and the person can change it in the tab.
-- **Trust.** A film session about a quarantined session is quarantined before it starts (`control_mark_quarantined`), and a film about a stranger's pull request is quarantined as a review of it is (`control_quarantine_for`).
-- The film session stays until the person closes it. Its scratch folder is cleaned (`work.mjs clean`) when the film is deleted, when its session is closed, or when its worktree is removed, whichever comes first. The app's work folder for that storyboard (6.10) goes with it, recordings and all.
+- **Trust.** One function (`video::start::quarantine`) settles it, and the session is marked before its agent starts. It is quarantined when the session it is about or the session that asked is, when a quarantined session works in its worktree, and when the pull request's author is not trusted, by the rule for a review. A pull request whose author cannot be read makes no film.
+- **It is not that branch's session.** A film session often shares another session's worktree and branch. It has no pull request and no piece of work of its own, so failed checks are never sent to it, its turns say nothing of the branch's work, and the archive of a removed worktree leaves its conversation out.
+- The film session stays until the person closes it. Its scratch folder is cleaned (`work.mjs clean`) when the last film it made is deleted, when its session is closed, or when its worktree is removed, whichever comes first. The app's work folder for that storyboard (6.10) goes with it, recordings and all. With these limits:
+  - The engine removes the folder only for a film that is there. A session closed without one leaves its storyboard in the worktree, out of git; only the app's folder goes.
+  - With the worktree, only the app's folder is removed by hand: a program that looks at the other one would keep git from removing it.
+  - While a film is being made from the folder, cleaning waits for its end. When the worktree goes, that film is stopped.
+  - A session that moves to the server is not closed, and nothing is cleaned.
 
 `glasscode video guide` prints Glasscode's own steps, then the engine's `comedy.md`, `storyboard.md` and example, then its catalog. The steps:
 
@@ -193,7 +199,7 @@ Glasscode starts an ordinary interactive session, marked as a film session (a ne
 2. Write the storyboard, with `"length"` as given.
 3. `glasscode video lint <storyboard>` until it is clean.
 4. `glasscode video preview <storyboard>`, open the sheet, and fix what does not read. At most three full sheets.
-5. `glasscode video render <storyboard>`.
+5. `glasscode video render <storyboard>`, with the voice the first message names. An agent whose shell stops long commands adds `--detach` and then runs `glasscode wait <id>`.
 6. End with the sentence the film teaches and the sources, one per line.
 
 ### 6.5 The narrator and the key
@@ -215,7 +221,7 @@ A new op group, `video`, with its own gate row.
 
 | Command | Does | Effect |
 |---|---|---|
-| `video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude\|codex] [--length quick\|standard\|long\|walkthrough] [--tone <t>] [--voice gemini\|system\|none] [--since <when>] [--open]` | starts a film session and answers with the film's id | Create; long |
+| `video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude\|codex] [--length quick\|standard\|long\|walkthrough] [--tone <t>] [--voice gemini\|system\|none] [--since <when>] [--open]` | starts a film session; answers with the session's id, and the film's name, brief and storyboard | Create; long, cancellable |
 | `video check` | Node.js, the engine, ffmpeg and the key: there or not, never the key | Read |
 | `video guide` | the guide of 6.4 | Read |
 | `video lint <storyboard>` | the engine's `lint` | Read |
@@ -225,6 +231,7 @@ A new op group, `video`, with its own gate row.
 | `video open <film> [--folder]` | plays a film, or shows its folder | Navigate |
 | `video delete <film>` | removes a film | Destructive; the person only |
 
+- `video make` answers once the session is there. The film's own id does not exist before the first render, so `id` is the session's: it is what `video list --session` and the undo (closing it) take. It can be stopped until the session starts.
 - `glasscode show` is taken (`app.open`), so the noun is `video`, with `videos` and `film` as aliases.
 - A storyboard path must lie under `.show-me-how/` in the calling session's worktree. Any other path is refused before the engine starts, and one on another drive or another computer before the disk is touched. A link or a junction on the way is refused, and so is a name that ends in a space or a dot, which Windows can read as another one. So is a path that leads into a project by another name, because the gate read the rules of the project the path names.
 - The storyboard is read once, when it is the film's turn, and the pictures it names with it, through an open that follows no link and takes no file with a second name. The engine gets copies (6.10). What the session changes later changes nothing.
@@ -277,7 +284,7 @@ The digest is bounded at about 60 KB. When it does not fit, a message over 6,500
 | `<worktree>/.show-me-how/` | brief, storyboard, its pictures, the contact sheet | scratch, out of git |
 | `~/.show-me-how/voice/` | a week of recordings of the plugin's own films, where the engine looks too | the engine's |
 
-A session writes its worktree at any time, and the engine has the person's rights, so the engine never reads or writes there. Each folder of storyboards has one work folder, named by a hash of its path. Copied in are the storyboard and the PNG, JPEG and WebP files its `src` fields name, at most 200 of them, 20 MB each and 100 MB together. A storyboard that names more is refused. Copied out is the contact sheet, beside the session's storyboard. A `take-` folder goes when the call ends. The recordings stay, so a film made again after a small change records only what is new. They go when the film is done with (6.4), or after a week without use.
+A session writes its worktree at any time, and the engine has the person's rights, so the engine never reads or writes there, but for `work.mjs start` and `clean`, which make and remove a film's folder and refuse a link on the way. Each folder of storyboards has one work folder, named by a hash of its path. Copied in are the storyboard and the PNG, JPEG and WebP files its `src` fields name, at most 200 of them, 20 MB each and 100 MB together. A storyboard that names more is refused. Copied out is the contact sheet, beside the session's storyboard. A `take-` folder goes when the call ends. The recordings stay, so a film made again after a small change records only what is new. They go when the film is done with (6.4), or after a week without use.
 
 ## 7. Windows and macOS
 

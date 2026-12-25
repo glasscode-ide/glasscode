@@ -14,7 +14,7 @@ You write a storyboard, one JSON file. Glasscode draws it, reads it aloud and ke
 2. Write the storyboard, with `\"length\"` as given, in seconds.
 3. Run `glasscode video lint <storyboard>` until it is clean.
 4. Run `glasscode video preview <storyboard>`, open the sheet it names, and fix what does not read. Draw at most three full sheets; `--at 3.2,7` draws single moments.
-5. Run `glasscode video render <storyboard>`. It takes a few minutes and answers with the film's id.
+5. Run `glasscode video render <storyboard>`, with the `--voice` your first message names, if it names one. It takes a few minutes and answers with the film's id. If your shell stops long commands, add `--detach`: the command then prints an id at once, and `glasscode wait <id>` says how far the film is until it is ready.
 6. End with the sentence the film teaches and the sources, one per line.
 ";
 
@@ -45,7 +45,7 @@ mod tests {
 
     #[test]
     fn the_steps_name_each_command_in_the_order_it_is_used() {
-        let at: Vec<usize> = ["1. Read the brief", "`glasscode video lint <storyboard>`", "`glasscode video preview <storyboard>`", "`glasscode video render <storyboard>`", "6. End with the sentence"].iter().map(|words| STEPS.find(words).expect(words)).collect();
+        let at: Vec<usize> = ["1. Read the brief", "`glasscode video lint <storyboard>`", "`glasscode video preview <storyboard>`", "`glasscode video render <storyboard>`", "add `--detach`", "`glasscode wait <id>`", "6. End with the sentence"].iter().map(|words| STEPS.find(words).expect(words)).collect();
         assert!(at.is_sorted());
         assert!(!STEPS.contains(".mjs"), "an agent never runs the engine itself");
     }

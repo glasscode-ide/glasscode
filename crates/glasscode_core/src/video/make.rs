@@ -165,7 +165,7 @@ pub fn look(root: &Path, env: &HashMap<String, String>) -> Result<Engine, String
 
 /// The engine, fetched when it is missing, with an ffmpeg when it is `to_film`. `say` gets what is
 /// going on.
-fn ready(root: &Path, env: &HashMap<String, String>, to_film: bool, job: Option<&Job>, say: &mut dyn FnMut(String)) -> Result<Engine, Unmade> {
+pub(super) fn ready(root: &Path, env: &HashMap<String, String>, to_film: bool, job: Option<&Job>, say: &mut dyn FnMut(String)) -> Result<Engine, Unmade> {
     let open = || if to_film { Engine::open(root, env) } else { Engine::open_to_look(root, env) };
     // The engine, then ffmpeg, then both are there.
     for _ in 0..2 {
@@ -236,7 +236,8 @@ fn step(job: Option<&Job>, step: u32, of: u32, text: String) {
 
 /// Render the film and file it. `job` says how far it is, and stops it.
 pub fn render(order: &Order, job: &Job) -> Result<Made, Unmade> {
-    let _turn = turn(&order.root, order.about.session.as_deref(), job)?;
+    // Whose render it is: a film session's own, and not that of the session its film is about.
+    let _turn = turn(&order.root, order.about.film_session.as_deref().or(order.about.session.as_deref()), job)?;
     let work = Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?;
     let words = work.read.words()?;
     let engine = ready(&order.root, &order.env, true, Some(job), &mut |text| job.step(1, STEPS, text))?;

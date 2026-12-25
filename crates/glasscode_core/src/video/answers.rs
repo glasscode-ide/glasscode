@@ -104,6 +104,11 @@ fn unmade(what: &str, why: Unmade, job: Option<&Job>) -> Reply {
     }
 }
 
+/// `video make`, when there is no film session.
+pub fn not_started(why: Unmade, job: Option<&Job>) -> Reply {
+    unmade("The film could not be started", why, job)
+}
+
 /// `video preview`: where the sheet is and what the engine remarked.
 pub fn preview(made: Result<Preview, Unmade>, job: Option<&Job>) -> Reply {
     match made {
