@@ -14,7 +14,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::model::AgentKind;
-use crate::transcript::{claude_user_text, clip, codex_injected, first_line, short_path, str_of};
+use crate::transcript::{claude_user_text, claude_user_words, clip, codex_injected, first_line, short_path, str_of};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Entry {
@@ -164,6 +164,8 @@ pub struct ChatLog {
     pub unanswered: Option<usize>,
     /// Codex: the turn being read.
     turn: Option<OpenTurn>,
+    /// Keep messages whole, however long: for a reader that says itself what it cuts.
+    whole: bool,
     /// Bumped on every change, so a view knows when to redraw.
     pub generation: u64,
 }
@@ -191,6 +193,7 @@ impl ChatLog {
             queued: Vec::new(),
             unanswered: None,
             turn: None,
+            whole: false,
             generation: 0,
         };
         log.poll();
@@ -243,7 +246,22 @@ impl ChatLog {
     }
 
     fn open_empty(agent: AgentKind, path: &Path) -> Self {
-        ChatLog { agent, path: path.to_path_buf(), offset: 0, entries: Vec::new(), tools: HashMap::new(), todos: None, truncated: false, model: None, context_percent: None, queued: Vec::new(), unanswered: None, turn: None, generation: 0 }
+        ChatLog { agent, path: path.to_path_buf(), offset: 0, entries: Vec::new(), tools: HashMap::new(), todos: None, truncated: false, model: None, context_percent: None, queued: Vec::new(), unanswered: None, turn: None, whole: false, generation: 0 }
+    }
+
+    /// A log that has read nothing, for a reader that feeds it a file line by line from the first
+    /// ([`ChatLog::feed`]): `open` starts a long conversation near its end, and shows the first 6000
+    /// characters of a message (the digest of a session reads both whole).
+    pub(crate) fn unread(agent: AgentKind, path: &Path) -> Self {
+        ChatLog { whole: true, ..ChatLog::open_empty(agent, path) }
+    }
+
+    /// One line of the file, read: it may add entries, or finish earlier ones (a tool's result).
+    pub(crate) fn feed(&mut self, value: &Value) {
+        match self.agent {
+            AgentKind::Codex => self.codex_line(value),
+            _ => self.claude_line(value),
+        }
     }
 
     /// The tool still running (asked, no result yet), latest first: what a permission
@@ -420,7 +438,7 @@ impl ChatLog {
             }
             return;
         }
-        match claude_user_text(t) {
+        match if self.whole { claude_user_words(t, usize::MAX) } else { claude_user_text(t) } {
             Some(text) => self.push_user(&text, images),
             None if !images.is_empty() => self.push_user("", images),
             None => {}

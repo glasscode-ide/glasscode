@@ -2,7 +2,8 @@
 //! engine (docs/show-me-how-design.md). This file is the contract with the engine (section 5):
 //! one call per command, and what each answers. [`engine`] gets it onto this computer, [`proc`]
 //! runs it. [`storyboard`] says which file a command may name, [`make`] draws and films it,
-//! [`films`] keeps the films, and [`guide`] is what the agent that writes one follows.
+//! [`films`] keeps the films, [`guide`] is what the agent that writes one follows, and [`digest`]
+//! is what that agent is told about a session.
 //!
 //! The engine is a Node.js program that prints one JSON line per command. Nothing outside this
 //! module knows its flags or its fields, so that it can be replaced.
@@ -10,6 +11,7 @@
 //! Every call starts a process and waits for it: make them from a background task.
 
 pub mod answers;
+pub mod digest;
 pub mod engine;
 pub mod films;
 pub mod guide;
