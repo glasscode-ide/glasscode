@@ -616,6 +616,31 @@ fn work_that_was_committed_by_hand_and_merged_is_not_mains() {
     assert!(part(&text, 5).contains("export.rs +1 −1") && part(&text, 5).contains("Stream the export") && !text.contains("elsewhere.rs"), "{text}");
 }
 
+/// The same, and the session went on: its branch is past the place where `main` has the first commit.
+#[test]
+fn work_that_was_merged_before_the_next_turn_is_not_mains() {
+    let (repo, head) = repository();
+    let root = repo.path();
+    let tree = tempfile::tempdir().unwrap();
+    let work = tree.path().join("work");
+    sh(root, START, &["worktree", "add", "-q", "-b", "fix/csv", work.to_str().unwrap()]);
+    write(&work, "export.rs", "fn export() { stream() }\n");
+    let first = commit(&work, START + 5 * MINUTE, "Stream the export");
+    sh(root, START + 6 * MINUTE, &["merge", "-q", "--ff-only", "fix/csv"]);
+    write(&work, "second.rs", "the second turn's\n");
+    let second = commit(&work, START + 11 * MINUTE, "The second turn");
+    let mut one = report("p1", START, START + 3 * MINUTE, "It streams.");
+    one.files = vec![FileDelta { path: "export.rs".into(), added: 1, removed: 1 }];
+    let mut two = report("p2", START + 10 * MINUTE, START + 12 * MINUTE, "Done two.");
+    two.commits = vec![format!("{} The second turn", &second[..7])];
+    let file = transcript(&[said(START, "Stream it"), replied(START + MINUTE, "It streams."), said(START + 10 * MINUTE, "Two"), replied(START + 11 * MINUTE, "Done two.")]);
+    let events = vec![began("p1", START, Some(&head), "Stream it"), ended(&one), began("p2", START + 10 * MINUTE, Some(&first), "Two"), ended(&two)];
+    let text = build(&Input { events, ..input(AgentKind::Claude, &work, Some(file.path())) }).text;
+    let git = part(&text, 5);
+    assert!(git.contains("Stream the export") && git.contains("export.rs +1 −1") && git.contains("The second turn") && git.contains("second.rs +1 −0"), "{git}");
+    assert!(!git.contains("came in from"), "{git}");
+}
+
 /// A session that goes on with a colleague's branch and takes in `main`: neither the colleague's
 /// work nor that of `main` is its own.
 #[test]
@@ -684,6 +709,43 @@ fn a_first_turn_that_amended_its_commit_keeps_its_work() {
     // From a moment on, it is the last commit before that moment, and it says why.
     let digest = build(&Input { since_ms: Some(START - MINUTE / 2), ..input });
     assert!(digest.text.contains("the last commit before that moment: the commit the first of these turns began at is not in the branch any more"), "{}", digest.text);
+}
+
+/// Git had no answer when the first turn began. The next turn's commit is not the first one's.
+#[test]
+fn a_first_turn_without_a_commit_is_not_given_the_next_ones() {
+    let (repo, main) = repository();
+    let root = repo.path();
+    let tree = tempfile::tempdir().unwrap();
+    let work = tree.path().join("work");
+    sh(root, START, &["worktree", "add", "-q", "-b", "fix/csv", work.to_str().unwrap()]);
+    write(&work, "one.rs", "the first turn's\n");
+    let second = commit(&work, START + MINUTE, "The first turn");
+    write(&work, "two.rs", "the second turn's\n");
+    commit(&work, START + 11 * MINUTE, "The second turn");
+    let file = transcript(&[said(START, "One"), replied(START + MINUTE, "Done one."), said(START + 10 * MINUTE, "Two"), replied(START + 11 * MINUTE, "Done two.")]);
+    let events = vec![
+        began("p1", START, None, "One"),
+        ended(&report("p1", START, START + 2 * MINUTE, "Done one.")),
+        began("p2", START + 10 * MINUTE, Some(&second), "Two"),
+        ended(&report("p2", START + 10 * MINUTE, START + 12 * MINUTE, "Done two.")),
+    ];
+    let input = Input { events, ..input(AgentKind::Claude, &work, Some(file.path())) };
+    let digest = build(&input);
+    assert_eq!(digest.base.as_deref(), Some(main.as_str()));
+    let git = part(&digest.text, 5);
+    assert!(git.contains("one.rs +1 −0") && git.contains("two.rs +1 −0"), "{git}");
+    assert!(git.contains("where the branch left `main`: the session's first turn has no record of the commit it began at, so earlier work on the branch is in it too"), "{git}");
+    let digest = build(&Input { since_ms: Some(START - MINUTE / 2), ..input.clone() });
+    assert_eq!(digest.base.as_deref(), Some(main.as_str()));
+    assert!(digest.text.contains("the last commit before that moment: the first of these turns has no record of the commit it began at"), "{}", digest.text);
+    // With no default branch to have left, the later turn's commit is better than none, and says so.
+    sh(&work, START, &["checkout", "-q", "--detach"]);
+    sh(root, START, &["checkout", "-q", "--detach"]);
+    sh(root, START, &["branch", "-q", "-D", "main", "fix/csv"]);
+    let digest = build(&input);
+    assert_eq!(digest.base.as_deref(), Some(second.as_str()));
+    assert!(digest.text.contains("the commit a later turn began at: the session's first turn has no record of the commit it began at, so the work before that turn is not in it"), "{}", digest.text);
 }
 
 /// A log pasted into one message gives its middle before the commands, the replies and the diff

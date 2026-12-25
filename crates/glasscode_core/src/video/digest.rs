@@ -694,24 +694,39 @@ struct GitPart {
 }
 
 /// The commit the comparison starts at, and which one it is. `heads` are the commits the turns began
-/// at, `left` where the branch left the default branch. A later turn's commit is never taken for the
-/// first one's: what the turns before it did would be missing without a word.
-fn base_of(dir: &Path, heads: &[String], since: Option<u64>, left: Option<&(String, String)>) -> Option<(String, String)> {
+/// at, with a None for a turn that has no record of its own, `left` where the branch left the default
+/// branch. A later turn's commit is never taken for the first one's: what the turns before it did would
+/// be missing without a word.
+fn base_of(dir: &Path, heads: &[Option<String>], since: Option<u64>, left: Option<&(String, String)>) -> Option<(String, String)> {
     let known = |head: &&String| head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()) && git::is_ancestor(dir, head, "HEAD");
     let which = if since.is_some() { "the first of these turns" } else { "the session's first turn" };
-    if let Some(head) = heads.first().filter(known) {
+    let first = heads.first().and_then(Option::as_ref);
+    if let Some(head) = first.filter(known) {
         return Some((git::commit_of(dir, head)?, format!("the commit {which} began at")));
     }
     if let Some(sha) = since.and_then(|ms| git::commit_before(dir, ms / 1000)) {
-        let gone = if heads.is_empty() { "" } else { ": the commit the first of these turns began at is not in the branch any more, since an amend or a rebase replaced it, so some earlier work may be in it too" };
+        let gone = match first {
+            Some(_) => ": the commit the first of these turns began at is not in the branch any more, since an amend or a rebase replaced it, so some earlier work may be in it too",
+            None if recorded(heads) => ": the first of these turns has no record of the commit it began at, so some earlier work may be in it too",
+            None => "",
+        };
         return Some((sha, format!("the last commit before that moment{gone}")));
     }
-    let gone = if heads.is_empty() { "no turn has a record of the commit it began at".into() } else { format!("the commit {which} began at is not in the branch any more, since an amend or a rebase replaced it") };
+    let gone = match first {
+        Some(_) => format!("the commit {which} began at is not in the branch any more, since an amend or a rebase replaced it"),
+        None if recorded(heads) => format!("{which} has no record of the commit it began at"),
+        None => "no turn has a record of the commit it began at".into(),
+    };
     if let Some((sha, branch)) = left {
         return Some((sha.clone(), format!("where the branch left `{branch}`: {gone}, so earlier work on the branch is in it too")));
     }
-    let head = heads.iter().find(known)?;
+    let head = heads.iter().flatten().find(known)?;
     Some((git::commit_of(dir, head)?, format!("the commit a later turn began at: {gone}, so the work before that turn is not in it")))
+}
+
+/// Whether any turn has a record of the commit it began at.
+fn recorded(heads: &[Option<String>]) -> bool {
+    heads.iter().any(Option::is_some)
 }
 
 /// What came in from the default branch since the base: its commits, and the files that no other
@@ -729,8 +744,10 @@ impl CameIn {
     /// While the session's work is not in the default branch, all that the default branch has since
     /// the base came from it. Once it was merged there, its own commits are in the default branch as
     /// well. What came in then is what was merged into the branch (it is not on the branch's own
-    /// line), and what was there before the session's first commit (the branch was moved forward). That
-    /// first one may have been made after the turn, by the person: it has a file the session changed.
+    /// line), and what was there before the session's first commit (the branch was moved forward). A
+    /// commit of the session may have been made after the turn, by the person: it has a file the session
+    /// changed. One of the default branch that has such a file, and that the branch was moved forward
+    /// to, cannot be told from it, and counts as the session's.
     fn of(dir: &Path, base: &str, left: &str, files: &HashSet<String>, own: impl Fn(&git::Change) -> bool) -> CameIn {
         if git::is_ancestor(dir, left, base) {
             return CameIn::default();
@@ -752,9 +769,10 @@ impl CameIn {
                 look.extend(change.parents.iter().map(String::as_str));
             }
         }
-        let merged = line.first().is_some_and(|head| head.sha == left) || line.iter().any(|change| theirs.contains(change.sha.as_str()) && own(change));
+        let of_the_session = |change: &git::Change| own(change) || change.files.iter().any(|file| files.contains(file));
+        let merged = line.first().is_some_and(|head| head.sha == left) || line.iter().any(|change| theirs.contains(change.sha.as_str()) && of_the_session(change));
         if merged {
-            let first = line.iter().rposition(|change| own(change) || change.files.iter().any(|file| files.contains(file)));
+            let first = line.iter().rposition(|change| of_the_session(change));
             let place: HashMap<&str, usize> = line.iter().enumerate().map(|(at, change)| (change.sha.as_str(), at)).collect();
             theirs.retain(|sha| !own(by_id[sha]) && place.get(sha).is_none_or(|at| first.is_none_or(|first| *at > first)));
         }
@@ -765,14 +783,14 @@ impl CameIn {
 }
 
 impl GitPart {
-    fn gather(dir: &Path, heads: &[String], made: &[String], files: &HashSet<String>, since: Option<u64>, running: Option<u64>) -> Result<GitPart, String> {
+    fn gather(dir: &Path, heads: &[Option<String>], made: &[String], files: &HashSet<String>, since: Option<u64>, running: Option<u64>) -> Result<GitPart, String> {
         let changed = git::status(dir).map_err(|err| format!("Git could not read the worktree: {}", kept(&git::short_error(&err))))?;
         let left = git::branch_base(dir);
         let (base, mut why) = base_of(dir, heads, since, left.as_ref()).ok_or("There is no commit to compare the worktree with.")?;
         let own = |sha: &str, at: u64| made.iter().any(|m| m.starts_with(sha) || sha.starts_with(m.as_str())) || running.is_some_and(|since| at >= since / 1000);
         // Without a record of its turns, the session's own commits are not known from others.
         let mut came = match &left {
-            Some((left, _)) if !heads.is_empty() => CameIn::of(dir, &base, left, files, |change| own(&change.sha, change.at)),
+            Some((left, _)) if recorded(heads) => CameIn::of(dir, &base, left, files, |change| own(&change.sha, change.at)),
             _ => CameIn::default(),
         };
         came.files.retain(|file| !changed.iter().any(|change| change.path == *file));
@@ -783,7 +801,7 @@ impl GitPart {
         for commit in &mut commits {
             (commit.subject, commit.author, commit.body) = (kept(&commit.subject), kept(&commit.author), clip(&kept(&commit.body), 400));
         }
-        let foreign = if heads.is_empty() { HashSet::new() } else { commits.iter().filter(|c| !own(&c.sha, c.at)).map(|c| c.sha.clone()).collect() };
+        let foreign = if !recorded(heads) { HashSet::new() } else { commits.iter().filter(|c| !own(&c.sha, c.at)).map(|c| c.sha.clone()).collect() };
         let mut stat = git::stat_from(dir, &base).unwrap_or_default();
         let all = stat.len();
         stat.retain(|file| !came.files.contains(&file.path));
@@ -866,7 +884,7 @@ impl Material {
             steps.retain(|s| s.at.is_none_or(|at| at >= begin));
             from = Some(begin);
         }
-        let heads: Vec<String> = started.iter().filter(|e| from.is_none_or(|from| e.at_ms() >= from)).filter_map(|e| e.data["head"].as_str().map(str::to_string)).collect();
+        let heads: Vec<Option<String>> = started.iter().filter(|e| from.is_none_or(|from| e.at_ms() >= from)).map(|e| e.data["head"].as_str().map(str::to_string)).collect();
 
         let mut messages = Vec::new();
         let mut numbers = HashMap::new();
@@ -897,7 +915,7 @@ impl Material {
         }
         let git = GitPart::gather(&input.worktree, &heads, &made, &touched, input.since_ms, running);
         let began = first_report.filter(|report| input.since_ms.is_none() && first_step.is_some_and(|step| step + 60_000 < *report));
-        if let Some(report) = began.filter(|_| git.as_ref().is_ok_and(|g| heads.iter().any(|head| g.base.starts_with(head.as_str())))) {
+        if let Some(report) = began.filter(|_| git.as_ref().is_ok_and(|g| heads.iter().flatten().any(|head| g.base.starts_with(head.as_str())))) {
             notes.push(format!("The journal's first report is of {}: commits the session made before that are not in the git part.", when(report)));
         }
         if git.as_ref().is_ok_and(|g| g.more) {

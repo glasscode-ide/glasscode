@@ -1038,6 +1038,15 @@ fn looks_secret(name: &str) -> bool {
         || matches!(name, ".npmrc" | ".netrc" | "_netrc")
 }
 
+/// Whether an `.npmrc` holds a login (`_authToken`, `_auth`, `_password`), or cannot be read. Without
+/// one it is a setting that the project's own install needs, such as `node-linker=hoisted`. Its name
+/// alone is enough for a digest, which loses little by not showing it.
+fn npmrc_has_a_login(file: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(file) else { return true };
+    let text = String::from_utf8_lossy(&bytes).to_lowercase();
+    text.contains("_auth") || text.contains("_password")
+}
+
 /// Make a folder a git repository: `git init` on `main` and a first commit of what is in
 /// it, so new worktrees start with those files. Files that look like secrets are kept out
 /// (in `.git/info/exclude`, nothing committed); they are returned.
@@ -1055,7 +1064,7 @@ pub fn init_repository(dir: &Path) -> anyhow::Result<Vec<String>> {
         .lines()
         .filter_map(|l| l.get(3..))
         .map(|p| p.trim_matches('"').to_string())
-        .filter(|p| p.rsplit('/').next().is_some_and(looks_secret))
+        .filter(|p| looks_secret(file_name(p)) && (file_name(p) != ".npmrc" || npmrc_has_a_login(&dir.join(p))))
         .collect();
     secrets.sort();
     secrets.dedup();
@@ -1466,6 +1475,28 @@ mod from_a_base_tests {
         for name in [".env.example", ".env.sample", ".env.template", "credentials.rs", "npmrc.md", "keyboard.rs", "package.json", "id.rs"] {
             assert!(!looks_secret(name), "{name}");
         }
+    }
+
+    /// `.npmrc` also holds the settings a project's install needs, which belong in its first commit.
+    #[test]
+    fn a_first_commit_takes_an_npmrc_without_a_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let logins = [("token", "//registry.npmjs.org/:_authToken=abc\n"), ("basic", "_auth = YWRhOmh1bnRlcjI=\n"), ("password", "//npm.example.com/:_password=abc\n"), ("shouted", "_AUTH=abc\n")];
+        for (name, text) in logins.into_iter().chain([(".", "node-linker=hoisted\n")]) {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join(".npmrc"), text).unwrap();
+        }
+        std::fs::write(dir.join(".netrc"), "machine example.com\n").unwrap();
+        // A machine without a git identity (CI).
+        sh(dir, &["init", "-q"]);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+            sh(dir, &["config", key, value]);
+        }
+        assert_eq!(init_repository(dir).unwrap(), [".netrc", "basic/.npmrc", "password/.npmrc", "shouted/.npmrc", "token/.npmrc"]);
+        let mut list = git(dir);
+        list.arg("ls-files");
+        assert_eq!(run(list).unwrap().trim(), ".npmrc");
     }
 
     #[test]
