@@ -172,13 +172,16 @@ pub struct Responder {
     undoes: Option<u64>,
     /// The caller's op id for it (ops-10), by whose it is: its answer is kept under it.
     op_id: Option<(String, String)>,
-    /// A long op a caller did not wait for (M33.2): how far it got, and its stop.
+    /// What runs under a number (`ControlUi::runs`): how far it got, and its stop.
     job: Option<std::sync::Arc<ops::job::Job>>,
+    /// Its caller does not wait for the op (`Request.detach`): it hears "started" once it runs.
+    detach: bool,
 }
 
 impl Responder {
-    /// The job of a long op its caller did not wait for: a cancellable handler looks at it
-    /// between its steps, and says how far it got (`ops::job`).
+    /// The job of an op that runs under a number (its caller did not wait for it, or the person
+    /// allowed it on a card): a cancellable handler looks at it between its steps, and says how far
+    /// it got (`ops::job`).
     pub(crate) fn job(&self) -> Option<std::sync::Arc<ops::job::Job>> {
         self.job.clone()
     }
@@ -205,6 +208,7 @@ impl Responder {
             undoes: None,
             op_id: None,
             job: None,
+            detach: false,
         }
     }
 
@@ -225,11 +229,12 @@ impl Responder {
             undoes: None,
             op_id: None,
             job: None,
+            detach: false,
         }
     }
 }
 
-/// A long op that answered "started" and runs (M33.2): what it does, whose it is, and its job.
+/// An op that runs under a number (`ControlUi::runs`): what it does, whose it is, and its job.
 pub(crate) struct Running {
     pub what: String,
     pub op: &'static str,
@@ -343,8 +348,9 @@ pub struct ControlUi {
     /// Answers to requests that waited (for `glasscode wait`), with whose request it was
     /// (`Caller::follower`): only it, or the person, reads one.
     results: HashMap<u64, (String, Reply)>,
-    /// Ops a caller started without waiting for them (`Request.detach`, M33.2): their id (from the
-    /// same count as approvals) and what they do, until their result is in `results`.
+    /// Ops a caller started without waiting for them (`Request.detach`, M33.2), and those the
+    /// person allowed on a card: their id (a card's own, or one from the same count) and what they
+    /// do, until their result is in `results`.
     running: HashMap<u64, Running>,
     /// The hash of the `POLICY.md` headers last written to memory (M21.1 step 6).
     policy_headers: Option<String>,
@@ -1418,6 +1424,7 @@ impl Workspace {
             undoes: None,
             op_id: None,
             job: None,
+            detach: false,
         });
         let pid = pending.id.clone();
         let settle = |state: gate::PendingState, outcome: Option<String>| settle_later(pid.clone(), state, outcome);
@@ -1463,6 +1470,11 @@ impl Workspace {
             Err(Reply::Done { text, .. }) => return fail(self, responder, format!("{}. Nothing was done.", text.lines().next().unwrap_or_default().trim_end_matches('.')), cx),
             Err(_) => return fail(self, responder, "It could not be planned again; nothing was done.".into(), cx),
         };
+        // It runs under its card's number from here, its check included: a `wait` that comes now
+        // finds neither the card nor the answer. (A card of the server's has the server's number.)
+        if !server_card {
+            self.control.runs(approval.id, op.name(), &plan.what, &mut responder);
+        }
         // The plan's own check (git, gh, a file) runs off the main thread first, as for any op.
         let allow_here = approval.allow_here;
         let id = pending.id.clone();
@@ -1483,6 +1495,7 @@ impl Workspace {
             responder.decided = ops::Decided::Approved;
             responder.pending = Some(id);
             responder.what = plan.what.clone();
+            ws.control.tell_started(&mut responder);
             (plan.run)(ws, responder, window, cx);
         });
     }
@@ -1622,7 +1635,7 @@ impl Workspace {
     fn control_handle_as(&mut self, request: Request, sink: Sink, caller: Caller, window: &mut Window, cx: &mut Context<Self>) {
         let command = shell_line(&request.args);
         match self.control_parse(&caller, &request.args) {
-            Ok(op) => self.control_gated_as(op, caller, vec![sink], command, None, Gated { op_id: request.op_id.clone(), ..Gated::default() }, window, cx),
+            Ok(op) => self.control_gated_as(op, caller, vec![sink], command, None, Gated { detach: request.detach, op_id: request.op_id.clone(), ..Gated::default() }, window, cx),
             Err(reply) => sink.send(&reply),
         }
     }
@@ -1778,6 +1791,7 @@ impl Workspace {
             undoes,
             op_id: op_key,
             job: None,
+            detach,
         };
         if let Decision::Never { why } = &decision {
             responder.decided = ops::Decided::Never;
@@ -1803,23 +1817,13 @@ impl Workspace {
                 return ws.control_preview(plan, responder, matches!(decision, Decision::Ask { .. }));
             }
             match decision {
-                // A caller that does not wait (`glasscode mcp` for a long op) has an id at once,
-                // and the result under it (`app.wait <id>`).
+                // A caller that does not wait (the `glasscode` command and `glasscode mcp`, for a
+                // long op) has an id at once, and the result under it (`app.wait <id>`).
                 Decision::Allow if detach => {
                     let id = ws.control.next_approval;
                     ws.control.next_approval += 1;
-                    let job = ops::job::Job::new();
-                    ws.control.running.insert(id, Running { what: plan.what.clone(), op: name, origin: responder.caller.channel.follower(), job: job.clone() });
-                    let cancel = if ops::job::CANCELLABLE.contains(&name) { format!(", and `cancel {id}` stops it") } else { String::new() };
-                    let started = Reply::ok(format!("Started (#{id}): {}. `wait {id}` gets the result{cancel}.", plan.what), serde_json::json!({ "status": "started", "id": id, "cancellable": ops::job::CANCELLABLE.contains(&name) }));
-                    for sink in std::mem::take(&mut responder.sinks) {
-                        sink.send(&started);
-                    }
-                    if let Some(key) = responder.op_id.clone() {
-                        ws.control_set_called(&key, Called::Running(id));
-                    }
-                    responder.approval = Some(id);
-                    responder.job = Some(job);
+                    ws.control.runs(id, name, &plan.what, &mut responder);
+                    ws.control.tell_started(&mut responder);
                     (plan.run)(ws, responder, window, cx)
                 }
                 Decision::Allow => (plan.run)(ws, responder, window, cx),
@@ -1984,6 +1988,7 @@ impl Workspace {
             self.control.actions.insert(0, action);
             self.control.actions.truncate(200);
         }
+        self.control.answered(&responder, &reply);
         // The journal's op event (M14): with the log line, below; for a read, and for an op the
         // app ran for the person (`run_op`), without one.
         let journaled = self.control.actions.first().filter(|a| responder.op.as_ref().is_some_and(|op| op.name() == a.op)).cloned();
@@ -1996,13 +2001,6 @@ impl Workspace {
         }
         for sink in &responder.sinks {
             sink.send(&reply);
-        }
-        if let Some(id) = responder.approval {
-            self.control.results.insert(id, (responder.caller.channel.follower(), reply.clone()));
-            self.control.running.remove(&id);
-        }
-        if let (Some(key), Reply::Done { .. }) = (responder.op_id.take(), &reply) {
-            self.control_set_called(&key, Called::Done(reply.clone()));
         }
         let Reply::Done { code: status, text, .. } = &reply else { return };
         if responder.kind == Kind::Read && responder.approval.is_none() {
@@ -2096,15 +2094,8 @@ impl Workspace {
     /// request that waits for the person is taken back. The caller's own, or any for the person.
     pub(crate) fn control_cancel(&mut self, id: u64, caller: &Caller, cx: &mut Context<Self>) -> Reply {
         let mine = |origin: &str| caller.channel.may_follow(origin);
-        if let Some(running) = self.control.running.get(&id) {
-            if !mine(&running.origin) {
-                return Reply::fail(code::DENIED, format!("#{id} is another caller's: only it, or the person, may stop it."));
-            }
-            if !ops::job::CANCELLABLE.contains(&running.op) {
-                return Reply::fail(code::FAILED, format!("#{id} ({}) does not stop midway; `wait {id}` gets its answer when it is done.", running.what));
-            }
-            running.job.cancel();
-            return Reply::ok(format!("Asked #{id} to stop ({}): it stops at its next step. `wait {id}` says what came of it.", running.what), serde_json::json!({ "id": id, "status": "cancelling" }));
+        if let Some(reply) = self.control.stop(id, &caller.channel) {
+            return reply;
         }
         if let Some(index) = self.control.approvals.iter().position(|a| a.id == id) {
             let origin = self.control.approvals[index].caller.channel.follower();
@@ -2154,7 +2145,11 @@ impl Workspace {
     /// `ops.undo`: the inverse of the op kept as `n`, as a call of the caller's own (its rule
     /// decides, never the person's), answering where `ops.undo` would have.
     pub(crate) fn control_undo(&mut self, r: Responder, n: u64, inverse: Op, window: &mut Window, cx: &mut Context<Self>) {
-        let Responder { sinks, caller, command, on_done, .. } = r;
+        let Responder { sinks, caller, command, on_done, approval, .. } = r;
+        // The inverse op answers from here on, under a number of its own if it needs one.
+        if let Some(id) = approval {
+            self.control.running.remove(&id);
+        }
         self.control_gated_as(inverse, caller, sinks, command, on_done, Gated { undoes: Some(n), ..Gated::default() }, window, cx);
     }
 
@@ -2168,24 +2163,9 @@ impl Workspace {
                 sink.send(&Reply::fail(code::FAILED, format!("Nothing is waiting as #{id} (Glasscode forgets answers when it quits).")));
             }
         };
-        if let Some((whose, reply)) = self.control.results.get(&id).cloned() {
-            if !asker.may_follow(&whose) {
-                return nothing(&responder);
-            }
+        if let Some(reply) = self.control.look(id, &asker) {
             for sink in &responder.sinks {
                 sink.send(&reply);
-            }
-            return;
-        }
-        // Started without waiting, and not done yet: how far it got; ask again later. Not
-        // "waiting", which callers read as waiting for the person.
-        if let Some(running) = self.control.running.get(&id) {
-            if !asker.may_follow(&running.origin) {
-                return nothing(&responder);
-            }
-            let still = running_reply(id, running);
-            for sink in &responder.sinks {
-                sink.send(&still);
             }
             return;
         }
@@ -2228,13 +2208,83 @@ enum Again {
     Join(u64),
 }
 
-/// A long op that runs: how far it got, as an answer (`data.status` "running"), never "waiting",
+impl ControlUi {
+    /// From now on the op `responder` answers runs as `id`: `wait` says how far it got, and
+    /// `cancel` stops it, until it answers (`answered`).
+    fn runs(&mut self, id: u64, op: &'static str, what: &str, responder: &mut Responder) {
+        let job = ops::job::Job::new();
+        self.running.insert(id, Running { what: what.to_string(), op, origin: responder.caller.channel.follower(), job: job.clone() });
+        if let Some(key) = &responder.op_id {
+            self.op_ids.set(key, Called::Running(id));
+        }
+        responder.approval = Some(id);
+        responder.job = Some(job);
+    }
+
+    /// A caller that does not wait for the op hears that it runs, and by which number to ask after
+    /// it. One that waits keeps its line, for the answer.
+    fn tell_started(&self, responder: &mut Responder) {
+        let Some(id) = responder.approval.filter(|_| responder.detach) else { return };
+        let Some(running) = self.running.get(&id) else { return };
+        let cancellable = ops::job::CANCELLABLE.contains(&running.op);
+        let cancel = if cancellable { format!(", and `cancel {id}` stops it") } else { String::new() };
+        let started = Reply::ok(format!("Started (#{id}): {}. `wait {id}` gets the result{cancel}.", running.what), serde_json::json!({ "status": "started", "id": id, "cancellable": cancellable }));
+        for sink in std::mem::take(&mut responder.sinks) {
+            sink.send(&started);
+        }
+    }
+
+    /// The op `responder` answers runs no more: its answer is kept, for `wait` and for a call with
+    /// the same op id.
+    fn answered(&mut self, responder: &Responder, reply: &Reply) {
+        if let Some(id) = responder.approval {
+            self.results.insert(id, (responder.caller.channel.follower(), reply.clone()));
+            self.running.remove(&id);
+        }
+        if let (Some(key), Reply::Done { .. }) = (&responder.op_id, reply) {
+            self.op_ids.set(key, Called::Done(reply.clone()));
+        }
+    }
+
+    /// What `asker` hears of `id` at once: its answer, or how far it got. None for a card, and for
+    /// a number that is nothing or another caller's.
+    fn look(&mut self, id: u64, asker: &caller::Caller) -> Option<Reply> {
+        if let Some((_, reply)) = self.results.get(&id).filter(|(whose, _)| asker.may_follow(whose)) {
+            return Some(reply.clone());
+        }
+        let running = self.running.get(&id).filter(|running| asker.may_follow(&running.origin))?;
+        // Its responder has the job until it answers. Without one no answer comes, and who follows
+        // it would ask for ever.
+        if Arc::strong_count(&running.job) == 1 {
+            let lost = Reply::fail(code::FAILED, format!("#{id} ({}) ended without an answer.", running.what));
+            self.results.insert(id, (running.origin.clone(), lost.clone()));
+            self.running.remove(&id);
+            return Some(lost);
+        }
+        Some(running_reply(id, running))
+    }
+
+    /// `cancel <id>` for an op that runs. None when nothing runs as `id`.
+    fn stop(&self, id: u64, asker: &caller::Caller) -> Option<Reply> {
+        let running = self.running.get(&id)?;
+        if !asker.may_follow(&running.origin) {
+            return Some(Reply::fail(code::DENIED, format!("#{id} is another caller's: only it, or the person, may stop it.")));
+        }
+        if !ops::job::CANCELLABLE.contains(&running.op) {
+            return Some(Reply::fail(code::FAILED, format!("#{id} ({}) does not stop midway; `wait {id}` gets its answer when it is done.", running.what)));
+        }
+        running.job.cancel();
+        Some(Reply::ok(format!("Asked #{id} to stop ({}): it stops at its next step. `wait {id}` says what came of it.", running.what), serde_json::json!({ "id": id, "status": "cancelling" })))
+    }
+}
+
+/// An op that runs: how far it got, as an answer (`data.status` "running"), never "waiting",
 /// which callers read as waiting for the person.
 fn running_reply(id: u64, running: &Running) -> Reply {
     let progress = running.job.progress();
     let how = progress.as_ref().map(|p| format!(" ({})", p.words())).unwrap_or_default();
     let stopping = if running.job.cancelled() { "; asked to stop" } else { "" };
-    Reply::ok(format!("Still running (#{id}): {}{how}{stopping}. Ask again later.", running.what), serde_json::json!({ "status": "running", "id": id, "what": running.what, "progress": progress, "cancelling": running.job.cancelled() }))
+    Reply::ok(format!("Still running (#{id}): {}{how}{stopping}. Ask again later.", running.what), serde_json::json!({ "status": "running", "id": id, "what": running.what, "progress": progress, "cancelling": running.job.cancelled(), "cancellable": ops::job::CANCELLABLE.contains(&running.op) }))
 }
 
 /// "add “X” to Today" → "Added “X” to Today"; "remove the worktree x" → "Removed the worktree x".
@@ -2348,6 +2398,65 @@ mod tests {
         assert_eq!((terminal.who.as_str(), terminal.journal_word()), ("A terminal outside Glasscode", "outside"));
         let file = caller_of(caller::Caller::Terminal { pid: None }, Source::File(PathBuf::new()), None, manager, false, None);
         assert_eq!(file.who, "A program outside Glasscode");
+    }
+
+    /// A program outside Glasscode asked for `op`, and hears its answers on the receiver.
+    fn asked(op: &str, args: serde_json::Value, detach: bool) -> (Responder, mpsc::Receiver<Reply>) {
+        let (tx, rx) = mpsc::channel();
+        let program = Caller { who: "A program outside Glasscode".into(), channel: caller::Caller::Terminal { pid: Some(7) }, session: None, session_title: None, agent: None, cwd: None, project: None, drive: None };
+        let mut responder = Responder::for_op(program, ops::typed(op, args).unwrap(), None, &Plan { kind: Kind::Board, what: String::new(), run: Box::new(|_, _, _, _| {}), check: None }, |_, _| {});
+        (responder.on_done, responder.sinks, responder.detach) = (None, vec![Sink::Socket(tx)], detach);
+        (responder, rx)
+    }
+
+    fn status(reply: &Reply) -> String {
+        let Reply::Done { data, .. } = reply else { panic!("{reply:?}") };
+        data["status"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// `glasscode wait` comes from a process of its own, after the one that asked.
+    const LATER: caller::Caller = caller::Caller::Terminal { pid: Some(8) };
+
+    #[test]
+    fn an_op_the_person_allowed_is_followed_and_stopped_by_its_cards_number() {
+        let mut control = ControlUi::new();
+        let (mut responder, rx) = asked("video.render", serde_json::json!({ "storyboard": "s.json" }), true);
+        responder.approval = Some(3);
+        assert_eq!(control.look(3, &LATER).map(|reply| status(&reply)), None, "the card waits");
+        control.runs(3, "video.render", "make a film", &mut responder);
+        assert_eq!(status(&control.look(3, &LATER).unwrap()), "running");
+        // The one that asked goes on by itself: it hears "started", and no longer waits for the person.
+        control.tell_started(&mut responder);
+        let started = rx.try_recv().unwrap();
+        assert_eq!(status(&started), "started");
+        assert!(matches!(&started, Reply::Done { text, .. } if text == "Started (#3): make a film. `wait 3` gets the result, and `cancel 3` stops it."), "{started:?}");
+        let job = responder.job().unwrap();
+        job.step(2, 3, "drawing the film, 12%");
+        let Some(Reply::Done { text, data, .. }) = control.look(3, &LATER) else { panic!() };
+        assert!(text.contains("(step 2 of 3: drawing the film, 12%)") && data["progress"]["step"] == 2 && data["cancellable"] == true, "{text} {data}");
+        // Another session may neither see it nor stop it.
+        let session = caller::Caller::Session { id: "s1".into(), project: None };
+        assert!(control.look(3, &session).is_none());
+        assert!(matches!(control.stop(3, &session), Some(Reply::Done { code: code::DENIED, .. })) && !job.cancelled());
+        assert_eq!(status(&control.stop(3, &LATER).unwrap()), "cancelling");
+        assert!(job.cancelled());
+        control.answered(&responder, &Reply::ok("Film 7", serde_json::Value::Null));
+        assert!(matches!(control.look(3, &LATER), Some(Reply::Done { code: code::OK, text, .. }) if text == "Film 7"));
+        assert!(control.running.is_empty() && control.stop(3, &LATER).is_none());
+    }
+
+    #[test]
+    fn a_caller_that_waits_for_the_answer_hears_only_that() {
+        let mut control = ControlUi::new();
+        let (mut responder, rx) = asked("board.add", serde_json::json!({ "title": "x" }), false);
+        control.runs(4, "board.add", "add “x”", &mut responder);
+        control.tell_started(&mut responder);
+        assert!(rx.try_recv().is_err() && responder.sinks.len() == 1);
+        assert!(matches!(control.stop(4, &LATER), Some(Reply::Done { code: code::FAILED, .. })), "it does not stop midway");
+        // A handler that let go of it: no answer will come.
+        drop(responder);
+        assert!(matches!(control.look(4, &LATER), Some(Reply::Done { code: code::FAILED, text, .. }) if text == "#4 (add “x”) ended without an answer."));
+        assert!(control.running.is_empty() && control.look(4, &LATER).is_some());
     }
 
     /// A scratch folder of this test run, removed afterwards.

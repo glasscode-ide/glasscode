@@ -7,9 +7,9 @@
 use std::collections::HashMap;
 use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use crate::control::{self, CallError, Reply, Request, code};
+use crate::control::{self, Args, CallError, Reply, Request, code};
 
 /// `glasscode help [topic]`, made from the registry (`ops::help`).
 fn help(topic: Option<&str>) -> String {
@@ -20,6 +20,7 @@ fn help(topic: Option<&str>) -> String {
 pub fn main(args: Vec<String>) -> i32 {
     let mut json = false;
     let mut wait = true;
+    let mut detach = false;
     let mut op_id: Option<String> = None;
     let mut timeout = Duration::from_secs(110);
     let mut rest = Vec::new();
@@ -64,6 +65,7 @@ pub fn main(args: Vec<String>) -> i32 {
         match arg.as_str() {
             "--json" => json = true,
             "--no-wait" => wait = false,
+            "--detach" => detach = true,
             "--" => {
                 words_only = true;
                 rest.push(arg);
@@ -96,27 +98,78 @@ pub fn main(args: Vec<String>) -> i32 {
         println!("{}", help(first));
         return code::OK;
     }
+    let long = match runs_long(&rest, detach) {
+        Ok(long) => long,
+        Err(why) => {
+            eprintln!("{why}");
+            return code::USAGE;
+        }
+    };
     // `glasscode events --follow` (M14): asked again every second, from where the last answer
     // ended, until stopped.
     if first == Some("events") && rest.iter().take_while(|a| *a != "--").any(|a| a == "--follow") {
         return follow_events(rest, json);
     }
+    // `wait <id>` follows an op as well, until the timeout.
+    let waits = wait && first == Some("wait");
     let mut request = request_for(rest);
     request.op_id = op_id;
-    // `wait <id>` for an op that runs: asked again every second, saying how far it got, until it
-    // answers or the timeout.
-    if wait && request.args.first().map(String::as_str) == Some("wait") {
-        return wait_running(request, json, timeout);
-    }
-    let result = control::call(
+    request.detach = long;
+    let started = Instant::now();
+    let mut result = control::call(
         &request,
         |approval, summary| {
             eprintln!("Waiting for you to allow this in Glasscode (#{approval}): {summary}");
-            wait
+            wait && !detach
         },
         timeout,
     );
-    print_result(result, json)
+    if detach {
+        return print_result(result, json);
+    }
+    let mut ask = |id: u64| control::call(&request_for(vec!["wait".into(), id.to_string()]), |_, _| false, Duration::ZERO);
+    // Another command's answer may have a number and a status of its own.
+    let mut follows = long || waits;
+    // The time to wait for the person is up, but they may have allowed it: then it runs.
+    if wait
+        && let Err(CallError::StillWaiting { approval, .. }) = &result
+        && let Ok(reply) = ask(*approval)
+    {
+        result = Ok(reply);
+        follows = true;
+    }
+    if !follows || running(&result).is_none() {
+        return print_result(result, json);
+    }
+    crate::sys::note_interrupt();
+    match follow(result, waits.then(|| started.checked_add(timeout)).flatten(), &mut ask, &mut |line| eprintln!("{line}"), &crate::sys::interrupted) {
+        Followed::Answered(result) => print_result(result, json),
+        Followed::GoesOn { id, data, interrupted } => {
+            if json {
+                println!("{data}");
+            }
+            if interrupted {
+                let cancel = if data["cancellable"] == true { format!(", and `glasscode cancel {id}` stops it") } else { String::new() };
+                eprintln!("It goes on in Glasscode (#{id}). `glasscode wait {id}` gets the result{cancel}.");
+            } else {
+                eprintln!("Still running. Run `glasscode wait {id}` again for the result.");
+            }
+            code::WAITING
+        }
+    }
+}
+
+/// Whether the words name an op that can take minutes (`mcp::LONG`): the app then answers
+/// "started" at once, and this program follows it, or leaves it at that when the caller asked for
+/// that (`--detach`, `asked`). No other command takes `--detach`. A dry run answers at once.
+fn runs_long(words: &[String], asked: bool) -> Result<bool, String> {
+    let op = crate::ops::name_of(words, true);
+    let long = op.is_some_and(|op| crate::mcp::LONG.contains(&op));
+    // Words that name no op get the app's answer, which says so.
+    if asked && !long && op.is_some() {
+        return Err("--detach is only for a command that can take minutes, such as `glasscode video render`.".into());
+    }
+    Ok(long && !Args::parse(words).has("dry-run"))
 }
 
 /// What the command prints of an answer, and its exit code.
@@ -154,38 +207,63 @@ fn print_result(result: Result<Reply, CallError>, json: bool) -> i32 {
     }
 }
 
-/// `glasscode wait <id>`: the answer of what waited for the person, or of a long op that runs, which
-/// is asked after again every second (its progress on stderr when it changes) until it answers.
-fn wait_running(request: Request, json: bool, timeout: Duration) -> i32 {
-    let start = std::time::Instant::now();
-    let mut said = String::new();
+/// The number of an op that runs on after this answer ("started", or "running" to a `wait`).
+fn running(result: &Result<Reply, CallError>) -> Option<u64> {
+    match result {
+        Ok(Reply::Done { code: code::OK, data, .. }) if data["status"] == "started" || data["status"] == "running" => data["id"].as_u64(),
+        _ => None,
+    }
+}
+
+/// How following an op ended.
+#[derive(Debug)]
+enum Followed {
+    /// With its answer.
+    Answered(Result<Reply, CallError>),
+    /// It still runs, as `data` says: the caller's time was up, or they pressed Ctrl-C.
+    GoesOn { id: u64, data: serde_json::Value, interrupted: bool },
+}
+
+/// How long the first look after an op waits: many end at once. Each next one waits twice as
+/// long, up to a second.
+const FIRST_LOOK: Duration = Duration::from_millis(100);
+
+/// Follow the op that runs on after the answer `result`: `ask` after it until it answers, or until
+/// the time `until`, and `say` what it is and then how far it got, each time that changes. One that
+/// ends before the first look says nothing on its way.
+fn follow(mut result: Result<Reply, CallError>, until: Option<Instant>, ask: &mut dyn FnMut(u64) -> Result<Reply, CallError>, say: &mut dyn FnMut(&str), interrupted: &dyn Fn() -> bool) -> Followed {
+    let mut started: Option<String> = None;
+    let mut said: Option<String> = None;
+    let mut pause = FIRST_LOOK;
     loop {
-        let result = control::call(
-            &request,
-            |approval, summary| {
-                eprintln!("Waiting for you to allow this in Glasscode (#{approval}): {summary}");
-                true
-            },
-            timeout.saturating_sub(start.elapsed()),
-        );
-        if let Ok(Reply::Done { code: code::OK, text, data }) = &result
-            && data["status"] == "running"
-        {
-            if *text != said {
-                eprintln!("{text}");
-                said = text.clone();
+        let (id, text, data) = match (running(&result), result) {
+            (Some(id), Ok(Reply::Done { text, data, .. })) => (id, text, data),
+            (_, result) => return Followed::Answered(result),
+        };
+        if data["status"] == "started" {
+            started = Some(text);
+        } else {
+            if said.is_none() {
+                say(&started.take().unwrap_or_else(|| format!("Running (#{id}): {}.", data["what"].as_str().unwrap_or_default())));
             }
-            if start.elapsed() >= timeout {
-                if json {
-                    println!("{data}");
-                }
-                eprintln!("Still running. Run `glasscode wait {}` again for the result.", data["id"]);
-                return code::WAITING;
+            let mut now = serde_json::from_value::<crate::ops::job::Progress>(data["progress"].clone()).map(|progress| progress.words()).unwrap_or_default();
+            if data["cancelling"] == true {
+                now.push_str(if now.is_empty() { "asked to stop" } else { "; asked to stop" });
             }
-            std::thread::sleep(Duration::from_secs(1));
-            continue;
+            if !now.is_empty() && said.as_ref() != Some(&now) {
+                say(&now);
+            }
+            said = Some(now);
         }
-        return print_result(result, json);
+        let look = Instant::now() + pause;
+        while !interrupted() && Instant::now() < look && until.is_none_or(|until| Instant::now() < until) {
+            std::thread::sleep(FIRST_LOOK.min(look.saturating_duration_since(Instant::now())));
+        }
+        if interrupted() || until.is_some_and(|until| Instant::now() >= until) {
+            return Followed::GoesOn { id, data, interrupted: interrupted() };
+        }
+        pause = (pause * 2).min(Duration::from_secs(1));
+        result = ask(id);
     }
 }
 
@@ -678,6 +756,74 @@ mod tests {
             assert!(text.contains("glasscode memory search") && text.contains("glasscode memory propose") && text.contains("glasscode report done"), "{text}");
             assert!(!text.contains("manager remember") && !text.contains("follow-up add"), "{text}");
         }
+    }
+
+    fn words(line: &str) -> Vec<String> {
+        line.split(' ').map(str::to_string).collect()
+    }
+
+    #[test]
+    fn only_what_can_take_minutes_runs_detached() {
+        for line in ["video render .show-me-how/a/storyboard.json --draft", "project import https://github.com/a/b", "worktree new feat/x", "pr build 958", "manager ask what is blocked"] {
+            assert_eq!((runs_long(&words(line), false), runs_long(&words(line), true)), (Ok(true), Ok(true)), "{line}");
+        }
+        for line in ["video lint a.json", "board", "wait 5", "worktree list"] {
+            assert_eq!(runs_long(&words(line), false), Ok(false), "{line}");
+            assert!(runs_long(&words(line), true).unwrap_err().starts_with("--detach is only for"), "{line}");
+        }
+        // It changes nothing and answers at once; and the app says which commands there are.
+        assert_eq!(runs_long(&words("worktree new feat/x --dry-run"), true), Ok(false));
+        assert_eq!(runs_long(&words("no such command"), true), Ok(false));
+        // The words after `--` are the command's own.
+        assert_eq!(main(words("board --detach")), code::USAGE);
+    }
+
+    /// What `follow` says of an op that gave these answers, one a look, and how it ended.
+    fn followed(first: Reply, answers: Vec<Reply>, until: Option<Instant>, interrupted: &dyn Fn() -> bool) -> (Vec<String>, Followed) {
+        let (mut said, mut answers) = (Vec::new(), answers.into_iter());
+        let ended = follow(
+            Ok(first),
+            until,
+            &mut |id| {
+                assert_eq!(id, 5);
+                Ok(answers.next().expect("asked again after the answer"))
+            },
+            &mut |line| said.push(line.to_string()),
+            interrupted,
+        );
+        (said, ended)
+    }
+
+    fn started() -> Reply {
+        Reply::ok("Started (#5): make a film. `wait 5` gets the result, and `cancel 5` stops it.", serde_json::json!({ "status": "started", "id": 5, "cancellable": true }))
+    }
+
+    fn at(percent: Option<u32>, cancelling: bool) -> Reply {
+        let progress = percent.map(|percent| crate::ops::job::Progress { step: 2, of: 3, text: format!("drawing the film, {percent}%") });
+        Reply::ok("Still running (#5): …", serde_json::json!({ "status": "running", "id": 5, "what": "make a film", "progress": progress, "cancelling": cancelling, "cancellable": true }))
+    }
+
+    #[test]
+    fn a_long_op_says_how_far_it_got_when_that_changes() {
+        let never = || false;
+        let (said, ended) = followed(started(), vec![at(None, false), at(Some(3), false), at(Some(3), false), at(Some(9), true), Reply::fail(code::FAILED, "Cancelled as asked: nothing was done.")], None, &never);
+        assert_eq!(said, ["Started (#5): make a film. `wait 5` gets the result, and `cancel 5` stops it.", "step 2 of 3: drawing the film, 3%", "step 2 of 3: drawing the film, 9%; asked to stop"]);
+        assert!(matches!(ended, Followed::Answered(Ok(Reply::Done { code: code::FAILED, .. }))), "{ended:?}");
+        // One that is done by the first look has nothing to say on its way.
+        let (said, ended) = followed(started(), vec![Reply::ok("Film 7", serde_json::json!({ "id": 7 }))], None, &never);
+        assert!(said.is_empty() && matches!(ended, Followed::Answered(Ok(Reply::Done { code: code::OK, .. }))), "{said:?} {ended:?}");
+        // `glasscode wait 5` was not told what it is.
+        let (said, _) = followed(at(Some(3), false), vec![Reply::ok("Film 7", serde_json::Value::Null)], None, &never);
+        assert_eq!(said, ["Running (#5): make a film.", "step 2 of 3: drawing the film, 3%"]);
+    }
+
+    #[test]
+    fn a_long_op_goes_on_when_its_caller_stops_following_it() {
+        let (said, ended) = followed(at(None, false), vec![], Some(Instant::now()), &|| false);
+        assert_eq!(said, ["Running (#5): make a film."]);
+        assert!(matches!(&ended, Followed::GoesOn { id: 5, interrupted: false, data } if data["status"] == "running"), "{ended:?}");
+        let (_, ended) = followed(started(), vec![], None, &|| true);
+        assert!(matches!(&ended, Followed::GoesOn { id: 5, interrupted: true, data } if data["cancellable"] == true), "{ended:?}");
     }
 
     #[test]

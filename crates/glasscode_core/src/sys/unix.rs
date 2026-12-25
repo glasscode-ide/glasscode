@@ -430,6 +430,33 @@ pub fn remove_dir_all(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
 }
 
+// ----- Ctrl-C ----------------------------------------------------------------------------------
+
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the first Ctrl-C at the terminal is only noted, for [`interrupted`]; the second one
+/// ends this program, as the first does without this.
+pub fn note_interrupt() {
+    extern "C" fn note(_signal: libc::c_int) {
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: a signal handler may call signal; the next Ctrl-C ends the program.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+    }
+    let note: extern "C" fn(libc::c_int) = note;
+    // SAFETY: the handler only sets a flag and calls signal, both allowed in one. A program that
+    // was started to ignore Ctrl-C (`nohup`, a script's `&`) goes on ignoring it.
+    unsafe {
+        if libc::signal(libc::SIGINT, note as libc::sighandler_t) == libc::SIG_IGN {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+        }
+    }
+}
+
+/// Whether Ctrl-C was pressed since [`note_interrupt`].
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 // ----- resources and ports (U08) ---------------------------------------------------------------
 
 /// `lsof`: where macOS has it (an app started from the Finder has a short PATH), else on PATH.

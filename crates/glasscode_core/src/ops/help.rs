@@ -15,6 +15,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions)."#;
 

@@ -217,6 +217,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help board
@@ -244,6 +246,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help today
@@ -271,6 +275,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help task
@@ -298,6 +304,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help tasks
@@ -325,6 +333,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help session
@@ -350,6 +360,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help sessions
@@ -375,6 +387,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help pr
@@ -394,6 +408,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help prs
@@ -413,6 +429,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help pull
@@ -432,6 +450,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help review
@@ -451,6 +471,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help project
@@ -472,6 +494,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help projects
@@ -493,6 +517,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help worktree
@@ -514,6 +540,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help worktrees
@@ -535,6 +563,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help account
@@ -552,6 +582,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help accounts
@@ -569,6 +601,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help ticket
@@ -586,6 +620,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help tickets
@@ -603,6 +639,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help linear
@@ -620,6 +658,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help manager
@@ -649,6 +689,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help mgr
@@ -678,6 +720,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help app
@@ -696,6 +740,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help open
@@ -714,6 +760,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help notify
@@ -732,6 +780,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help status
@@ -750,6 +800,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help log
@@ -768,6 +820,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help approvals
@@ -786,6 +840,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help wait
@@ -804,6 +860,8 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).
 == help whoami
@@ -822,5 +880,7 @@ pull request (#958); <p> is a project's name.
 
 What an agent may not do by itself waits until you allow it in Glasscode: up to --timeout seconds
 (110 unless said), or not at all with --no-wait. `glasscode wait <id>` gets the result later.
+What can take minutes (a clone, a film) says how far it is until it is done. With --detach it
+answers at once with an id, for `glasscode wait <id>`, and `glasscode cancel <id>` to stop it.
 Exit codes: 0 done, 1 failed, 2 wrong usage, 3 Glasscode is not running, 4 waiting for you,
 5 not allowed (you said no, or Settings › Permissions).

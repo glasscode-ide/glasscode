@@ -230,7 +230,8 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let planned = plan(Kind::Board, format!("make a film from {}", short(&path)), {
         let (place, path) = (place.clone(), path.clone());
         move |ws, r, _, cx| {
-            // A caller that waits has no job: the window still shows how far it is, and stops it.
+            // `glasscode wait` and `glasscode cancel` reach the caller's job. One that only waits for
+            // the answer has none: the window still shows how far it is, and stops it.
             let job = r.job().unwrap_or_else(Job::new);
             let number = ws.video.begin(path.clone(), session, job.clone());
             ws.watch_film(number, cx);

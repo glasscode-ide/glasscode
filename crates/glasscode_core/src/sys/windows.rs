@@ -1116,6 +1116,35 @@ pub fn remove_dir_all(dir: &Path) -> std::io::Result<()> {
     }
 }
 
+// ----- Ctrl-C ----------------------------------------------------------------------------------
+
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the first Ctrl-C at the terminal is only noted, for [`interrupted`]; the second one
+/// ends this program, as the first does without this.
+pub fn note_interrupt() {
+    const CTRL_C: u32 = 0;
+    // The windows crate has this call behind a feature that is not on, as with job objects above.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+    /// The system calls it on a thread of its own. 0 leaves the event to the next handler, which
+    /// ends the program.
+    unsafe extern "system" fn note(event: u32) -> i32 {
+        i32::from(event == CTRL_C && !INTERRUPTED.swap(true, std::sync::atomic::Ordering::SeqCst))
+    }
+    // SAFETY: the handler is a function of this program and only sets a flag.
+    if unsafe { SetConsoleCtrlHandler(Some(note), 1) } == 0 {
+        log::info!("Ctrl-C ends the program at once: {}", std::io::Error::last_os_error());
+    }
+}
+
+/// Whether Ctrl-C was pressed since [`note_interrupt`].
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
 // ----- resources and ports (U08) ---------------------------------------------------------------
 
 /// The listening TCP ports of the IPv4 and the IPv6 table of Windows, each with the program

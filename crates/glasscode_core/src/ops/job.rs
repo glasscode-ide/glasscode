@@ -16,7 +16,7 @@ use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::control::{Reply, code};
@@ -25,7 +25,7 @@ use crate::control::{Reply, code};
 pub const CANCELLABLE: &[&str] = &["project.import", "worktree.new", "pr.open_draft", "video.render"];
 
 /// How far an op got: step `step` of `of`, and what it does now ("pushing feat/login").
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     pub step: u32,
     pub of: u32,

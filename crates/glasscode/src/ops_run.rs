@@ -3777,6 +3777,21 @@ mod tests {
         assert_eq!(calls("fn control_handle_as("), ["control_ui.rs"]);
     }
 
+    /// A `wait` or a `cancel` that comes right after the person allowed a card finds the op, while
+    /// its check runs too; and a command's `detach` gets to where the op is started.
+    #[test]
+    fn an_op_the_person_allowed_runs_under_its_cards_number() {
+        let control = include_str!("control_ui.rs");
+        let approved = function(control, "control_decide_pending_as");
+        let at = |what: &str| approved.find(what).unwrap_or_else(|| panic!("no {what}"));
+        let steps = [at("self.op_plan("), at("self.control.runs(approval.id"), at("self.after_check("), at("ws.control.tell_started("), at("(plan.run)(")];
+        assert!(steps.is_sorted(), "{steps:?}");
+        assert!(function(control, "control_handle_as").contains("detach: request.detach"));
+        // The app's own runs of an op answer before the sinks do: the number is let go before both.
+        let reply = function(control, "reply");
+        assert!(reply.find("self.control.answered(").unwrap() < reply.find("responder.on_done.take() {\n            if let Some(action)").unwrap());
+    }
+
     #[test]
     fn memory_is_reached_only_as_far_as_the_caller_may() {
         let session = Who::Session("s-1".into());
