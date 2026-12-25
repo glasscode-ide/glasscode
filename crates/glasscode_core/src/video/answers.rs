@@ -50,7 +50,7 @@ pub fn check(root: &Path, env: &HashMap<String, String>) -> Reply {
     };
     let (ffmpeg_words, ffmpeg) = match engine::ffmpeg(root, env) {
         Ffmpeg::Ready(_) => ("ffmpeg: ready.", "ready"),
-        Ffmpeg::Needs => ("ffmpeg: none here writes H.264; the first film fetches one, once, about 80 MB.", "needs"),
+        Ffmpeg::Needs => ("ffmpeg: none here writes H.264; the first film fetches one, once, about 30 MB.", "needs"),
     };
     let ready = node["state"] == "ready" && engine["state"] == "ready" && ffmpeg == "ready";
     let text = [node_words.as_str(), &engine_words, ffmpeg_words, "Gemini key: not set."].join("\n");
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(
             text,
-            "Node.js: 22.20.0, ready.\nFilm engine: not here yet; the first film fetches v0.8.0, once.\nffmpeg: none here writes H.264; the first film fetches one, once, about 80 MB.\nGemini key: not set."
+            "Node.js: 22.20.0, ready.\nFilm engine: not here yet; the first film fetches v0.8.0, once.\nffmpeg: none here writes H.264; the first film fetches one, once, about 30 MB.\nGemini key: not set."
         );
         assert_eq!(data, json!({ "ready": false, "node": { "state": "ready", "version": "22.20.0" }, "engine": { "state": "missing", "wanted": "v0.8.0" }, "ffmpeg": "needs", "key": "not set" }));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);

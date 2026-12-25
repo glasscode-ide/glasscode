@@ -386,9 +386,9 @@ pub(crate) mod stand_in {
     pub(crate) struct StandIn {
         dir: tempfile::TempDir,
         /// The login environment of the test: the stand-in's folder first on the PATH, then the
-        /// system's. Its ffmpeg cannot write H.264, whatever this computer has; the one that npm
-        /// fetches can.
+        /// system's. Its ffmpeg cannot write H.264, whatever this computer has.
         pub env: HashMap<String, String>,
+        python: PathBuf,
     }
 
     impl StandIn {
@@ -401,7 +401,7 @@ pub(crate) mod stand_in {
                 std::process::Command::new(program).arg("--version").output().is_ok_and(|out| out.status.success())
             });
             let python = python.expect("Python on the PATH, which the stand-ins of script/test-agents need");
-            let mut stand_in = StandIn { dir, env: HashMap::new() };
+            let mut stand_in = StandIn { dir, env: HashMap::new(), python: python.clone() };
             stand_in.program("node", &if cfg!(windows) { format!("\"{}\" \"{}\" %*", python.display(), script.display()) } else { format!("exec '{}' '{}' \"$@\"", python.display(), script.display()) });
             let npm = stand_in.dir().join("node_modules").join("npm").join("bin");
             std::fs::create_dir_all(&npm).unwrap();
@@ -413,7 +413,6 @@ pub(crate) mod stand_in {
             env.insert("GLASSCODE_TEST_ENGINE".into(), stand_in.dir().join("answers.json").to_string_lossy().into_owned());
             env.insert("GLASSCODE_TEST_ENGINE_LOG".into(), stand_in.dir().join("calls.jsonl").to_string_lossy().into_owned());
             env.insert(proc::GEMINI_KEY.into(), "from-the-shell".into());
-            env.insert("GLASSCODE_TEST_FFMPEG".into(), stand_in.ffmpeg(&stand_in.dir().join("fetched")).to_string_lossy().into_owned());
             if cfg!(windows) {
                 env.insert("PROMPT".into(), "V....D libx264".into());
             }
@@ -449,6 +448,12 @@ pub(crate) mod stand_in {
             }
             std::fs::rename(self.program("ffmpeg-h264", "echo V....D libx264"), folder.join("ffmpeg")).unwrap();
             folder.join("ffmpeg")
+        }
+
+        /// Pack a file as a release has it.
+        pub fn gzip(&self, file: &Path, to: &Path) {
+            let script = "import gzip, sys; open(sys.argv[2], 'wb').write(gzip.compress(open(sys.argv[1], 'rb').read(), 1))";
+            assert!(crate::sys::command(&self.python).args(["-c", script]).arg(file).arg(to).status().unwrap().success());
         }
 
         /// What it answers from now on, before its own answers (the script says how).
@@ -666,7 +671,7 @@ mod tests {
         })
         .unwrap();
         eprintln!("the engine: {} at {}", engine::PIN.tag, dir.display());
-        let ffmpeg = engine::fetch_ffmpeg(root.path(), &env, None).unwrap();
+        let ffmpeg = engine::fetch_ffmpeg(root.path(), &env, None, &mut |_| {}).unwrap();
         eprintln!("ffmpeg: {}", ffmpeg.display());
         let engine = Engine::open(root.path(), &env).ok().unwrap();
 

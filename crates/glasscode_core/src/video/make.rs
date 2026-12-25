@@ -201,8 +201,13 @@ fn ready(root: &Path, env: &HashMap<String, String>, to_film: bool, job: Option<
                 ran(job, "fetching the film engine");
             }
             Err(Needs::Ffmpeg) => {
-                say("fetching ffmpeg, once, about 80 MB".into());
-                engine::fetch_ffmpeg(root, env, job)?;
+                say("fetching ffmpeg, once, about 30 MB".into());
+                engine::fetch_ffmpeg(root, env, job, &mut |fetching| {
+                    say(match fetching {
+                        engine::Fetching::Download { bytes, of } => format!("fetching ffmpeg, once, {}%", bytes * 100 / of.max(1)),
+                        _ => "unpacking ffmpeg".into(),
+                    });
+                })?;
                 ran(job, "fetching ffmpeg");
             }
         }

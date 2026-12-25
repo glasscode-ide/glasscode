@@ -1040,7 +1040,7 @@ pub const DATA_MAP: &[DataRow] = &[
     DataRow {
         path: "show-me-how/",
         module: "video::engine",
-        writer: "the app, on the first film (it fetches the pinned engine, npm its packages and an ffmpeg)",
+        writer: "the app, on the first film (it fetches the pinned engine and a pinned ffmpeg; npm installs the engine's packages)",
         format: "the engine's own files, with a stamp file that names its version",
         retention: "until the pinned engine changes, then replaced",
         on_damage: "fetched again",

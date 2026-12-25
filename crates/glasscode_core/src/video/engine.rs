@@ -1,8 +1,9 @@
 //! What a film needs on this computer: Node.js, which the person has or installs, and the engine
 //! and an ffmpeg, which Glasscode fetches once into `~/.glasscode/show-me-how/`.
 //!
-//! - **The engine is pinned.** Its version, address and SHA-256 are in this file ([`PIN`]), so
-//!   what runs with the narrator's key is what was read before this build was made.
+//! - **Both are pinned.** Their versions, addresses and SHA-256 are in this file ([`PIN`],
+//!   [`FFMPEG`]), so what runs with the person's rights and the narrator's key is what was known
+//!   when this build was made. ffmpeg comes as one file: no package's install script runs for it.
 //! - **All or nothing.** A fetch works in a `.part` folder and takes its place with one rename at
 //!   the end. One that fails, or is stopped, leaves what was there before.
 //! - **Nothing of it is in Glasscode's bundle:** ffmpeg and a part of the engine's packages are
@@ -43,8 +44,47 @@ pub const PIN: Pin = Pin {
     folder: "show-me-how-0.8.0",
 };
 
-/// The version of `ffmpeg-static`, the npm package that [`fetch_ffmpeg`] gets an ffmpeg from.
-const FFMPEG_STATIC: &str = "5.3.0";
+/// The ffmpeg release that [`fetch_ffmpeg`] gets one from: version 6.1.1, as the npm package
+/// `ffmpeg-static` 5.3.0 uses it. One gzipped program for each kind of computer, with its licence
+/// beside it.
+const FFMPEG: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1";
+
+/// The ffmpeg of one kind of computer in that release.
+#[derive(Clone, Copy, Debug)]
+struct FfmpegPin {
+    /// Where its files are.
+    from: &'static str,
+    /// `win32-x64`, as the release names the computer.
+    name: &'static str,
+    /// Of `ffmpeg-<name>.gz`, and its size.
+    sha256: &'static str,
+    bytes: u64,
+    /// Of `<name>.LICENSE`, and its size.
+    licence_sha256: &'static str,
+    licence_bytes: u64,
+}
+
+/// The licence of the builds under version 3 of the GPL, which three of them carry.
+const GPL_3: (&str, u64) = ("8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903", 35_147);
+
+/// Each was downloaded once, on 2026-12-25, and its SHA-256 taken; GitHub says the same ones. None
+/// for a computer the release has no program for.
+fn ffmpeg_pin(os: &str, arch: &str) -> Option<FfmpegPin> {
+    let (name, sha256, bytes, (licence_sha256, licence_bytes)) = match (os, arch) {
+        ("windows", "x86_64") => ("win32-x64", "8883a3dffbd0a16cf4ef95206ea05283f78908dbfb118f73c83f4951dcc06d77", 29_581_307, GPL_3),
+        ("macos", "x86_64") => ("darwin-x64", "929b375c1182d956c51f7ac25e0b2b0411fb01f6f407aa15c9758efeb4242106", 25_296_431, ("2e1d16c72fd74e12063776371da757322f8b77589386532f4fd8634bde7de1af", 4_346)),
+        ("macos", "aarch64") => ("darwin-arm64", "8923876afa8db5585022d7860ec7e589af192f441c56793971276d450ed3bbfa", 19_246_198, ("cb48bf09a11f5fb576cddb0431c8f5ed0a60157a9ec942adffc13907cbe083f2", 4_376)),
+        ("linux", "x86_64") => ("linux-x64", "bfe8a8fc511530457b528c48d77b5737527b504a3797a9bc4866aeca69c2dffa", 29_354_986, GPL_3),
+        ("linux", "aarch64") => ("linux-arm64", "754a678672298bc68156adff58aa7385a592c2b30b1d0ae8750c45c915c4bac0", 25_568_691, GPL_3),
+        _ => return None,
+    };
+    Some(FfmpegPin { from: FFMPEG, name, sha256, bytes, licence_sha256, licence_bytes })
+}
+
+/// The one for this computer.
+fn own_ffmpeg_pin() -> Option<FfmpegPin> {
+    ffmpeg_pin(std::env::consts::OS, std::env::consts::ARCH)
+}
 
 /// The oldest Node.js the engine runs on.
 pub const OLDEST_NODE: Version = Version(20, 9, 0);
@@ -53,7 +93,7 @@ pub const OLDEST_NODE: Version = Version(20, 9, 0);
 const STAMP: &str = "glasscode-engine.txt";
 /// How long a question to a program ("which version?") may take.
 const QUESTION: Duration = Duration::from_secs(15);
-/// How long npm may take: ffmpeg is about 80 MB, on any connection.
+/// How long npm may take, on any connection.
 const NPM: Duration = Duration::from_secs(30 * 60);
 /// How often a fetch that waits for another looks whether it is its turn.
 const LOOK: Duration = Duration::from_millis(250);
@@ -130,13 +170,18 @@ fn npm_cli(node: &Path, env: &HashMap<String, String>) -> Option<PathBuf> {
     beside.or_else(|| npm.as_deref().and_then(real).filter(|cli| cli.file_name().is_some_and(|name| name == "npm-cli.js")))
 }
 
-/// The Node.js and the npm that a fetch needs, or why it cannot start.
-fn node_and_npm(env: &HashMap<String, String>) -> anyhow::Result<(PathBuf, PathBuf)> {
-    let node = match node(env) {
-        Node::Ready { path, .. } => path,
+/// The Node.js that a fetch needs, or why it cannot start.
+fn ready_node(env: &HashMap<String, String>) -> anyhow::Result<PathBuf> {
+    match node(env) {
+        Node::Ready { path, .. } => Ok(path),
         Node::TooOld(version) => bail!("films need Node.js {OLDEST_NODE} or newer, and this computer has {version}"),
         Node::Missing => bail!("films need Node.js {OLDEST_NODE} or newer, and this computer has none on its PATH"),
-    };
+    }
+}
+
+/// And its npm, for the engine's packages.
+fn node_and_npm(env: &HashMap<String, String>) -> anyhow::Result<(PathBuf, PathBuf)> {
+    let node = ready_node(env)?;
     let npm = npm_cli(&node, env).with_context(|| format!("npm was not found beside {}; install Node.js with its npm", node.display()))?;
     Ok((node, npm))
 }
@@ -199,7 +244,7 @@ fn fetch_pinned(pin: &Pin, root: &Path, env: &HashMap<String, String>, job: Opti
     }
     in_part(&home.join("engine"), |part| {
         let archive = part.join("engine.tar.gz");
-        download(pin, &archive, job, progress)?;
+        download(&File { what: "engine", url: pin.url.into(), sha256: pin.sha256, bytes: pin.bytes }, &archive, job, progress)?;
         job::check(job)?;
         progress(Fetching::Unpack);
         let unpack = vec!["-xzf".into(), archive.into(), "-C".into(), part.into()];
@@ -275,11 +320,21 @@ fn clear(folder: &Path) -> anyhow::Result<()> {
     sys::remove_dir_all(folder).with_context(|| format!("could not remove {}", folder.display()))
 }
 
-/// Download the engine to `to` and check it. Nothing stays there when it is not the pinned file.
-fn download(pin: &Pin, to: &Path, job: Option<&Job>, progress: &mut dyn FnMut(Fetching)) -> Result<(), Failed> {
-    let response = crate::update::agent().get(pin.url).call().map_err(|error| match error {
+/// A pinned file, as it is known before it is fetched.
+struct File {
+    /// For the person: "the {what} that was fetched".
+    what: &'static str,
+    url: String,
+    sha256: &'static str,
+    bytes: u64,
+}
+
+/// Download a pinned file to `to` and check it. Nothing stays there when it is another one.
+fn download(pin: &File, to: &Path, job: Option<&Job>, progress: &mut dyn FnMut(Fetching)) -> Result<(), Failed> {
+    let what = pin.what;
+    let response = crate::update::agent().get(&pin.url).call().map_err(|error| match error {
         ureq::Error::Status(code, _) => anyhow!("{} answered {code}", pin.url),
-        error => anyhow!("could not fetch the engine: {error}"),
+        error => anyhow!("could not fetch the {what}: {error}"),
     })?;
     // One byte more than the pin says is enough to know that it is another file.
     let mut body = response.into_reader().take(pin.bytes + 1);
@@ -288,7 +343,7 @@ fn download(pin: &Pin, to: &Path, job: Option<&Job>, progress: &mut dyn FnMut(Fe
     let mut bytes = 0;
     loop {
         job::check(job)?;
-        let n = body.read(&mut buffer).context("could not fetch the engine")?;
+        let n = body.read(&mut buffer).with_context(|| format!("could not fetch the {what}"))?;
         if n == 0 {
             break;
         }
@@ -300,7 +355,7 @@ fn download(pin: &Pin, to: &Path, job: Option<&Job>, progress: &mut dyn FnMut(Fe
     let (sha256, _) = crate::update::sha256_file(to)?;
     if sha256 != pin.sha256 {
         let _ = std::fs::remove_file(to);
-        return Err(anyhow!("the engine that was fetched is not the one Glasscode knows (its SHA-256 differs), so nothing of it was run").into());
+        return Err(anyhow!("the {what} that was fetched is not the one Glasscode knows (its SHA-256 differs), so nothing of it was run").into());
     }
     Ok(())
 }
@@ -329,49 +384,83 @@ pub enum Ffmpeg {
 
 /// The person's own ffmpeg when it can write H.264, else the one Glasscode fetched.
 pub fn ffmpeg(root: &Path, env: &HashMap<String, String>) -> Ffmpeg {
-    let fetched = ffmpeg_in(&home(root).join("ffmpeg"));
-    on_path(env).into_iter().chain([fetched]).find(|program| writes_h264(program, env)).map_or(Ffmpeg::Needs, Ffmpeg::Ready)
+    ffmpeg_of(own_ffmpeg_pin().as_ref(), root, env)
+}
+
+fn ffmpeg_of(pin: Option<&FfmpegPin>, root: &Path, env: &HashMap<String, String>) -> Ffmpeg {
+    let fetched = pin.and_then(|pin| fetched(pin, root));
+    on_path(env).into_iter().chain(fetched).find(|program| writes_h264(program, env)).map_or(Ffmpeg::Needs, Ffmpeg::Ready)
+}
+
+/// The pinned ffmpeg in the Glasscode folder `root`. One of another pin is not run any more.
+fn fetched(pin: &FfmpegPin, root: &Path) -> Option<PathBuf> {
+    let folder = home(root).join("ffmpeg");
+    let stamp = std::fs::read_to_string(folder.join(FFMPEG_STAMP)).ok()?;
+    (stamp == ffmpeg_stamp(pin)).then(|| folder.join(ffmpeg_name()))
+}
+
+/// The file in the ffmpeg's folder that says which pin it is.
+const FFMPEG_STAMP: &str = "glasscode-ffmpeg.txt";
+
+fn ffmpeg_stamp(pin: &FfmpegPin) -> String {
+    format!("{} {}\n", pin.name, pin.sha256)
+}
+
+fn ffmpeg_name() -> String {
+    format!("ffmpeg{}", std::env::consts::EXE_SUFFIX)
 }
 
 /// The ffmpeg on the person's PATH; on Windows only an `.exe`. The engine starts it without a
 /// shell, and Node.js refuses a `.cmd` or a `.bat` then: the engine would look for another one in
 /// `~/.show-me-how`, where any session can write.
 fn on_path(env: &HashMap<String, String>) -> Option<PathBuf> {
-    let program = resolve_program(&format!("ffmpeg{}", std::env::consts::EXE_SUFFIX), env)?;
+    let program = resolve_program(&ffmpeg_name(), env)?;
     (!cfg!(windows) || program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))).then_some(program)
-}
-
-fn ffmpeg_in(folder: &Path) -> PathBuf {
-    folder.join("node_modules").join("ffmpeg-static").join(format!("ffmpeg{}", std::env::consts::EXE_SUFFIX))
 }
 
 fn writes_h264(program: &Path, env: &HashMap<String, String>) -> bool {
     program.is_file() && ask(program, &["-hide_banner", "-encoders"], env).is_some_and(|encoders| encoders.contains("libx264"))
 }
 
-/// Fetch an ffmpeg with npm (`ffmpeg-static`, about 80 MB), unless one is there; its path.
-pub fn fetch_ffmpeg(root: &Path, env: &HashMap<String, String>, job: Option<&Job>) -> Result<PathBuf, Failed> {
-    let (node, npm) = node_and_npm(env)?;
+/// Unpacks a gzipped file: Node.js is here by then, and Windows has no tool of its own for it. The
+/// two paths are arguments and never a part of the script. It has no `"`, which Windows would need
+/// escaped.
+const GUNZIP: &str = "const fs = require('fs'); fs.writeFileSync(process.argv[2], require('zlib').gunzipSync(fs.readFileSync(process.argv[1])))";
+
+/// Fetch the pinned ffmpeg (about 30 MB, and 80 unpacked), unless one is there; its path.
+pub fn fetch_ffmpeg(root: &Path, env: &HashMap<String, String>, job: Option<&Job>, progress: &mut dyn FnMut(Fetching)) -> Result<PathBuf, Failed> {
+    fetch_pinned_ffmpeg(own_ffmpeg_pin().as_ref(), root, env, job, progress)
+}
+
+fn fetch_pinned_ffmpeg(pin: Option<&FfmpegPin>, root: &Path, env: &HashMap<String, String>, job: Option<&Job>, progress: &mut dyn FnMut(Fetching)) -> Result<PathBuf, Failed> {
+    let node = ready_node(env)?;
     let home = home(root);
     let _turn = turn(&home, job)?;
-    if let Ffmpeg::Ready(program) = ffmpeg(root, env) {
+    if let Ffmpeg::Ready(program) = ffmpeg_of(pin, root, env) {
         return Ok(program);
     }
+    let pin = pin.context("films need an ffmpeg that writes H.264, and Glasscode knows none to fetch for this kind of computer; install ffmpeg, then restart Glasscode")?;
     let folder = in_part(&home.join("ffmpeg"), |part| {
-        let install = vec![npm.into(), "install".into(), "--prefix".into(), part.into(), format!("ffmpeg-static@{FFMPEG_STATIC}").into()];
-        step("fetch ffmpeg", &node, install, part, env, job)?;
-        // The package downloads the program in its install script, which npm 12 does not run by
-        // itself, nor any npm that is told to ignore scripts (`ignore-scripts=true` in an .npmrc).
-        if !ffmpeg_in(part).is_file() {
-            let package = part.join("node_modules").join("ffmpeg-static");
-            step("download ffmpeg", &node, vec![package.join("install.js").into()], &package, env, job)?;
+        let (packed, program) = (part.join("ffmpeg.gz"), part.join(ffmpeg_name()));
+        let licence = File { what: "licence of ffmpeg", url: format!("{}/{}.LICENSE", pin.from, pin.name), sha256: pin.licence_sha256, bytes: pin.licence_bytes };
+        download(&licence, &part.join("LICENSE"), job, &mut |_| {})?;
+        download(&File { what: "ffmpeg", url: format!("{}/ffmpeg-{}.gz", pin.from, pin.name), sha256: pin.sha256, bytes: pin.bytes }, &packed, job, progress)?;
+        job::check(job)?;
+        progress(Fetching::Unpack);
+        step("unpack ffmpeg", &node, vec!["-e".into(), GUNZIP.into(), packed.clone().into(), program.clone().into()], part, env, job)?;
+        std::fs::remove_file(&packed).with_context(|| format!("could not remove {}", packed.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).context("could not make ffmpeg a program")?;
         }
-        if !writes_h264(&ffmpeg_in(part), env) {
-            return Err(anyhow!("the ffmpeg that npm fetched does not run here, or cannot write H.264").into());
+        if !writes_h264(&program, env) {
+            return Err(anyhow!("the ffmpeg that was fetched does not run here, or cannot write H.264").into());
         }
+        std::fs::write(part.join(FFMPEG_STAMP), ffmpeg_stamp(pin)).context("could not write the version of ffmpeg")?;
         Ok(part.to_path_buf())
     })?;
-    Ok(ffmpeg_in(&folder))
+    Ok(folder.join(ffmpeg_name()))
 }
 
 #[cfg(test)]
@@ -402,6 +491,22 @@ mod tests {
             let url = format!("{}/engine.tar.gz", crate::update::tests::serve(&served));
             Release { _dir: dir, pin: Pin { tag, url: url.leak(), sha256: sha256.leak(), bytes, folder: "engine-1" } }
         }
+    }
+
+    /// An ffmpeg release with one program, served from this computer.
+    fn ffmpeg_release(stand_in: &StandIn, program: &Path) -> (tempfile::TempDir, FfmpegPin) {
+        let dir = tempfile::tempdir().unwrap();
+        let (packed, licence) = (dir.path().join("ffmpeg-this-one.gz"), dir.path().join("this-one.LICENSE"));
+        stand_in.gzip(program, &packed);
+        std::fs::write(&licence, "GNU GENERAL PUBLIC LICENSE").unwrap();
+        let ((sha256, bytes), (licence_sha256, licence_bytes)) = (crate::update::sha256_file(&packed).unwrap(), crate::update::sha256_file(&licence).unwrap());
+        let from = crate::update::tests::serve(dir.path());
+        (dir, FfmpegPin { from: from.leak(), name: "this-one", sha256: sha256.leak(), bytes, licence_sha256: licence_sha256.leak(), licence_bytes })
+    }
+
+    /// The gzipped file was unpacked: the one thing that runs before the program itself is asked.
+    fn unpacked(stand_in: &StandIn) -> usize {
+        stand_in.calls().iter().filter(|call| call["args"][0] == "-e").count()
     }
 
     /// What is in the engine's home, without the lock file.
@@ -566,7 +671,7 @@ mod tests {
         let (engines, ffmpegs) = (Job::new(), Job::new());
         std::thread::scope(|scope| {
             let engine = scope.spawn(|| fetch_pinned(&release.pin, root.path(), &stand_in.env, Some(&engines), &mut |_| {}));
-            let ffmpeg = scope.spawn(|| fetch_ffmpeg(root.path(), &stand_in.env, Some(&ffmpegs)));
+            let ffmpeg = scope.spawn(|| fetch_ffmpeg(root.path(), &stand_in.env, Some(&ffmpegs), &mut |_| {}));
             // Both have asked Node.js for its version and its path, and wait.
             let deadline = Instant::now() + Duration::from_secs(60);
             while stand_in.calls().len() < 4 && Instant::now() < deadline {
@@ -595,8 +700,7 @@ mod tests {
         assert_eq!(ffmpeg(root.path(), &stand_in.env), Ffmpeg::Needs, "one without H.264");
         let program = stand_in.ffmpeg(stand_in.dir());
         assert_eq!(ffmpeg(root.path(), &stand_in.env), Ffmpeg::Ready(program.clone()));
-        assert_eq!(fetch_ffmpeg(root.path(), &stand_in.env, None).unwrap(), program, "one is there: none is fetched");
-        assert!(stand_in.calls().iter().all(|call| call["args"][0] != "npm-cli.js"));
+        assert_eq!(fetch_ffmpeg(root.path(), &stand_in.env, None, &mut |step| panic!("{step:?}")).unwrap(), program, "one is there: none is fetched");
     }
 
     /// The engine starts ffmpeg without a shell, and Node.js refuses a batch file then.
@@ -616,45 +720,86 @@ mod tests {
     }
 
     #[test]
-    fn a_fetched_ffmpeg_is_kept_only_when_it_runs() {
-        let (mut stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
-        let works = stand_in.env["GLASSCODE_TEST_FFMPEG"].clone();
-        let broken = stand_in.dir().join("broken");
-        std::fs::write(&broken, "<html>Not found</html>").unwrap();
-        stand_in.env.insert("GLASSCODE_TEST_FFMPEG".into(), broken.to_string_lossy().into_owned());
-        assert!(message(fetch_ffmpeg(root.path(), &stand_in.env, None)).contains("does not run here"));
-        assert!(left(root.path()).is_empty(), "{:?}", left(root.path()));
+    fn an_ffmpeg_is_fetched_checked_unpacked_and_stamped() {
+        let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        let (_release, pin) = ffmpeg_release(&stand_in, &stand_in.ffmpeg(&stand_in.dir().join("works")));
+        let get = |pin: &FfmpegPin, steps: &mut Vec<Fetching>| fetch_pinned_ffmpeg(Some(pin), root.path(), &stand_in.env, None, &mut |step| steps.push(step));
+        let mut steps = Vec::new();
+        let fetched = get(&pin, &mut steps).unwrap();
+        assert_eq!(steps[steps.len() - 2..], [Fetching::Download { bytes: pin.bytes, of: pin.bytes }, Fetching::Unpack]);
+        assert_eq!(ffmpeg_of(Some(&pin), root.path(), &stand_in.env), Ffmpeg::Ready(fetched.clone()));
+        assert_eq!(left(root.path()), ["ffmpeg"]);
+        let folder = fetched.parent().unwrap();
+        let mut names: Vec<_> = std::fs::read_dir(folder).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, ["LICENSE".to_string(), ffmpeg_name(), FFMPEG_STAMP.to_string()]);
+        assert_eq!(std::fs::read_to_string(folder.join("LICENSE")).unwrap(), "GNU GENERAL PUBLIC LICENSE");
+        // Node.js gets the script as it is, the paths beside it, and no key. npm is not asked.
+        let call = stand_in.calls().into_iter().find(|call| call["args"][0] == "-e").unwrap();
+        assert_eq!((&call["args"][1], call["args"].as_array().unwrap().len(), &call["env"]), (&json!(GUNZIP), 4, &json!({})));
+        assert!(stand_in.calls().iter().all(|call| call["args"][0] != "npm-cli.js"));
 
-        stand_in.env.insert("GLASSCODE_TEST_FFMPEG".into(), works);
-        let fetched = fetch_ffmpeg(root.path(), &stand_in.env, None).unwrap();
-        assert_eq!((ffmpeg(root.path(), &stand_in.env), left(root.path())), (Ffmpeg::Ready(fetched), vec!["ffmpeg".to_string()]));
-        let npm: Vec<_> = stand_in.calls().into_iter().filter(|call| call["args"][0] == "npm-cli.js").collect();
-        assert_eq!(npm.len(), 2);
-        assert_eq!((&npm[1]["args"][1], &npm[1]["args"][2], &npm[1]["args"][4]), (&json!("install"), &json!("--prefix"), &json!(format!("ffmpeg-static@{FFMPEG_STATIC}"))));
-        assert!(stand_in.calls().iter().all(|call| call["args"][0] != "install.js"), "npm ran its script already");
+        // There already: not again. Another pin is another program, and the old one is not used.
+        assert_eq!(get(&pin, &mut Vec::new()).unwrap(), fetched);
+        assert_eq!(unpacked(&stand_in), 1);
+        let next = FfmpegPin { name: "that-one", ..pin };
+        assert_eq!(ffmpeg_of(Some(&next), root.path(), &stand_in.env), Ffmpeg::Needs);
+        assert_eq!(ffmpeg_of(None, root.path(), &stand_in.env), Ffmpeg::Needs);
+    }
+
+    /// What is not the pinned file never runs, and is not unpacked either.
+    #[test]
+    fn another_ffmpeg_than_the_pinned_one_is_removed_and_nothing_runs() {
+        let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        let (_release, pin) = ffmpeg_release(&stand_in, &stand_in.ffmpeg(&stand_in.dir().join("works")));
+        let get = |pin: Option<&FfmpegPin>| message(fetch_pinned_ffmpeg(pin, root.path(), &stand_in.env, None, &mut |_| {}));
+        for other in [FfmpegPin { sha256: PIN.sha256, ..pin }, FfmpegPin { bytes: 10, ..pin }] {
+            assert_eq!(get(Some(&other)), "the ffmpeg that was fetched is not the one Glasscode knows (its SHA-256 differs), so nothing of it was run");
+        }
+        assert!(get(Some(&FfmpegPin { licence_sha256: PIN.sha256, ..pin })).starts_with("the licence of ffmpeg that was fetched is not the one"));
+        assert!(get(Some(&FfmpegPin { name: "gone", ..pin })).contains("404"));
+        assert!(get(None).contains("install ffmpeg"), "{}", get(None));
+        assert_eq!((left(root.path()), unpacked(&stand_in)), (vec![], 0));
     }
 
     #[test]
-    fn an_npm_that_runs_no_install_scripts_gets_an_ffmpeg_too() {
-        let (mut stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
-        stand_in.env.insert("npm_config_ignore_scripts".into(), "true".into());
-        let fetched = fetch_ffmpeg(root.path(), &stand_in.env, None).unwrap();
-        assert_eq!((ffmpeg(root.path(), &stand_in.env), left(root.path())), (Ffmpeg::Ready(fetched), vec!["ffmpeg".to_string()]));
-        let script = stand_in.calls().into_iter().find(|call| call["args"][0] == "install.js").unwrap();
-        assert_eq!((&script["args"], &script["env"]), (&json!(["install.js"]), &json!({})), "it gets no key");
+    fn a_fetched_ffmpeg_is_kept_only_when_it_runs() {
+        let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        let broken = stand_in.dir().join("broken");
+        std::fs::write(&broken, "<html>Not found</html>").unwrap();
+        let (_release, pin) = ffmpeg_release(&stand_in, &broken);
+        assert!(message(fetch_pinned_ffmpeg(Some(&pin), root.path(), &stand_in.env, None, &mut |_| {})).contains("does not run here"));
+        assert!(left(root.path()).is_empty(), "{:?}", left(root.path()));
+        // One that cannot be unpacked says so.
+        stand_in.answers(json!([{ "args": ["-e"], "stderr": "incorrect header check", "exit": 1 }]));
+        assert_eq!(message(fetch_pinned_ffmpeg(Some(&pin), root.path(), &stand_in.env, None, &mut |_| {})), "could not unpack ffmpeg: incorrect header check");
+    }
+
+    #[test]
+    fn each_computer_of_the_release_has_a_pin_of_its_own() {
+        let known = [("windows", "x86_64"), ("macos", "x86_64"), ("macos", "aarch64"), ("linux", "x86_64"), ("linux", "aarch64")].map(|(os, arch)| ffmpeg_pin(os, arch).unwrap());
+        let sums: std::collections::BTreeSet<&str> = known.iter().map(|pin| pin.sha256).collect();
+        assert_eq!(sums.len(), known.len());
+        for pin in known {
+            assert!([pin.sha256, pin.licence_sha256].iter().all(|sum| sum.len() == 64 && sum.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f'))), "{pin:?}");
+        }
+        assert!(ffmpeg_pin("windows", "aarch64").is_none() && ffmpeg_pin("freebsd", "x86_64").is_none());
     }
 
     /// `cargo test -p glasscode_core -- --ignored --test-threads=1 --nocapture the_real_ffmpeg`
     #[test]
-    #[ignore = "needs the network (about 80 MB) and Node.js"]
+    #[ignore = "needs the network (about 30 MB) and Node.js"]
     fn the_real_ffmpeg_is_fetched() {
         let root = tempfile::tempdir().unwrap();
         let mut env = crate::env::login_shell_env();
         let without = std::env::join_paths(std::env::split_paths(&env["PATH"]).filter(|folder| sys::find_program("ffmpeg", folder).is_none())).unwrap();
         env.insert("PATH".into(), without.to_string_lossy().into_owned());
         assert_eq!(ffmpeg(root.path(), &env), Ffmpeg::Needs);
-        let program = fetch_ffmpeg(root.path(), &env, None).unwrap();
-        eprintln!("fetched {} ({} bytes)", program.display(), std::fs::metadata(&program).unwrap().len());
+        let program = fetch_ffmpeg(root.path(), &env, None, &mut |_| {}).unwrap();
+        let (sha256, bytes) = crate::update::sha256_file(&program).unwrap();
+        eprintln!("fetched {} ({bytes} bytes, SHA-256 {sha256})", program.display());
+        eprintln!("{}", ask(&program, &["-hide_banner", "-version"], &env).unwrap().lines().next().unwrap_or_default());
+        assert!(program.with_file_name("LICENSE").is_file());
         assert_eq!((ffmpeg(root.path(), &env), left(root.path())), (Ffmpeg::Ready(program), vec!["ffmpeg".to_string()]));
     }
 }

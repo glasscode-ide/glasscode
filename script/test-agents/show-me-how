@@ -15,14 +15,13 @@
 # $GLASSCODE_TEST_ENGINE_LOG: a file that gets one JSON line per call: its arguments, its folder,
 #   its process ids, the variables an engine reads a key or ffmpeg from, and for a storyboard its
 #   text and the files that lie beside it and below (`read`).
-# $GLASSCODE_TEST_FFMPEG: the program that ffmpeg-static downloads.
 #
 # Without a matching call it answers as v0.8.0 of the engine did (recorded on 2026-12-25), and
 # writes the file that --out names; its progress ends in a space, with no line end after it. A
 # preview and a render write a recording into `voice` of --scratch, through whatever is there. `npm
-# ci` makes node_modules; `npm install --prefix <folder> ffmpeg-static` makes that package, whose
-# install script gets the program: npm runs the script, unless it is told to ignore scripts.
-import json, os, shutil, subprocess, sys, time
+# ci` makes node_modules. `node -e <script> <from> <to>` unpacks a gzipped file: Glasscode has no
+# other script of its own.
+import gzip, json, os, subprocess, sys, time
 
 args = sys.argv[1:]
 if args and args[0].endswith((".mjs", ".js")):
@@ -76,10 +75,6 @@ def recorded():
     made(os.path.join(option("--scratch"), "voice", "0123456789ab.wav"))
 
 
-def fetched_ffmpeg(package):
-    shutil.copy(os.environ["GLASSCODE_TEST_FFMPEG"], os.path.join(package, "ffmpeg.exe" if os.name == "nt" else "ffmpeg"))
-
-
 # Waits, then starts a program and writes its process id down.
 LATE = """import subprocess, sys, time
 time.sleep(float(sys.argv[1]))
@@ -127,14 +122,9 @@ if args[:1] == ["-p"]:
 if args[:2] == ["npm-cli.js", "ci"]:
     os.makedirs("node_modules", exist_ok=True)
     say("added 9 packages in 2s\n")
-if args[:2] == ["npm-cli.js", "install"]:
-    package = os.path.join(option("--prefix"), "node_modules", "ffmpeg-static")
-    made(os.path.join(package, "install.js"))
-    if os.environ.get("npm_config_ignore_scripts") != "true":
-        fetched_ffmpeg(package)
-    say("added 1 package in 9s\n")
-if args[:1] == ["install.js"]:
-    fetched_ffmpeg(os.getcwd())
+if args[:1] == ["-e"]:
+    with gzip.open(args[2], "rb") as f:
+        made(args[3], f.read())
     say()
 if args[:1] == ["slug.mjs"]:
     say("-".join("".join(c if c.isalnum() else " " for c in args[1].lower()).split())[:60] + "\n")
