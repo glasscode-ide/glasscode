@@ -62,7 +62,8 @@ S3, S4, S7 and S8 all change `capabilities.rs`, the baseline, the goldens and `s
 Taken on the untouched branch on 2026-12-25, Windows 11:
 
 - `cargo check -p glasscode -p glasscode_core`: passes, 16 warnings in the app crate, all there before.
-- `cargo test -p glasscode_core -- --test-threads=1` and `cargo test -p glasscode`: recorded in `docs/show-me-how-slices.md` by the orchestrator before S1 starts (the run was still going when this file was written). Any test that fails there is listed here by name and is not a slice's failure.
+- `cargo test -p glasscode_core -- --test-threads=1`: all pass. 1151 passed and 15 ignored in the library (10 minutes), and every integration test passes.
+- `cargo test -p glasscode`: 389 passed, 2 ignored, none failed. So any failing test after a slice is that slice's.
 - The real engine: v0.8.0, Node 22.20, the example storyboard. `check`, `lint`, `preview` and `render` all `ok`; 65 s film in 33 s with `--tts silent`, in 49 s with `--tts system`. The tag tarball's SHA-256 was `49cc941cb932ed603b913e167ec7508b0f7b02f16039812487c47a60b5ff8461`.
 
 ---
