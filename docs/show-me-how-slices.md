@@ -70,7 +70,7 @@ Taken on the untouched branch on 2026-12-25, Windows 11:
 
 ## S1. The engine, in core
 
-Status: not started
+Status: done (90c2bc8). Core tests pass; the real engine was fetched and filmed the example from Rust, silent and with the Windows voice, and a stopped render left no film. Not compiled for macOS. The review found five defects and four risks (ffmpeg under npm 12, a .cmd ffmpeg, stray processes after a stop, a stop ignored during another fetch, ffmpeg-static not pinned, lint without --cwd, progress one step late): fixed in the commit that follows S5.
 
 **Design:** D5, D6.3, D6.10, D7.
 
@@ -90,7 +90,7 @@ Status: not started
 
 ## S2. The ops and the films
 
-Status: not started
+Status: done. Core 1214 passed, app 392 passed, none failed; the whole render ran with the real engine. The app handlers have not run on screen yet: that is checked with S3. Not compiled for macOS.
 
 **Design:** D6.6, D6.4 (the guide), D6.7 (the draft copy).
 
@@ -146,7 +146,7 @@ Status: not started
 
 ## S5. The digest of a session
 
-Status: not started (may run beside S3 and S4)
+Status: done. 19 digest and 12 git tests pass; on real transcripts (one over 100 MB) a digest takes 1 to 4 s and stays within 60 KB. It reads the transcript through the Chat parser, not `transcript::read`, which loses plans, to-dos and messages sent mid-turn. Found and left alone: `journal::query` returns events more than once over several days.
 
 **Design:** D6.8.
 
