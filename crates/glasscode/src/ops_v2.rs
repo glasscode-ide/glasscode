@@ -433,6 +433,7 @@ fn modal_name(modal: &crate::dialogs::Modal) -> &'static str {
         Modal::Rename(_) => "rename",
         Modal::StartTicket(_) => "start_ticket",
         Modal::ConfirmRemoveProject { .. } => "remove_project",
+        Modal::ConfirmDeleteFilm { .. } => "delete_film",
         Modal::AddCli(_) => "add_cli",
         #[allow(unreachable_patterns)]
         _ => "dialog",
@@ -557,6 +558,7 @@ fn ui_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 View::Today => ws.show_today(cx),
                 View::Board => ws.show_tickets(cx),
                 View::PullRequests => ws.show_prs(cx),
+                View::Films => ws.show_films(cx),
                 View::Sessions => {
                     ws.center = crate::center::Center::Session;
                     ws.show_view(View::Sessions, cx);

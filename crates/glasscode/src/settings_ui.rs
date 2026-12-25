@@ -2586,6 +2586,7 @@ mod tests {
             worktrees_moving,
             worktrees_elsewhere,
             film_defaults,
+            film_strips_dismissed,
         } = State::default();
         let FilmDefaults { voice, narrator, length, captions_off, music_off, storyboard_first } = film_defaults;
         let Prefs {
@@ -2708,6 +2709,10 @@ mod tests {
             (
                 "State.pinned",
                 not(pinned, "the pins of the sidebar, set there"),
+            ),
+            (
+                "State.film_strips_dismissed",
+                not(film_strips_dismissed, "the films whose strip over a session the person put away, there"),
             ),
             (
                 "State.hidden_projects",

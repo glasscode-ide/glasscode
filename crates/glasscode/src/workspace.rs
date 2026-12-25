@@ -183,6 +183,8 @@ pub struct Workspace {
     pub video: crate::video_ops::VideoState,
     /// The Show me how tabs, one for each worktree.
     pub film_tabs: crate::video_tab::FilmTabs,
+    /// The films on this computer: the Films page, the strips over their sessions.
+    pub films: crate::films_view::FilmsPage,
     /// The Gemini key of Settings › Integrations › Show me how, as its card shows it.
     pub film_key: crate::video_settings::FilmKey,
     pub mirror: crate::mirror_ui::MirrorUi,
@@ -363,6 +365,7 @@ impl Workspace {
             update: crate::update_ui::UpdateUi::new(),
             video: Default::default(),
             film_tabs: Default::default(),
+            films: crate::films_view::FilmsPage::new(cx),
             film_key: crate::video_settings::FilmKey::new(cx),
             mirror: crate::mirror_ui::MirrorUi::new(),
             journal: Default::default(),
@@ -550,6 +553,9 @@ impl Workspace {
         })
         .detach();
 
+        // A session's strip and a pull request's film need the list, also with the Films page shut.
+        this.films_look(cx);
+
         // Developer aid for screenshots and UI tests: open a dialog at startup.
         let debug_open = std::env::var("GLASSCODE_DEBUG_OPEN").ok().filter(|_| cfg!(debug_assertions));
         match debug_open.as_deref() {
@@ -574,6 +580,7 @@ impl Workspace {
             Some("themes") => this.open_appearance(cx),
             Some(mode) if mode.starts_with("kit") => this.open_kit(mode, cx),
             Some(mode) if mode.starts_with("backdrop") => this.open_backdrop_page(mode, cx),
+            Some(mode) if mode == "films" || mode.starts_with("films:") => this.open_films_hook(mode, window, cx),
             Some(mode) if mode == "video" || mode.starts_with("video:") => this.open_film_hook(mode, window, cx),
             Some(mode) if mode.starts_with("voice") => this.open_voice_hook(mode, cx),
             Some("manager") => this.show_manager(window, cx),

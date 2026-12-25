@@ -202,7 +202,7 @@ Status: done. Core 1320 passed, app 409, CLI 8, none failed. With a stand-in for
 
 ## S8. The Films page and "ready"
 
-Status: not started
+Status: done. Core 1330 passed, app 410, CLI 8, none failed. With the stand-in for `claude` of S7 (no model), real films read by this computer's voice went all the way on Windows: their progress on the page, the popup, its Open, the strip over both sessions, the ✕ that held after a restart, Play (it opened the system's player), Show in folder (Explorer with the film selected), Search, Open its session and Delete…. The made-up states were looked at in the dark theme, and the page also in light, in high contrast at 130% and in a narrow window. Not checked: Save a copy… and the copy actions from the page, a popup held by the quiet hours, and the film of a real pull request on its tab (a made-up one was). Not compiled for macOS. The chapters of a walkthrough stand as cards of their own until S9 groups them.
 
 **Design:** D6.2, D6.7.
 

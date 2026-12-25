@@ -584,6 +584,7 @@ impl Workspace {
             command("Go to Pull requests", icons::PULL_REQUEST, "Yours, and those that ask for your review", String::new(), |ws, window, cx| {
                 ws.go(View::PullRequests, window, cx)
             }),
+            command("Go to Films", icons::FILM, "Every film on this computer", String::new(), |ws, window, cx| ws.go(View::Films, window, cx)),
             command("Go to Usage", icons::USAGE, "Claude and Codex", String::new(), |ws, window, cx| ws.run_op_named("app.open", serde_json::json!({ "place": "usage" }), window, cx)),
             command("Go back", icons::BACK, "", keymap::label(&GoBack), |ws, window, cx| ws.go_back(window, cx)),
             command("Go forward", icons::FORWARD, "", keymap::label(&GoForward), |ws, window, cx| ws.go_forward(window, cx)),
@@ -612,7 +613,7 @@ impl Workspace {
         // The manager, while it is on: Today, with its conversation and the cursor in its box.
         if self.state.manager.enabled {
             let go = command("Go to the manager", icons::ASSISTANT, &format!("{} on Today: the conversation, follow-ups, messages and memory", self.state.manager.name), String::new(), |ws, window, cx| ws.show_manager(window, cx));
-            items.insert(5, go);
+            items.insert(6, go);
         }
         // The v2 chat (M52.1): over the window, its Stop, and what Enter does in the Today box,
         // each the person's op.

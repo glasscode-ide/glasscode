@@ -543,7 +543,7 @@ impl Workspace {
                     // A key as heard: "eng 42", "ENG-42".
                     "ticket" => format!("ticket:{}", id.split_whitespace().collect::<Vec<_>>().join("-").to_uppercase()),
                     "board" => "tickets".into(),
-                    "today" | "tickets" | "pull-requests" | "usage" | "sessions" | "settings" => kind.clone(),
+                    "today" | "tickets" | "pull-requests" | "films" | "usage" | "sessions" | "settings" => kind.clone(),
                     _ => "today".into(),
                 };
                 if !self.lens_knows(&place) {

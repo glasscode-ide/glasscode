@@ -19,6 +19,8 @@ pub enum View {
     Board,
     /// The person's open pull requests and the ones that ask for their review.
     PullRequests,
+    /// The films on this computer (Show me how).
+    Films,
     Usage,
     /// Settings; its Appearance section is the Themes page.
     Settings,
@@ -180,11 +182,12 @@ pub const CARD_RADIUS: f32 = 16.;
 const RAIL_BUTTON: f32 = 40.;
 const RAIL_GAP: f32 = 6.;
 /// The views of the rail, from its top. Settings is apart, at its end.
-const RAIL_VIEWS: [(View, &[u8], &str); 5] = [
+const RAIL_VIEWS: [(View, &[u8], &str); 6] = [
     (View::Sessions, crate::icons::SESSIONS, "Sessions"),
     (View::Today, crate::icons::TODAY, "Today"),
     (View::Board, crate::icons::TICKETS, "Board"),
     (View::PullRequests, crate::icons::PULL_REQUEST, "Pull requests"),
+    (View::Films, crate::icons::FILM, "Films"),
     (View::Usage, crate::icons::USAGE, "Usage"),
 ];
 
@@ -288,6 +291,7 @@ impl Workspace {
             View::Today => self.show_today(cx),
             View::Board => self.show_tickets(cx),
             View::PullRequests => self.show_prs(cx),
+            View::Films => self.show_films(cx),
             View::Sessions => {
                 self.center = crate::center::Center::Session;
                 self.show_sessions(window, cx);
@@ -543,6 +547,7 @@ impl Workspace {
             View::Today => self.render_today(window, cx),
             View::Board => self.render_tickets(window, cx),
             View::PullRequests => self.render_prs(window, cx),
+            View::Films => self.render_films(window, cx),
             View::Usage => self.render_usage(window, cx),
             View::Settings => self.render_settings(window, cx),
             View::FirstRun => self.render_first_run(window, cx),
@@ -638,7 +643,7 @@ impl Workspace {
         let view = self.view;
         // Today: what is due or late, what waits for the person's OK, and what the manager holds
         // for them (a message to allow, a follow-up to look at again); Board: review requests.
-        let counts = [0, self.today_view().due + self.control.approvals.len() + self.manager_waits().len(), self.tickets.reviews.len(), self.prs_count(), 0];
+        let counts = [0, self.today_view().due + self.control.approvals.len() + self.manager_waits().len(), self.tickets.reviews.len(), self.prs_count(), 0, 0];
         let at = RAIL_VIEWS.iter().position(|(v, _, _)| *v == view);
         let step = theme::sz(RAIL_BUTTON + RAIL_GAP);
         let views = div()
@@ -787,6 +792,7 @@ impl Workspace {
             _ if self.view == View::Today => ("Today".to_string(), String::new()),
             _ if self.view == View::FirstRun => ("Set up Glasscode".to_string(), String::new()),
             _ if self.view == View::PullRequests => ("Pull requests".to_string(), "GitHub".to_string()),
+            _ if self.view == View::Films => ("Films".to_string(), String::new()),
             _ if self.view == View::Board => (
                 "Board".to_string(),
                 {

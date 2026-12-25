@@ -335,11 +335,16 @@ impl Workspace {
             Act::CopyPath | Act::CopySmallPath => {
                 let path = if act == Act::CopyPath { &tab.kept.path } else { &tab.kept.small };
                 if let Some(path) = path {
-                    cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
-                    self.show_toast("Path copied.", cx);
+                    let path = path.clone();
+                    self.film_copy_path(&path, cx);
                 }
             }
-            Act::SaveCopy => self.film_save_copy(worktree, cx),
+            Act::SaveCopy => {
+                if let (Some(film), Some(path)) = (&tab.kept.film, tab.kept.path.clone()) {
+                    let title = film.title.clone();
+                    self.film_save_copy(&title, path, cx);
+                }
+            }
             Act::Change => self.film_change(worktree, window, cx),
             Act::Again { system } => self.film_again(worktree, system, window, cx),
         }
@@ -715,10 +720,14 @@ impl Workspace {
         self.run_op(&op, Caller::you(), done, window, cx);
     }
 
-    /// "Save a copy…": the system asks where.
-    fn film_save_copy(&mut self, worktree: &Path, cx: &mut Context<Self>) {
-        let Some((film, path)) = self.film_tabs.get(worktree).and_then(|tab| Some((tab.kept.film.as_ref()?, tab.kept.path.clone()?))) else { return };
-        let asked = cx.prompt_for_new_path(&paths::home(), Some(&tab::copy_name(&film.title)));
+    pub(crate) fn film_copy_path(&mut self, path: &Path, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+        self.show_toast("Path copied.", cx);
+    }
+
+    /// "Save a copy…" of the film at `path`: the system asks where.
+    pub(crate) fn film_save_copy(&mut self, title: &str, path: PathBuf, cx: &mut Context<Self>) {
+        let asked = cx.prompt_for_new_path(&paths::home(), Some(&tab::copy_name(title)));
         cx.spawn(async move |this, cx| {
             let to = match asked.await {
                 Ok(Ok(Some(to))) => to,
@@ -774,7 +783,7 @@ impl Workspace {
             let root = paths::root();
             let film = film.or_else(|| tab::earlier(&root, &about?))?;
             let mut kept = tab::kept(&root, &film, left.as_ref(), had.as_ref());
-            let drawn = kept.picture.as_mut().and_then(|picture| picture.bytes.take()).map(|bytes| to_image(&bytes));
+            let drawn = kept.picture.as_mut().and_then(|picture| picture.bytes.take()).map(|bytes| to_image(&bytes, PIXELS));
             Some((film, kept, drawn))
         });
         let worktree = worktree.to_path_buf();
@@ -907,13 +916,14 @@ fn started(reply: &Reply) -> InHand {
 }
 
 /// A PNG file as the window draws it. None when it is none: a session can write the sheet's file.
-fn to_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+/// It is made no larger than `most` pixels a side. This takes a while: call it in the background.
+pub(crate) fn to_image(bytes: &[u8], most: u32) -> Option<Arc<RenderImage>> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(16_384), Some(16_384));
     reader.limits(limits);
     let picture = reader.decode().inspect_err(|error| log::warn!("films: a picture is not shown: {error}")).ok()?;
-    let picture = if picture.width() > PIXELS || picture.height() > PIXELS { picture.thumbnail(PIXELS, PIXELS) } else { picture };
+    let picture = if picture.width() > most || picture.height() > most { picture.thumbnail(most, most) } else { picture };
     let mut pixels = picture.into_rgba8();
     // The window wants blue first.
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
@@ -931,7 +941,7 @@ struct Choice {
     act: Option<Act>,
 }
 
-fn quiet(words: impl Into<SharedString>) -> Div {
+pub(crate) fn quiet(words: impl Into<SharedString>) -> Div {
     div().text_size(theme::sz(12.)).line_height(theme::sz(17.)).text_color(theme::card_soft_text()).child(words.into())
 }
 
@@ -1311,7 +1321,7 @@ fn film_picture(image: Arc<RenderImage>, high: f32) -> AnyElement {
 /// `writing`, `asks`, `sheet`, `rendering`, `ready`, `changing`, `failed`, `stopped`, and `idle` (a
 /// worktree without a session).
 #[cfg(debug_assertions)]
-mod hook {
+pub(crate) mod hook {
     use super::*;
     use glasscode_core::agents::AgentActivity;
     use glasscode_core::model::FilmRef;
@@ -1452,7 +1462,7 @@ mod hook {
     }
 
     /// A picture with `across` by `down` scenes: blocks of colour, each with a figure in it.
-    fn scenes(across: u32, down: u32) -> image::RgbaImage {
+    pub(crate) fn scenes(across: u32, down: u32) -> image::RgbaImage {
         let (width, height) = (1280, 720);
         image::RgbaImage::from_fn(width, height, |x, y| {
             let (wide, high) = (width / across, height / down);
@@ -1529,10 +1539,11 @@ mod tests {
             image::RgbaImage::from_pixel(width, height, image::Rgba([1, 2, 3, 255])).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
             bytes.into_inner()
         };
-        let small = to_image(&png(40, 30)).unwrap();
+        let small = to_image(&png(40, 30), PIXELS).unwrap();
         assert_eq!((small.size(0).width.0, small.size(0).height.0), (40, 30));
         assert_eq!(&small.as_bytes(0).unwrap()[..4], [3, 2, 1, 255], "blue first");
-        assert_eq!(to_image(&png(3200, 1800)).unwrap().size(0).width.0, 1600);
-        assert!(to_image(b"no picture").is_none() && to_image(&png(20_000, 2)).is_none());
+        assert_eq!(to_image(&png(3200, 1800), PIXELS).unwrap().size(0).width.0, 1600);
+        assert_eq!(to_image(&png(3200, 1800), 640).unwrap().size(0).height.0, 360);
+        assert!(to_image(b"no picture", PIXELS).is_none() && to_image(&png(20_000, 2), PIXELS).is_none());
     }
 }

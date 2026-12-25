@@ -33,6 +33,9 @@ pub enum Modal {
     StartTicket(crate::tickets_ui::StartForm),
     /// "Remove this project from Glasscode?" (its id and name, and how many sessions close).
     ConfirmRemoveProject { project_id: String, name: String, sessions: usize },
+    /// "Delete this film?" (its id and title). `there`: its file is. `storyboard`: it is the only
+    /// film of a session that is still open, so what it was made from goes with it.
+    ConfirmDeleteFilm { id: String, title: String, there: bool, storyboard: bool },
     /// Add a CLI on top of the built-in Claude Code and Codex.
     AddCli(AddCliForm),
     /// The policy file was changed outside Glasscode (M21.1): what changed, in plain words, and
@@ -442,6 +445,31 @@ impl Modal {
                             this.close_modal(window, cx);
                             this.remove_project(&id, cx);
                             this.show_toast("Removed the project from Glasscode. Its folder stays on disk.", cx);
+                        })))
+                        .into_any_element(),
+                    false,
+                )
+            }
+            Modal::ConfirmDeleteFilm { id, title, there, storyboard } => {
+                let id = id.clone();
+                (
+                    "Delete this film?",
+                    if *there { "Its file goes from this computer. A copy you saved elsewhere stays." } else { "Its file is gone already. This takes it off the list." },
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_color(theme::text_strong()).child(title.clone()))
+                        .when(*storyboard, |d| d.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child("It is the only film of a session that is still open. The storyboard it was made from goes too, so that session cannot change the film any more.")))
+                        .into_any_element(),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(ui::button("delete-film-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
+                        .child(ui::danger_button("delete-film-go", "Delete film").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.close_modal(window, cx);
+                            this.film_delete(&id, window, cx);
                         })))
                         .into_any_element(),
                     false,

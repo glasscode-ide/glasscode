@@ -352,19 +352,20 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 let voice = voice::for_film(asked_voice, default, about.project.as_deref());
                 let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts.clone(), about }, &job));
                 let film = made.as_ref().ok().map(|made| (made.film.id.clone(), made.replaced.iter().map(|film| film.id.clone()).collect()));
-                let title = made.as_ref().ok().map(|made| made.film.title.clone());
-                (film, title, answers::render(&Films::at(&root), made, &voice, &job))
+                let ready = made.as_ref().ok().map(|made| made.film.clone());
+                (film, ready, answers::render(&Films::at(&root), made, &voice, &job))
             });
             cx.spawn(async move |this, cx| {
-                let (film, title, reply) = task.await;
+                let (film, ready, reply) = task.await;
                 let _ = this.update(cx, |ws, cx| {
                     ws.video.end(number, film.as_ref(), &reply);
                     ws.film_tabs_look(cx);
                     ws.clean_films(cx);
-                    match title {
-                        Some(title) => ws.show_toast(format!("Film ready: {title}"), cx),
-                        None => cx.notify(),
+                    if let Some(ready) = ready {
+                        ws.films_look(cx);
+                        ws.film_is_ready(&ready, cx);
                     }
+                    cx.notify();
                     // The window keeps the plain words: they are for the person.
                     ws.reply(r, told(person, reply));
                 });
@@ -439,6 +440,7 @@ fn video_delete(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 if let Reply::Done { data, .. } = &reply {
                     ws.video.ready.retain(|id| data["id"] != id.as_str());
                     ws.film_tabs_look(cx);
+                    ws.films_look(cx);
                     cx.notify();
                 }
                 ws.reply(r, told(person, reply));

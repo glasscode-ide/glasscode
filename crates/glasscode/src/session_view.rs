@@ -519,6 +519,7 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        top.extend(self.film_strip(&session.id, cx));
         let column = || backdrop::glass_strong(theme::sz(RADIUS)).when(theme::is_light(), |d| d.shadow_md()).flex().flex_col().flex_1().min_h_0();
         // A new worktree's setup script: its question or its run in place of the agent, or a line.
         if let Some(setup) = self.render_setup(&session, &mut top, cx) {

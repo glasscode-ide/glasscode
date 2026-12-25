@@ -8,7 +8,7 @@
 //! quiet words under it, with Dismiss as a cross in the corner. A request keeps Allow or Review
 //! and Deny, and has no cross: it is answered, not put away.
 //!
-//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|all` shows
+//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|all` shows
 //! made-up ones at launch, past the delivery rules and with no sound, to look at the card.
 //!
 //! In a Manager v2 home every notice goes through `glasscode_core::delivery` first (M42): by
@@ -113,12 +113,22 @@ pub(crate) fn still_waiting(now_ms: u64) -> Vec<(String, u64)> {
     DELIVERY.with(|d| d.borrow().waiting(now_ms).into_iter().map(|(m, age)| (m.title.clone(), age)).collect())
 }
 
+/// What a notification is about, and so where its Open leads.
+#[derive(Clone)]
+enum About {
+    /// The session its id names.
+    Session,
+    /// A ticket or a review request: on the Board.
+    Ticket(crate::tickets_ui::Key),
+    /// From the manager about no session: its page. Its initials, for the icon.
+    Manager(SharedString),
+    /// A film that is ready, by its id: Open plays it. `on_screen`: the window shows it already.
+    Film { id: String, on_screen: bool },
+}
+
 pub struct Popup {
     session_id: String,
-    /// A ticket or a review request (Open goes to Tickets); else a session.
-    ticket: Option<crate::tickets_ui::Key>,
-    /// From the manager about no session (Open goes to its page): its initials, for the icon.
-    manager: Option<SharedString>,
+    about: About,
     agent: AgentKind,
     title: SharedString,
     body: SharedString,
@@ -141,16 +151,23 @@ pub struct Popup {
 
 impl Popup {
     fn open_session(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (workspace, id, ticket, to_manager) = (self.workspace.clone(), self.session_id.clone(), self.ticket.clone(), self.manager.is_some());
+        let (workspace, id, about) = (self.workspace.clone(), self.session_id.clone(), self.about.clone());
         acknowledge(&id);
-        cx.activate(true);
+        // A film plays in the system's player: Glasscode's window does not come in front of it.
+        let comes = !matches!(about, About::Film { .. });
+        if comes {
+            cx.activate(true);
+        }
         if let Some(main) = self.main {
             let _ = main.update(cx, |_, main_window, cx| {
-                main_window.activate_window();
-                let _ = workspace.update(cx, |ws, cx| match ticket {
-                    _ if to_manager => ws.show_manager(main_window, cx),
-                    Some(key) => ws.open_ticket(key, cx),
-                    None => ws.open_session(&id, main_window, cx),
+                if comes {
+                    main_window.activate_window();
+                }
+                let _ = workspace.update(cx, |ws, cx| match about {
+                    About::Manager(_) => ws.show_manager(main_window, cx),
+                    About::Ticket(key) => ws.open_ticket(key, cx),
+                    About::Film { id, .. } => ws.film_play(&id, main_window, cx),
+                    About::Session => ws.open_session(&id, main_window, cx),
                 });
             });
         }
@@ -202,12 +219,12 @@ impl Render for Popup {
         // forms grow with the `sz` sizes and the window (`popup_bounds`).
         window.set_rem_size(theme::rem_size());
         let state = if self.needs_you { crate::sidebar::attention() } else { theme::added() };
-        let mark = if let Some(initials) = self.manager.clone() {
-            div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials)
-        } else if self.ticket.is_some() {
-            div().size(theme::sz(28.)).flex_none().rounded(theme::sz(8.)).flex().items_center().justify_center().bg(theme::selected()).child(crate::icons::icon(crate::icons::TICKETS, theme::sz(15.), theme::sz(15.), theme::text_soft()))
-        } else {
-            crate::sidebar::agent_icon(self.agent, 28., true)
+        let square = |glyph| div().size(theme::sz(28.)).flex_none().rounded(theme::sz(8.)).flex().items_center().justify_center().bg(theme::selected()).child(crate::icons::icon(glyph, theme::sz(15.), theme::sz(15.), theme::text_soft()));
+        let mark = match &self.about {
+            About::Manager(initials) => div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials.clone()),
+            About::Ticket(_) => square(crate::icons::TICKETS),
+            About::Film { .. } => square(crate::icons::FILM),
+            About::Session => crate::sidebar::agent_icon(self.agent, 28., true),
         };
         let actions = div()
             .flex()
@@ -295,26 +312,26 @@ impl Render for Popup {
 impl Workspace {
     /// Show a notification for a session (and play the sound, unless switched off).
     pub fn notify_session(&mut self, session_id: &str, agent: AgentKind, title: String, body: String, needs_you: bool, cx: &mut Context<Self>) {
-        self.notify(session_id, None, agent, title, body, needs_you, None, None, false, cx);
+        self.notify(session_id, About::Session, agent, title, body, needs_you, None, false, cx);
     }
 
     /// The manager has something for the person that is about no session: Open goes to its page.
     pub fn notify_manager(&mut self, title: String, body: String, cx: &mut Context<Self>) {
         let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-        self.notify("manager", None, agent, title, body, true, None, Some(initials.into()), false, cx);
+        self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, false, cx);
     }
 
     /// An urgent message from a teammate the person allows to alarm them (v1's inbox rule): in a
     /// v2 home it passes quiet hours and the caps (M42).
     pub fn notify_manager_urgent(&mut self, title: String, body: String, cx: &mut Context<Self>) {
         let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-        self.notify("manager", None, agent, title, body, true, None, Some(initials.into()), true, cx);
+        self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, true, cx);
     }
 
     /// An agent asks to do something: Allow and Deny right in the notification; for what leaves the
     /// Mac or removes something (`review`), Review, which opens its card.
     pub fn notify_approval(&mut self, id: u64, agent: AgentKind, title: String, body: String, review: bool, cx: &mut Context<Self>) {
-        self.notify(&format!("approval:{id}"), None, agent, title, body, true, Some((id, review)), None, false, cx);
+        self.notify(&format!("approval:{id}"), About::Session, agent, title, body, true, Some((id, review)), false, cx);
     }
 
     /// A ticket assigned to the person, or a pull request that asks for their review.
@@ -323,15 +340,22 @@ impl Workspace {
             crate::tickets_ui::Key::Ticket(id) => format!("ticket:{id}"),
             crate::tickets_ui::Key::Pr(repo, n) => format!("pr:{repo}#{n}"),
         };
-        self.notify(&id, Some(key), AgentKind::Claude, title, body, true, None, None, false, cx);
+        self.notify(&id, About::Ticket(key), AgentKind::Claude, title, body, true, None, false, cx);
     }
 
+    /// A film is ready: Open plays it. Whether it was told in a notification: when not (the person
+    /// looks at it, the quiet hours), the window says it in its own way.
+    pub(crate) fn notify_film(&mut self, id: &str, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
+        self.notify(&format!("film:{id}"), About::Film { id: id.into(), on_screen }, AgentKind::Claude, "Film ready".into(), title.into(), false, None, false, cx)
+    }
+
+    /// Whether it is on the screen, or soon will be.
     #[allow(clippy::too_many_arguments)]
-    fn notify(&mut self, session_id: &str, ticket: Option<crate::tickets_ui::Key>, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, manager: Option<SharedString>, urgent: bool, cx: &mut Context<Self>) {
+    fn notify(&mut self, session_id: &str, about: About, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, urgent: bool, cx: &mut Context<Self>) -> bool {
         // A test copy (debug, in the background) never puts windows on the person's screen.
         if cfg!(debug_assertions) && std::env::var_os("GLASSCODE_DEBUG_BACKGROUND").is_some() {
             log::warn!("notification (not shown in a test copy): {title} · {body}");
-            return;
+            return false;
         }
         // v2 (M42): the matter decides whether it is a popup at all, and with a sound.
         let sound;
@@ -344,7 +368,11 @@ impl Workspace {
             } else {
                 Severity::Notice
             };
-            let watching = self.window_active && self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id);
+            let on_screen = match &about {
+                About::Film { on_screen, .. } => *on_screen,
+                _ => self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id),
+            };
+            let watching = self.window_active && on_screen;
             self.popups.retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
             let shown = self.popups.iter().any(|(id, _)| id == session_id);
             let presence = Presence { window_active: self.window_active, watching, shown };
@@ -353,7 +381,7 @@ impl Workspace {
             let minute = glasscode_core::clock::local_minutes(now).map_or(12 * 60, glasscode_core::clock::minute_of_day);
             let kind = if approval.is_some() {
                 "approval".to_string()
-            } else if manager.is_some() {
+            } else if matches!(about, About::Manager(_)) {
                 // Each manager notice by its subject (its title).
                 format!("manager:{title}")
             } else if needs_you {
@@ -373,14 +401,13 @@ impl Workspace {
                     };
                     let session = self.state.session(session_id).map(|s| s.id.clone());
                     glasscode_core::journal::append(glasscode_core::journal::decision("notify", outcome, &format!("{title}: {body}"), serde_json::json!({ "matter": session_id, "decision": format!("{other:?}") }), None).session(session.as_deref()));
-                    return;
+                    return false;
                 }
             }
         }
         let popup = Popup {
             session_id: session_id.to_string(),
-            ticket,
-            manager,
+            about,
             agent,
             title: title.into(),
             body: body.into(),
@@ -397,6 +424,7 @@ impl Workspace {
         if sound {
             glasscode_core::sys::play_sound(if needs_you { Sound::NeedsYou } else { Sound::Done });
         }
+        true
     }
 
     /// Show a notification. One goes on the screen at a time: a second one in the same moment
@@ -480,21 +508,21 @@ impl Workspace {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(wanted) = WANTED.get_or_init(|| std::env::var("GLASSCODE_DEBUG_NOTIFY").ok()) else { return };
         let long = "Add a local prod replica on kind, with the seed data and a script that tears it down again";
-        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, bool, bool); 6] = [
-            ("done", AgentKind::Claude, "Claude finished", long, false, None, false, false),
-            ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, false, false),
-            ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), false, false),
-            ("review", AgentKind::Claude, "Claude asks to push", "git push origin sam/replica: it leaves this computer, so look at it first. The branch has 14 commits that touch the seed data, the teardown script and the workflow that builds the replica on each pull request, and two of them rewrite history", true, Some((2, true)), false, false),
-            ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, true, false),
-            ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, false, true),
+        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, About); 7] = [
+            ("done", AgentKind::Claude, "Claude finished", long, false, None, About::Session),
+            ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, About::Session),
+            ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), About::Session),
+            ("review", AgentKind::Claude, "Claude asks to push", "git push origin sam/replica: it leaves this computer, so look at it first. The branch has 14 commits that touch the seed data, the teardown script and the workflow that builds the replica on each pull request, and two of them rewrite history", true, Some((2, true)), About::Session),
+            ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, About::Manager("SE".into())),
+            ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, About::Ticket(crate::tickets_ui::Key::Pr("acme/app".into(), 42))),
+            ("film", AgentKind::Claude, "Film ready", "The cache that lied", false, None, About::Film { id: "the-cache-that-lied".into(), on_screen: false }),
         ];
         let mut wanted = samples.into_iter().filter(|sample| wanted == "all" || wanted.split(',').any(|w| w == sample.0));
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some((name, agent, title, body, needs_you, approval, manager, ticket)) = wanted.nth(next) {
+        if let Some((name, agent, title, body, needs_you, approval, about)) = wanted.nth(next) {
             let popup = Popup {
                 session_id: format!("debug-{name}"),
-                ticket: ticket.then(|| crate::tickets_ui::Key::Pr("acme/app".into(), 42)),
-                manager: manager.then(|| SharedString::from("SE")),
+                about,
                 agent,
                 title: title.into(),
                 body: body.into(),
@@ -523,7 +551,7 @@ impl Workspace {
         keep_delivery();
         if let Some(digest) = delivery_mut(|d| d.digest(&rules, now, minute)) {
             let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-            self.notify(&digest.matter, None, agent, digest.title, digest.body, false, None, Some(initials.into()), false, cx);
+            self.notify(&digest.matter, About::Manager(initials.into()), agent, digest.title, digest.body, false, None, false, cx);
         }
     }
 

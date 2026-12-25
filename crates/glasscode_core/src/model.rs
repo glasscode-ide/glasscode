@@ -290,6 +290,9 @@ pub struct State {
     /// not here).
     #[serde(default, deserialize_with = "lenient")]
     pub film_defaults: crate::video::voice::FilmDefaults,
+    /// The films whose strip over their session the person put away, by id (`video::shelf`).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub film_strips_dismissed: std::collections::BTreeSet<String>,
     /// What agents may do with the `glasscode` command (Settings › Permissions).
     #[serde(default, deserialize_with = "lenient")]
     pub agents: crate::control::AgentSettings,

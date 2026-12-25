@@ -236,7 +236,7 @@ fn begin(ws: &mut Workspace, ask: Ask, ready: Ready, before: Vec<(String, Sessio
     let defaults = &ws.state.film_defaults;
     let wishes = Wishes { length: ask.length, tone: ask.tone, voice: ask.voice, silent: ask.voice.unwrap_or(defaults.voice) == Reader::None, captions_off: defaults.captions_off, music_off: defaults.music_off };
     let folder = Path::new(".show-me-how").join(&ready.folder);
-    let title = format!("Show me how: {}", short_title(&ready.title, 46));
+    let title = format!("{}{}", glasscode_core::video::shelf::NAMED, short_title(&ready.title, 46));
     let id = new_id();
     let session = Session {
         id: id.clone(),

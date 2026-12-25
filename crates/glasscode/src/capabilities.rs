@@ -66,7 +66,7 @@ impl Place {
 }
 
 /// Every view of the centre.
-pub const VIEWS: [View; 7] = [View::Today, View::Sessions, View::Board, View::PullRequests, View::Usage, View::Settings, View::FirstRun];
+pub const VIEWS: [View; 8] = [View::Today, View::Sessions, View::Board, View::PullRequests, View::Films, View::Usage, View::Settings, View::FirstRun];
 
 /// Every tab of a session's side panel.
 pub const TABS: [RightTab; 4] = [RightTab::PullRequest, RightTab::Checks, RightTab::Changes, RightTab::Files];
@@ -79,6 +79,7 @@ fn view_name(view: View) -> &'static str {
         View::Sessions => "sessions",
         View::Board => "tickets",
         View::PullRequests => "pull-requests",
+        View::Films => "films",
         View::Usage => "usage",
         View::Settings => "settings",
         View::FirstRun => "first-run",
@@ -339,6 +340,12 @@ pub const INVENTORY: &[Capability] = &[
     planned("Session view", "reply to a review thread", "render_pr_section", "pr.reply"),
     op("Session view", "the preview label", "render_pr_section", "pr.label"),
     op("Session view", "tab: pull request, Explain with a video", "film_pull_request", "video.make"),
+    op("Session view", "tab: pull request, its film: Play", "film_of_pull_request", "video.open"),
+    op("Session view", "tab: pull request, its film: Show in folder", "film_of_pull_request", "video.open"),
+    local("Session view", "tab: pull request, its film: Copy path of the small one", "film_of_pull_request"),
+    op("Session view", "a film is ready: Play", "film_strip", "video.open"),
+    op("Session view", "a film is ready: Show in folder", "film_strip", "video.open"),
+    local("Session view", "a film is ready: put the strip away", "film_strip"),
     local("Session view", "the header's menu: Show me how…", "open_film_tab"),
     planned("Session view", "tab: changes, stage a file", "toggle_stage", "git.stage"),
     planned("Session view", "tab: changes, unstage a file", "toggle_stage", "git.unstage"),
@@ -387,6 +394,7 @@ pub const INVENTORY: &[Capability] = &[
     op("Jump", "jump Go to Today", "open_today", "app.open"),
     op("Jump", "jump Go to the Board", "show_tickets", "app.open"),
     op("Jump", "jump Go to Pull requests", "show_prs", "ui.open"),
+    op("Jump", "jump Go to Films", "show_films", "ui.open"),
     op("Jump", "jump Go to Usage", "show_view", "app.open"),
     op("Jump", "jump Go back", "go_back", "ui.back"),
     op("Jump", "jump Go forward", "go_forward", "ui.forward"),
@@ -480,6 +488,7 @@ pub const INVENTORY: &[Capability] = &[
     planned("Notifications", "the notifications", "notify_session", "notification.list"),
     planned("Notifications", "dismiss a notification", "dismiss_popups_for", "notification.dismiss"),
     local("Notifications", "a notification: snooze it for an hour (v2)", "snooze"),
+    op("Notifications", "a film is ready: Open plays it", "notify_film", "video.open"),
     person("Notifications", "allow or deny a request", "control_decide", "Only you can allow what waits for you.", Place::View(View::Today)),
     op("Notifications", "the result of a request that waited", "control_decide", "app.wait"),
     op("Command", "glasscode cancel <id>", "control_cancel", "ops.cancel"),
@@ -687,6 +696,19 @@ pub const INVENTORY: &[Capability] = &[
     local("Show me how", "Save a copy…", "film_save_copy"),
     op("Show me how", "Change something", "film_change", "session.send"),
     op("Show me how", "try again, also with this computer's voice", "film_again", "video.render"),
+    // The Films page (S8).
+    op("Films", "the films on this computer", "films_look", "video.list"),
+    local("Films", "Make a film…", "open_film_tab_here"),
+    local("Films", "the search field", "render_films"),
+    local("Films", "the project's films", "films_menu"),
+    local("Films", "show all films", "films_act"),
+    op("Films", "a film being made: Cancel", "films_making", "ops.cancel"),
+    op("Films", "a film: Play, also with a click on its picture", "film_play", "video.open"),
+    op("Films", "a film: Show in folder", "film_do", "video.open"),
+    local("Films", "a film: Copy path, also of the small copy", "film_copy_path"),
+    local("Films", "a film: Save a copy…", "film_save_copy"),
+    op("Films", "a film: Open its session", "film_do", "session.open"),
+    op("Films", "a film: Delete…", "film_delete", "video.delete"),
 ];
 
 /// What the manager cannot do, in its own words, by screen (design section 11): the person-only
@@ -771,7 +793,7 @@ mod tests {
     #[test]
     fn every_view_section_and_tab_has_a_place() {
         let places: Vec<Place> = VIEWS.into_iter().map(Place::View).chain(Section::all().into_iter().map(Place::Settings)).chain(TABS.into_iter().map(Place::Tab)).chain([Place::Manager]).collect();
-        assert_eq!(places.len(), 7 + 13 + 4 + 1);
+        assert_eq!(places.len(), 8 + 13 + 4 + 1);
         let mut names = BTreeSet::new();
         for place in places {
             let name = place.name();

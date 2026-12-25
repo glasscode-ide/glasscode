@@ -792,20 +792,10 @@ impl Workspace {
                 .child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), if on { theme::text_strong() } else { theme::text_soft() }))
         };
         let searching = self.tickets.query.read(cx).focus_handle_clone().is_focused(window);
-        // The text field draws its own frame, 36 high (`text_input.rs`). Here it shows through a
-        // window in a frame of the toolbar's height, which cuts its frame off on each side: its
-        // ground is the same colour, so only its text and caret are seen.
-        let search = control()
+        let search = search_field(self.tickets.query.clone(), searching)
             .flex_1()
             .min_w(theme::sz(if compact { 96. } else { 140. }))
-            .when(!compact, |d| d.max_w(theme::sz(260.)))
-            .gap(theme::sz(2.))
-            .pl(theme::sz(10.))
-            .pr(theme::sz(4.))
-            .bg(theme::input())
-            .when(searching, |d| d.border_color(theme::accent()))
-            .child(icons::icon(icons::SEARCH, theme::sz(14.), theme::sz(14.), theme::faint()))
-            .child(div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(div().absolute().top(px(-(2. * theme::scale() + 1.))).left(theme::sz(-8.)).right(theme::sz(-8.)).child(self.tickets.query.clone())));
+            .when(!compact, |d| d.max_w(theme::sz(260.)));
         let synced = if self.tickets.loading { "Syncing…".to_string() } else { synced_label(snapshot.map(|s| now().saturating_sub(s.fetched_at))) };
         // As wide while it syncs as after: the controls beside it do not move.
         let sync = control()
@@ -1846,7 +1836,7 @@ const VIEW_GROUP_ICONS: f32 = 280.;
 const COMPACT_BELOW: f32 = 600.;
 
 /// The frame every control of the toolbar has: one height, one radius, one edge.
-fn control() -> gpui::Div {
+pub(crate) fn control() -> gpui::Div {
     div()
         .flex()
         .items_center()
@@ -1857,6 +1847,20 @@ fn control() -> gpui::Div {
         .bg(theme::raised())
         .text_size(theme::sz(13.))
         .text_color(theme::text())
+}
+
+/// A field to search with, in the frame of a control. The text field draws its own frame, 36 high
+/// (`text_input.rs`). Here it shows through a window in a frame of the toolbar's height, which cuts
+/// its frame off on each side: its ground is the same colour, so only its text and caret are seen.
+pub(crate) fn search_field(field: gpui::Entity<crate::text_input::TextInput>, focused: bool) -> gpui::Div {
+    control()
+        .gap(theme::sz(2.))
+        .pl(theme::sz(10.))
+        .pr(theme::sz(4.))
+        .bg(theme::input())
+        .when(focused, |d| d.border_color(theme::accent()))
+        .child(icons::icon(icons::SEARCH, theme::sz(14.), theme::sz(14.), theme::faint()))
+        .child(div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(div().absolute().top(px(-(2. * theme::scale() + 1.))).left(theme::sz(-8.)).right(theme::sz(-8.)).child(field)))
 }
 
 /// The frame around [`segment`]s.

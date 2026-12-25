@@ -398,12 +398,12 @@ fn made_by(films: &Films, film_session: &str) -> Option<Film> {
     made.into_iter().find(|film| film.film_session.as_deref() == Some(film_session))
 }
 
-fn stamp(path: &Path) -> Option<Stamp> {
+pub(super) fn stamp(path: &Path) -> Option<Stamp> {
     let meta = std::fs::symlink_metadata(path).ok().filter(|meta| meta.is_file())?;
     Some((path.to_path_buf(), meta.len(), meta.modified().ok()))
 }
 
-fn read(root: &Path, stamp: Stamp, had: Option<&Stamp>) -> Option<Picture> {
+pub(super) fn read(root: &Path, stamp: Stamp, had: Option<&Stamp>) -> Option<Picture> {
     if had == Some(&stamp) {
         return Some(Picture { stamp, bytes: None });
     }

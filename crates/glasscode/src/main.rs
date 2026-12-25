@@ -15,6 +15,7 @@ mod composer;
 mod dialogs;
 mod editor;
 mod file_view;
+mod films_view;
 mod finish_ui;
 mod files_ui;
 mod first_run;

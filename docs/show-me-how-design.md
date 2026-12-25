@@ -156,10 +156,14 @@ Films                                   [ Search ]  All projects ▾
 └────────────┘ └────────────┘ └────────────┘
 ```
 
-- Every film on this machine, newest first, with its picture, title, length, project, subject and date. A film being made shows its progress and a Cancel.
-- A card: Play, Show in folder, Copy path, Save a copy…, Open its session (when it still exists), Delete….
+- Every film on this machine, newest first, with its picture, title, length, project, subject and date. The films of a project that is hidden in the sidebar are left out. A film being made stands first and shows its progress and a Cancel. That is a film whose storyboard is being recorded and rendered: one that is still being written shows in its tab only.
+- A card: Play is a button, and so is the picture. The "…" menu has Show in folder, Copy path, "Copy path of the small one" (when there is one), Save a copy…, Open its session (when it still exists) and Delete…. "Open its session" opens the film session, which can still change the film, and the source session when the film session is gone.
+- Delete… asks first. It says so when the film is the only one of a film session that is still open, because the storyboard goes with it.
+- A film whose file is gone says that, and offers only Delete….
+- Search finds each word in what the card says, in the request and in what the film teaches. The filter lists the projects that have films.
 - "Make a film…" opens the tab in the session last shown.
-- An empty page says what the feature does and where to start one.
+- An empty page says what the feature does and where to start one, and has "Make a film…" in the middle.
+- The list and the pictures are read in the background: when the app starts (the strips of 6.7 need the list too), when the page opens, and when a film was made, played or deleted.
 
 ### 6.3 First use and the engine
 
@@ -248,9 +252,9 @@ A new op group, `video`, with its own gate row.
 
 ### 6.7 When a film is ready
 
-- The tab shows it. A notification says "Film ready: <title>", and its Open plays the film.
-- A strip at the top of the source session and of the film session, in the place the "Session history" strip uses: "▶ <title> · 1:07 · Play · Show in folder · ✕". It is the app's, not part of the transcript, and goes when dismissed.
-- The Pull request tab shows the film of that pull request the same way.
+- The tab shows it. A notification is headed "Film ready" with the title below it, and its Open plays the film without bringing Glasscode's window forward. It follows the delivery rules of every notification, the quiet hours among them. Where they give no popup, as when the window already shows the film's place, the window itself says "Film ready: <title>" for a moment. A film of a hidden project says nothing. The film session ends its turn right after, and that turn gives no popup of its own, unless it needs the person.
+- A strip at the top of the source session and of the film session, in the place the "Session history" strip uses: "▶ <title> · 1:07 · Play · Show in folder · ✕". It is the app's, not part of the transcript, and goes when dismissed. It speaks of the newest film only. Dismissing is remembered for each film in `state.json` (`film_strips_dismissed`), so it holds for both sessions and after a restart, and a newer film shows its own strip. The film stays on the Films page.
+- The Pull request tab shows the newest film of that pull request the same way, but without a ✕: that is where the film is found again.
 - For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path of the small one" stands beside "Copy path".
 
 ### 6.8 The digest of a session
