@@ -210,6 +210,11 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// The `tar` that unpacks what Glasscode fetched or exported.
+pub fn tar() -> std::path::PathBuf {
+    "tar".into()
+}
+
 /// The person's own shell (zsh, the macOS default, when `SHELL` is not set), as a login shell
 /// so that it reads their profile.
 pub fn default_shell() -> super::Shell {

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+# Stand-in for Node.js as Glasscode uses it for films: it answers for the show-me-how engine's
+# scripts (video.mjs, slug.mjs, work.mjs) and for npm (npm-cli.js), with no engine, no ffmpeg and
+# no network. It is not called `node`: this folder comes first on the PATH of a scratch home,
+# where a real engine must find the real Node.js. The core's tests put a `node` that starts it in a
+# folder of their own (crates/glasscode_core/src/video/mod.rs, `stand_in`).
+#
+# $GLASSCODE_TEST_ENGINE: a JSON file, a list of {"args": [...], "stdout": "", "stderr": "",
+#   "exit": 0, "sleep": 0}. A call answers when its `args` are the first arguments of the command
+#   line (a script by its file name); the first match answers. With `sleep`, it says its stderr,
+#   starts a program of its own (as a render starts ffmpeg) and both wait that many seconds.
+# $GLASSCODE_TEST_ENGINE_LOG: a file that gets one JSON line per call: its arguments, its folder,
+#   its process ids, and the variables an engine reads a key or ffmpeg from.
+#
+# Without a matching call it answers as v0.8.0 of the engine did (recorded on 2026-12-25), and
+# writes the file that --out names. `npm ci` makes node_modules; `npm install --prefix <folder>
+# ffmpeg-static` makes a program that says it writes H.264.
+import json, os, subprocess, sys, time
+
+args = sys.argv[1:]
+if args and args[0].endswith((".mjs", ".js")):
+    args[0] = os.path.basename(args[0])
+NAMES = ("GEMINI_API_KEY", "OPENROUTER_API_KEY", "SHOW_ME_HOW_GEMINI_KEY", "FFMPEG_PATH")
+
+
+def log(**more):
+    path = os.environ.get("GLASSCODE_TEST_ENGINE_LOG")
+    if path:
+        call = {"args": args, "cwd": os.getcwd(), "env": {n: os.environ[n] for n in NAMES if n in os.environ}, "pids": [os.getpid()], **more}
+        with open(path, "ab") as f:
+            f.write((json.dumps(call) + "\n").encode("utf-8"))
+
+
+def option(name):
+    return args[args.index(name) + 1] if name in args else None
+
+
+def say(stdout="", stderr="", code=0):
+    sys.stderr.buffer.write(stderr.encode("utf-8"))
+    sys.stderr.flush()
+    sys.stdout.buffer.write(stdout.encode("utf-8"))
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+def reply(**fields):
+    say(json.dumps(fields, separators=(",", ":")) + "\n")
+
+
+def made(path, data=b"made by the stand-in\n"):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(data)
+    return path
+
+
+answers = os.environ.get("GLASSCODE_TEST_ENGINE")
+if answers and os.path.exists(answers):
+    with open(answers, encoding="utf-8") as f:
+        for call in json.load(f):
+            if args[: len(call["args"])] != call["args"]:
+                continue
+            if call.get("sleep"):
+                child = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({call['sleep']})"])
+                log(pids=[os.getpid(), child.pid])
+                sys.stderr.write(call.get("stderr", ""))
+                sys.stderr.flush()
+                time.sleep(call["sleep"])
+            else:
+                log()
+            say(call.get("stdout", ""), call.get("stderr", ""), call.get("exit", 0))
+
+log()
+if args[:1] == ["--version"]:
+    say("v22.20.0\n")
+if args[:1] == ["-p"]:
+    say("\n")
+if args[:2] == ["npm-cli.js", "ci"]:
+    os.makedirs("node_modules", exist_ok=True)
+    say("added 9 packages in 2s\n")
+if args[:2] == ["npm-cli.js", "install"]:
+    program = os.path.join(option("--prefix"), "node_modules", "ffmpeg-static", "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    os.chmod(made(program, b"#!/bin/sh\necho ' V....D libx264'\n"), 0o755)
+    say("added 1 package in 9s\n")
+if args[:1] == ["slug.mjs"]:
+    say("-".join("".join(c if c.isalnum() else " " for c in args[1].lower()).split())[:60] + "\n")
+if args[:2] == ["work.mjs", "start"]:
+    os.makedirs(option("--dir"), exist_ok=True)
+    reply(ok=True, dir=option("--dir"))
+if args[:2] == ["work.mjs", "clean"]:
+    if not os.path.exists(option("--made")):
+        reply(ok=False, stderr=f"{option('--made')} is not there yet, so the work folder stays")
+    reply(ok=True, removed=option("--dir"), kept=[os.path.basename(option("--made"))])
+if args[:2] == ["video.mjs", "check"]:
+    voice = {"silent": "silent (pinned): the script as text on screen, with music", "system": "system (Windows voice, free).", "gemini-api": "gemini-api (gemini-tts, free)"}[option("--tts")]
+    reply(ok=True, ffmpeg="ffmpeg ready", voice=voice, backend=option("--tts"), needsKey=False, tone=None, mascot="Flow", rig=None)
+if args[:2] == ["video.mjs", "catalog"]:
+    say("## Characters (who: a character id)\n- enter: comes on stage on foot\n")
+if args[:2] == ["video.mjs", "lint"]:
+    reply(ok=True, errors=[], warnings=[])
+if args[:2] == ["video.mjs", "preview"]:
+    times = [float(t) for t in (option("--at") or "1.38,9.5,21").split(",")]
+    reply(ok=True, out=made(option("--out")), seconds=65, times=times, notes=["runs 65 s"], warnings=[])
+if args[:2] == ["video.mjs", "render"]:
+    sys.stderr.write("\r3% \r52% \r98% ")
+    reply(ok=True, backend=option("--tts"), voice="none (text and music)", tone="sarcastic", estimatedUsd=0, out=made(option("--out")), srt=None, seconds=65.04, frames=1952, bytes=4185118, sounds=102, notes=[], tookSeconds=33, warnings=[])
+say(stderr="usage: video.mjs check | catalog | mascot | lint | voice | preview | render  (see the top of scripts/video.mjs)\n", code=2)

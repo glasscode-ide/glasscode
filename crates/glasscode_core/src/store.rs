@@ -1037,6 +1037,27 @@ pub const DATA_MAP: &[DataRow] = &[
         sync: "none: this machine's own",
         ..TODAY
     },
+    DataRow {
+        path: "show-me-how/",
+        module: "video::engine",
+        writer: "the app, on the first film (it fetches the pinned engine, npm its packages and an ffmpeg)",
+        format: "the engine's own files, with a stamp file that names its version",
+        retention: "until the pinned engine changes, then replaced",
+        on_damage: "fetched again",
+        sync: "none: this machine's own",
+        ..TODAY
+    },
+    DataRow {
+        path: "videos/",
+        planned: Some("S2 of docs/show-me-how-slices.md"),
+        module: "video",
+        writer: "the app",
+        format: "one MP4 and one PNG per film, and `index.json`",
+        retention: "until the person deletes the film",
+        export: "no: a film is large, and \"Save a copy…\" takes one out",
+        sync: "none: this machine's own",
+        ..TODAY
+    },
     DataRow { path: "push.json", module: "glasscoded push", writer: "not Glasscode: glasscoded only reads it", ..TODAY },
     DataRow { path: "push-devices.json", module: "glasscoded push", writer: "glasscoded", format: "JSON", ..TODAY },
     DataRow { path: "relay.json", module: "glasscoded relay_link", writer: "glasscoded", format: "JSON", ..TODAY },

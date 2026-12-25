@@ -371,6 +371,11 @@ const LAYOUT: &[LayoutRow] = &[
     // LiveKit's config, logs and pids; on a server `server.env`, LiveKit's key for phones. A
     // session that changed it would run code next to the voice's keys: the app's only.
     row(G, "voice", Authority),
+    // The engine that makes films (`video::engine`), its packages and its ffmpeg. It runs with the
+    // narrator's key in its environment, so a session that changed it would have the key.
+    row(G, "show-me-how", Authority),
+    // The films, their pictures and their index: the app's records, which it cannot make again.
+    row(G, "videos", Authority),
     row(G, "memory", TrustedMemory),
     row(G, "memory-server", TrustedMemory),
     // The voice copilot's own memory (voice/memory.mjs); M20.3 reads its facts once.

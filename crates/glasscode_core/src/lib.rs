@@ -90,5 +90,6 @@ pub mod transcript;
 pub mod trust;
 pub mod turns;
 pub mod versions;
+pub mod video;
 pub mod words;
 pub mod work;

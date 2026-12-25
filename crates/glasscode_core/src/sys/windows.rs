@@ -472,6 +472,13 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// The `tar` that unpacks what Glasscode fetched or exported: Windows' own (there since Windows 10
+/// 1803), by its place. Another `tar` first on the PATH (the one of Git's shell) reads `C:` in a
+/// path as the name of a computer.
+pub fn tar() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("tar.exe")).filter(|tar| tar.is_file()).unwrap_or_else(|| "tar".into())
+}
+
 /// PowerShell 7 when it is installed, else the Windows PowerShell that each Windows has. It is a
 /// full path: Windows looks for a bare name in the current folder too, and a file `pwsh.exe` in
 /// a worktree must not start in place of the shell.
