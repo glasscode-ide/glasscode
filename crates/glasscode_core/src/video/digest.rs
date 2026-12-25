@@ -11,13 +11,15 @@
 //!   a report does not keep: the whole closing reply, what a failed step said, and what came after
 //!   it. The journal is kept 30 days, and a turn may still run: a turn without a report is read
 //!   from the transcript alone, and the digest says so.
-//! - **Git** is compared from the commit the first turn began at. Commits of the default branch
-//!   that came in since are nobody's work here, so then it is compared from there.
+//! - **Git** is compared from the commit the first turn began at, or from where the branch left the
+//!   default branch when an amend or a rebase took that commit away. Commits of the default branch
+//!   that came in since are nobody's work here: they are left out, with the files only they changed.
 //! - **Data.** Every text is scrubbed of secrets before anything is cut (half a token is not
 //!   recognised) and given between data markers (`reads::as_data`): it quotes a transcript, which
 //!   quotes web pages and other people's code.
 //! - **Bounded** at [`DIGEST_BYTES`]: what does not fit is cut in a fixed order ([`CUTS`]), the
-//!   middle of long replies first and the person's messages last, and the digest names what it cut.
+//!   middle of a pasted log first, then that of long replies, and the person's messages last. The
+//!   digest names what it cut.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
@@ -624,7 +626,7 @@ fn reported(report: &TurnReport, steps: &[Step], own: &[usize], numbers: &HashMa
     // A report counts every change since the commit its turn began at, so a file changed in an
     // earlier turn and not committed yet is in it again, with the same numbers.
     let now: HashSet<(String, u32, u32)> = report.files.iter().map(|f| (f.path.clone(), f.added, f.removed)).collect();
-    let mut files: Vec<String> = report.files.iter().filter(|f| !before.contains(&(f.path.clone(), f.added, f.removed))).map(delta).collect();
+    let mut files: Vec<String> = report.files.iter().filter(|f| !before.contains(&(f.path.clone(), f.added, f.removed))).map(|f| delta(&FileDelta { path: kept(&f.path), ..f.clone() })).collect();
     // It has no new file that is not committed: the agent's own steps do. They hold the end of the
     // path only.
     files.extend(turn.files.iter().filter(|line| {
@@ -672,6 +674,8 @@ fn unreported(steps: &[Step], own: &[usize], numbers: &HashMap<usize, usize>, ru
 /// The most commits that are read, and of the diff.
 const COMMITS_READ: usize = 300;
 const DIFF_READ: usize = 2 * 1024 * 1024;
+/// The most names of files that one command of git gets: Windows takes 32 KB for all of it.
+const NAMES_BYTES: usize = 24 * 1024;
 
 #[derive(Clone, Debug)]
 struct GitPart {
@@ -690,44 +694,119 @@ struct GitPart {
 }
 
 /// The commit the comparison starts at, and which one it is. `heads` are the commits the turns began
-/// at, `made` the short ids of the commits the session's turns made.
-fn base_of(dir: &Path, heads: &[String], made: &[String], since: Option<u64>) -> Option<(String, String)> {
+/// at, `left` where the branch left the default branch. A later turn's commit is never taken for the
+/// first one's: what the turns before it did would be missing without a word.
+fn base_of(dir: &Path, heads: &[String], since: Option<u64>, left: Option<&(String, String)>) -> Option<(String, String)> {
     let known = |head: &&String| head.len() >= 7 && head.bytes().all(|b| b.is_ascii_hexdigit()) && git::is_ancestor(dir, head, "HEAD");
-    let left = git::branch_base(dir);
-    if let Some(head) = heads.iter().find(known) {
-        if let Some((left, branch)) = &left {
-            let came = git::commits_between(dir, head, left).unwrap_or_default();
-            // The session's own commits, merged, are in the default branch as well.
-            let own = came.iter().any(|sha| made.iter().any(|m| sha.starts_with(m.as_str()))) || (!made.is_empty() && git::commit_of(dir, "HEAD").as_ref() == Some(left));
-            if !came.is_empty() && !own {
-                return Some((left.clone(), format!("where the branch leaves `{branch}` now: newer commits of `{branch}` came in after the first turn, and they are not this session's work")));
-            }
-        }
-        return Some((git::commit_of(dir, head)?, if since.is_some() { "the commit the first of these turns began at" } else { "the commit the session's first turn began at" }.into()));
+    let which = if since.is_some() { "the first of these turns" } else { "the session's first turn" };
+    if let Some(head) = heads.first().filter(known) {
+        return Some((git::commit_of(dir, head)?, format!("the commit {which} began at")));
     }
     if let Some(sha) = since.and_then(|ms| git::commit_before(dir, ms / 1000)) {
-        return Some((sha, "the last commit before that moment".into()));
+        let gone = if heads.is_empty() { "" } else { ": the commit the first of these turns began at is not in the branch any more, since an amend or a rebase replaced it, so some earlier work may be in it too" };
+        return Some((sha, format!("the last commit before that moment{gone}")));
     }
-    left.map(|(sha, branch)| (sha, format!("where the branch left `{branch}`: no turn has a record of the commit it began at, so earlier work on the branch is in it too")))
+    let gone = if heads.is_empty() { "no turn has a record of the commit it began at".into() } else { format!("the commit {which} began at is not in the branch any more, since an amend or a rebase replaced it") };
+    if let Some((sha, branch)) = left {
+        return Some((sha.clone(), format!("where the branch left `{branch}`: {gone}, so earlier work on the branch is in it too")));
+    }
+    let head = heads.iter().find(known)?;
+    Some((git::commit_of(dir, head)?, format!("the commit a later turn began at: {gone}, so the work before that turn is not in it")))
+}
+
+/// What came in from the default branch since the base: its commits, and the files that no other
+/// commit since the base changed.
+#[derive(Default)]
+struct CameIn {
+    commits: HashSet<String>,
+    files: HashSet<String>,
+}
+
+impl CameIn {
+    /// `left` is where the branch leaves the default branch now, `own` tells a commit that a turn of
+    /// the session made, and `files` are those its turns changed.
+    ///
+    /// While the session's work is not in the default branch, all that the default branch has since
+    /// the base came from it. Once it was merged there, its own commits are in the default branch as
+    /// well. What came in then is what was merged into the branch (it is not on the branch's own
+    /// line), and what was there before the session's first commit (the branch was moved forward). That
+    /// first one may have been made after the turn, by the person: it has a file the session changed.
+    fn of(dir: &Path, base: &str, left: &str, files: &HashSet<String>, own: impl Fn(&git::Change) -> bool) -> CameIn {
+        if git::is_ancestor(dir, left, base) {
+            return CameIn::default();
+        }
+        let changes = git::changes_from(dir, base).unwrap_or_default();
+        let by_id: HashMap<&str, &git::Change> = changes.iter().map(|change| (change.sha.as_str(), change)).collect();
+        let mut line: Vec<&git::Change> = Vec::new();
+        let mut next = changes.first();
+        while let Some(change) = next {
+            line.push(change);
+            next = change.parents.first().and_then(|parent| by_id.get(parent.as_str()).copied());
+        }
+        let mut theirs: HashSet<&str> = HashSet::new();
+        let mut look = vec![left];
+        while let Some(sha) = look.pop() {
+            // One that is not here is the base, or before it.
+            let Some(change) = by_id.get(sha) else { continue };
+            if theirs.insert(&change.sha) {
+                look.extend(change.parents.iter().map(String::as_str));
+            }
+        }
+        let merged = line.first().is_some_and(|head| head.sha == left) || line.iter().any(|change| theirs.contains(change.sha.as_str()) && own(change));
+        if merged {
+            let first = line.iter().rposition(|change| own(change) || change.files.iter().any(|file| files.contains(file)));
+            let place: HashMap<&str, usize> = line.iter().enumerate().map(|(at, change)| (change.sha.as_str(), at)).collect();
+            theirs.retain(|sha| !own(by_id[sha]) && place.get(sha).is_none_or(|at| first.is_none_or(|first| *at > first)));
+        }
+        let touched = |whose: bool| changes.iter().filter(|change| theirs.contains(change.sha.as_str()) == whose).flat_map(|change| &change.files).collect::<HashSet<&String>>();
+        let others = touched(false);
+        CameIn { files: touched(true).into_iter().filter(|file| !others.contains(file)).cloned().collect(), commits: theirs.into_iter().map(str::to_string).collect() }
+    }
 }
 
 impl GitPart {
-    fn gather(dir: &Path, heads: &[String], made: &[String], since: Option<u64>, running: Option<u64>) -> Result<GitPart, String> {
-        let uncommitted = git::status(dir).map_err(|err| format!("Git could not read the worktree: {}", kept(&git::short_error(&err))))?.len();
-        let (base, why) = base_of(dir, heads, made, since).ok_or("There is no commit to compare the worktree with.")?;
-        let mut commits = git::commits_from(dir, &base, COMMITS_READ).unwrap_or_default();
+    fn gather(dir: &Path, heads: &[String], made: &[String], files: &HashSet<String>, since: Option<u64>, running: Option<u64>) -> Result<GitPart, String> {
+        let changed = git::status(dir).map_err(|err| format!("Git could not read the worktree: {}", kept(&git::short_error(&err))))?;
+        let left = git::branch_base(dir);
+        let (base, mut why) = base_of(dir, heads, since, left.as_ref()).ok_or("There is no commit to compare the worktree with.")?;
+        let own = |sha: &str, at: u64| made.iter().any(|m| m.starts_with(sha) || sha.starts_with(m.as_str())) || running.is_some_and(|since| at >= since / 1000);
+        // Without a record of its turns, the session's own commits are not known from others.
+        let mut came = match &left {
+            Some((left, _)) if !heads.is_empty() => CameIn::of(dir, &base, left, files, |change| own(&change.sha, change.at)),
+            _ => CameIn::default(),
+        };
+        came.files.retain(|file| !changed.iter().any(|change| change.path == *file));
+
+        let mut commits = git::commits_from(dir, &base, COMMITS_READ + came.commits.len()).unwrap_or_default();
+        commits.retain(|commit| !came.commits.iter().any(|sha| sha.starts_with(&commit.sha)));
+        commits.drain(..commits.len().saturating_sub(COMMITS_READ));
         for commit in &mut commits {
             (commit.subject, commit.author, commit.body) = (kept(&commit.subject), kept(&commit.author), clip(&kept(&commit.body), 400));
         }
-        let own = |c: &git::Commit| made.iter().any(|m| m.starts_with(&c.sha) || c.sha.starts_with(m.as_str())) || running.is_some_and(|since| c.at >= since / 1000);
-        let foreign = if heads.is_empty() { HashSet::new() } else { commits.iter().filter(|c| !own(c)).map(|c| c.sha.clone()).collect() };
+        let foreign = if heads.is_empty() { HashSet::new() } else { commits.iter().filter(|c| !own(&c.sha, c.at)).map(|c| c.sha.clone()).collect() };
         let mut stat = git::stat_from(dir, &base).unwrap_or_default();
+        let all = stat.len();
+        stat.retain(|file| !came.files.contains(&file.path));
+        if let (Some((_, branch)), false) = (&left, came.commits.is_empty()) {
+            let files = match all - stat.len() {
+                0 => String::new(),
+                1 => ", and so is the 1 file that only they changed".into(),
+                n => format!(", and so are the {n} files that only they changed"),
+            };
+            why.push_str(&format!("; {} that came in from `{branch}` since {} not this session's work and left out{files}", count(came.commits.len(), "commit"), if came.commits.len() == 1 { "is" } else { "are" }));
+        }
+        let (mut diffs, mut more) = git::diff_from(dir, &base, DIFF_READ, &[]).unwrap_or_default();
+        // Work of others may have filled what is read of a diff: then the rest is asked for by name.
+        let named: Vec<&str> = stat.iter().map(|file| file.path.as_str()).collect();
+        if more && all > stat.len() && named.iter().map(|path| path.len() + 3).sum::<usize>() < NAMES_BYTES {
+            (diffs, more) = if named.is_empty() { Default::default() } else { git::diff_from(dir, &base, DIFF_READ, &named).unwrap_or_default() };
+        }
+        diffs.retain(|file| !came.files.contains(&file.path));
         stat.iter_mut().for_each(|f| f.path = kept(&f.path));
-        let (mut diffs, more) = git::diff_from(dir, &base, DIFF_READ).unwrap_or_default();
         for file in &mut diffs {
             (file.path, file.text) = (kept(&file.path), kept(&file.text));
         }
-        Ok(GitPart { base, why, commits, foreign, stat, diffs, more, uncommitted })
+        Ok(GitPart { base, why, commits, foreign, stat, diffs, more, uncommitted: changed.len() })
     }
 }
 
@@ -764,6 +843,7 @@ impl Material {
         let mut reports: Vec<TurnReport> = input.events.iter().filter(|e| e.kind == kinds::TURN_ENDED).filter_map(turns::report_of).collect();
         reports.sort_by_key(|r| (r.ended_ms, r.started_ms));
         let made: Vec<String> = reports.iter().flat_map(|r| &r.commits).filter_map(|c| c.split_whitespace().next()).filter(|sha| sha.len() >= 7).map(str::to_string).collect();
+        let touched: HashSet<String> = reports.iter().flat_map(|r| &r.files).map(|file| file.path.clone()).collect();
         let running = turns::open_in(&input.events).last().map(|(_, turn)| turn.started_ms);
         if steps.is_empty() {
             steps = prompts_of(&started);
@@ -815,7 +895,7 @@ impl Material {
             let titles: Vec<String> = input.others.iter().map(|t| format!("\"{}\"", clip(&one_line(&kept(t)), 100))).collect();
             notes.push(format!("{} in the same worktree: {}. Changes in the git part may be theirs, and they cannot be told apart; what a turn's own steps say is this session's.", if titles.len() == 1 { "Another session works".into() } else { format!("{} other sessions work", titles.len()) }, titles.join(", ")));
         }
-        let git = GitPart::gather(&input.worktree, &heads, &made, input.since_ms, running);
+        let git = GitPart::gather(&input.worktree, &heads, &made, &touched, input.since_ms, running);
         let began = first_report.filter(|report| input.since_ms.is_none() && first_step.is_some_and(|step| step + 60_000 < *report));
         if let Some(report) = began.filter(|_| git.as_ref().is_ok_and(|g| heads.iter().any(|head| g.base.starts_with(head.as_str())))) {
             notes.push(format!("The journal's first report is of {}: commits the session made before that are not in the git part.", when(report)));
@@ -891,9 +971,10 @@ fn open_of(input: &Input, reports: &[TurnReport], running: Option<u64>, todos: &
     if let Some(since) = running {
         open.push(format!("- A turn that began {} has no end in the journal: it still runs, or it was cut off.", when(since)));
     }
-    let left: Vec<String> = todos.iter().filter(|t| t.state != TodoState::Done).map(|t| one_line(&t.text)).collect();
+    let left: Vec<String> = todos.iter().filter(|t| t.state != TodoState::Done).map(|t| clip(&one_line(&t.text), TODO_CHARS)).collect();
     if !left.is_empty() {
-        open.push(format!("- To-dos not done: {}", left.join("; ")));
+        let shown = left.len().min(OPEN_TODOS);
+        open.push(format!("- To-dos not done: {}{}", left[..shown].join("; "), if left.len() > shown { format!("; and {} more", left.len() - shown) } else { String::new() }));
     }
     if let Some(last) = reports.last().filter(|r| !r.background.is_empty()) {
         open.push(format!("- Left running by its last turn: {}", last.background.iter().map(|b| one_line(&kept(b))).collect::<Vec<_>>().join("; ")));
@@ -930,11 +1011,22 @@ const LOOSE: [usize; 9] = [12_000, usize::MAX, 16 * 1024, 4_000, 60, 100, usize:
 /// one loses anything: the middle of long replies, then the oldest turns' commands. A reply keeps
 /// enough to say what was done and why until much else is gone, and a failed step stays longer than
 /// a command, since it is what a story turns on. The person's messages come last, once everything else
-/// is at its least: none is ever left out, and the long ones (a log pasted into one) lose their
-/// middles before the others do.
+/// is at its least: none is ever left out, and the long ones lose their middles before the others do.
+/// Only a paste ([`PASTE`]) gives its middle before all of this.
 const CUTS: [(usize, usize); 12] = [(REPLY, 900), (COMMANDS, 0), (DIFF, 6 * 1024), (PLAN, 800), (COMMITS, 12), (FILES, 20), (STEPS, 0), (REPLY, 240), (DIFF, 0), (TURNS, 5), (MESSAGE, 2_000), (MESSAGE, 160)];
 
 type Allow = [usize; 9];
+
+/// A message of the person's over this many characters holds a paste (a log, a file). When not
+/// everything fits, it gives its middle before anything else is cut: whole, it would leave a digest
+/// of little else.
+const PASTE: usize = 6_500;
+/// The newest plans that are told, and the most to-dos, with what is kept of each. They are bounded
+/// whether everything fits or not: a long session may hold a hundred of either.
+const PLANS: usize = 3;
+const TODOS: usize = 40;
+const OPEN_TODOS: usize = 20;
+const TODO_CHARS: usize = 200;
 
 /// The most command lines of one turn.
 const COMMAND_LINES: usize = 40;
@@ -954,6 +1046,9 @@ fn fit(material: &Material) -> (String, Vec<String>) {
     }
     allow[MESSAGE] = material.messages.iter().map(|(_, m)| m.text.chars().count()).max().unwrap_or(0);
     let fits = |allow: &Allow| render(material, allow).0.len() <= DIGEST_BYTES;
+    if !fits(&allow) {
+        allow[MESSAGE] = allow[MESSAGE].min(PASTE);
+    }
     if !fits(&allow) {
         for (part, tight) in CUTS {
             let loose = allow[part];
@@ -999,7 +1094,7 @@ fn render(material: &Material, allow: &Allow) -> (String, Vec<String>) {
     part("5. What changed in git", "git, in the session's worktree", git);
     part("6. How it ended, and what is still open", "the session's end", material.open.join("\n"));
     let mut last: Vec<String> = material.notes.clone();
-    last.extend(if cut.is_empty() { vec!["Nothing was cut to make this fit.".to_string()] } else { cut.iter().map(|c| format!("Cut to make this fit: {c}")).collect() });
+    last.extend(if cut.is_empty() { vec!["Nothing was cut for its length.".to_string()] } else { cut.iter().map(|c| format!("Cut for its length: {c}")).collect() });
     part("7. What to know about this digest", "what this digest leaves out", last.iter().map(|n| format!("- {n}")).collect::<Vec<_>>().join("\n"));
     (out, cut)
 }
@@ -1129,7 +1224,12 @@ fn turns_text(material: &Material, allow: &Allow, cut: &mut Vec<String>) -> Stri
 fn plans_text(material: &Material, allow: &Allow, cut: &mut Vec<String>) -> String {
     let mut out = String::new();
     let mut shorter = 0;
-    for (at, plan) in &material.plans {
+    let earlier = material.plans.len().saturating_sub(PLANS);
+    if earlier > 0 {
+        out.push_str(&format!("The {} before these are left out.\n", count(earlier, "plan")));
+        cut.push(format!("The oldest {}: the newest {PLANS} are told.", count(earlier, "plan")));
+    }
+    for (at, plan) in &material.plans[earlier..] {
         let (text, was_cut) = middle(plan, allow[PLAN]);
         shorter += usize::from(was_cut);
         out.push_str(&format!("A plan it proposed{}:\n{}\n", at.map(|at| format!(", {}", when(at))).unwrap_or_default(), quote(&text)));
@@ -1139,13 +1239,18 @@ fn plans_text(material: &Material, allow: &Allow, cut: &mut Vec<String>) -> Stri
     }
     if let Some((at, items)) = &material.todos {
         out.push_str(&format!("Its to-do list as it last was{}:\n", at.map(|at| format!(", {}", when(at))).unwrap_or_default()));
-        for item in items {
+        let skipped = items.len().saturating_sub(TODOS);
+        if skipped > 0 {
+            out.push_str(&format!("- ({} before these)\n", count(skipped, "to-do")));
+            cut.push(format!("The first {}.", count(skipped, "to-do")));
+        }
+        for item in &items[skipped..] {
             let state = match item.state {
                 TodoState::Done => "done",
                 TodoState::Active => "in progress",
                 TodoState::Pending => "not started",
             };
-            out.push_str(&format!("- {} ({state})\n", clip(&one_line(&item.text), 200)));
+            out.push_str(&format!("- {} ({state})\n", clip(&one_line(&item.text), TODO_CHARS)));
         }
         out.push('\n');
     }

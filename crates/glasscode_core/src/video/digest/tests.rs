@@ -296,22 +296,30 @@ fn secrets_are_scrubbed_wherever_they_are() {
     let token = |tail: &str| format!("ghp_{}{tail}", "A1b2C3d4E5".repeat(3));
     write(dir, "export.rs", &format!("const T: &str = \"{}\";\n", token("diff")));
     write(dir, ".env", "PLAIN=not-a-known-shape\n");
+    write(dir, "config.json", "{\"password\": \"hunter2\", \"user\": \"ada\"}\n");
+    write(dir, "login.ts", "const password: string = \"hunter2\";\n");
+    for name in ["credentials.json", ".npmrc", ".netrc", "sign.pfx", "sign.p12", "id_ecdsa"] {
+        write(dir, name, "one two not-a-known-shape\n");
+    }
     let made = commit(dir, START + MINUTE, &format!("Use {}", token("commit")));
     // The cut falls inside this one, so half of it would no longer look like a token.
     let split = format!("{} {} {}", "a".repeat(11_990 - 11_990 / 3), token("half"), "b".repeat(9_000));
     let file = transcript(&[
         said(START, &format!("Log in with {}", token("said"))),
         said(START, &format!("or ghp_\u{200B}{}", "A1b2C3d4E5".repeat(3))),
+        said(START, "The request is {\\\"password\\\": \\\"hunter2\\\"}"),
         ran(START, "t1", &format!("curl -H 'Authorization: Bearer {}'", token("ran"))),
         result(START, "t1", true, &format!("error: {} was refused", token("why"))),
         replied(START + MINUTE, &split),
     ]);
     let mut turn = report("p1", START, START + 2 * MINUTE, "");
     turn.commits = vec![format!("{} Use {}", &made[..7], token("reported"))];
+    turn.files = vec![FileDelta { path: format!("logins/{}.txt", token("path")), added: 1, removed: 0 }];
     let input = Input { events: vec![began("p1", START, Some(&head), "Log in"), ended(&turn)], title: format!("Log in {}", token("title")), others: vec![token("other")], ..input(AgentKind::Claude, dir, Some(file.path())) };
     let text = build(&input).text;
     assert!(!text.contains("ghp_") && !text.contains("A1b2C3d4E5"), "{text}");
     assert!(!text.contains("not-a-known-shape"), "a file named .env is not shown");
+    assert!(!text.contains("hunter2") && text.contains("ada"), "{text}");
     assert!(text.matches("[secret]").count() >= 8, "{text}");
 }
 
@@ -540,14 +548,181 @@ fn commits_of_the_default_branch_that_came_in_are_not_the_sessions_work() {
     let events = vec![began("p1", START, Some(&head), "Stream it"), ended(&turn)];
     let file = transcript(&[said(START, "Stream it"), replied(START + MINUTE, "It streams.")]);
     let digest = build(&Input { events: events.clone(), ..input(AgentKind::Claude, &work, Some(file.path())) });
-    assert_eq!(digest.base.as_deref(), Some(theirs.as_str()));
-    assert!(digest.text.contains("Stream the export") && !digest.text.contains("elsewhere.rs"), "{}", digest.text);
+    let of_others = |digest: &Digest| {
+        assert_eq!(digest.base.as_deref(), Some(head.as_str()));
+        let git = part(&digest.text, 5);
+        assert!(git.contains("began at; 1 commit that came in from `main` since is not this session's work and left out, and so is the 1 file that only they changed)"), "{git}");
+        assert!(git.contains("Stream the export") && git.contains("1 file changed") && git.contains("export.rs +1 −1") && git.contains("+fn export() { stream() }"), "{git}");
+        assert!(!digest.text.contains("elsewhere.rs") && !digest.text.contains("Work of others") && !digest.text.contains(&theirs[..7]), "{}", digest.text);
+    };
+    of_others(&digest);
 
-    // Its own work merged into main stays its own.
+    // Its own work merged into main stays its own, and what came in with main is still others'.
     sh(root, START + 4 * MINUTE, &["merge", "-q", "--ff-only", "fix/csv"]);
+    let digest = build(&Input { events: events.clone(), ..input(AgentKind::Claude, &work, Some(file.path())) });
+    of_others(&digest);
+
+    // A file both changed is the session's as well, and one it has not committed yet.
+    write(&work, "elsewhere.rs", "other people's work\nand mine\n");
     let digest = build(&Input { events, ..input(AgentKind::Claude, &work, Some(file.path())) });
+    assert!(part(&digest.text, 5).contains("elsewhere.rs +2 −0"), "{}", part(&digest.text, 5));
+}
+
+/// The branch had no commit of the session yet, so git only moved it forward to the newer `main`.
+#[test]
+fn a_branch_that_was_moved_forward_to_main_first_has_none_of_mains_work() {
+    let (repo, head) = repository();
+    let root = repo.path();
+    let tree = tempfile::tempdir().unwrap();
+    let work = tree.path().join("work");
+    sh(root, START, &["worktree", "add", "-q", "-b", "fix/csv", work.to_str().unwrap()]);
+    write(root, "elsewhere.rs", "other people's work\n");
+    commit(root, START - MINUTE, "Work of others");
+    sh(&work, START, &["merge", "-q", "--ff-only", "main"]);
+    write(&work, "export.rs", "fn export() { stream() }\n");
+    let mine = commit(&work, START + MINUTE, "Stream the export");
+    let mut turn = report("p1", START, START + 3 * MINUTE, "It streams.");
+    turn.commits = vec![format!("{} Stream the export", &mine[..7])];
+    let file = transcript(&[said(START, "Stream it"), replied(START + MINUTE, "It streams.")]);
+    let input = Input { events: vec![began("p1", START, Some(&head), "Stream it"), ended(&turn)], ..input(AgentKind::Claude, &work, Some(file.path())) };
+    for merged in [false, true] {
+        if merged {
+            sh(root, START + 4 * MINUTE, &["merge", "-q", "--no-ff", "-m", "Merge the fix", "fix/csv"]);
+        }
+        let text = build(&input).text;
+        assert!(part(&text, 5).contains("export.rs +1 −1") && !text.contains("elsewhere.rs"), "merged: {merged}: {text}");
+    }
+}
+
+/// The person committed the session's change after its turn, and it was merged: no turn made that
+/// commit, and it is the session's work all the same.
+#[test]
+fn work_that_was_committed_by_hand_and_merged_is_not_mains() {
+    let (repo, head) = repository();
+    let root = repo.path();
+    let tree = tempfile::tempdir().unwrap();
+    let work = tree.path().join("work");
+    sh(root, START, &["worktree", "add", "-q", "-b", "fix/csv", work.to_str().unwrap()]);
+    write(root, "elsewhere.rs", "other people's work\n");
+    commit(root, START, "Work of others");
+    sh(&work, START, &["merge", "-q", "--ff-only", "main"]);
+    write(&work, "export.rs", "fn export() { stream() }\n");
+    commit(&work, START + 5 * MINUTE, "Stream the export");
+    sh(root, START + 6 * MINUTE, &["merge", "-q", "--ff-only", "fix/csv"]);
+    let mut turn = report("p1", START, START + 3 * MINUTE, "It streams.");
+    turn.files = vec![FileDelta { path: "export.rs".into(), added: 1, removed: 1 }];
+    let file = transcript(&[said(START, "Stream it"), replied(START + MINUTE, "It streams.")]);
+    let text = build(&Input { events: vec![began("p1", START, Some(&head), "Stream it"), ended(&turn)], ..input(AgentKind::Claude, &work, Some(file.path())) }).text;
+    assert!(part(&text, 5).contains("export.rs +1 −1") && part(&text, 5).contains("Stream the export") && !text.contains("elsewhere.rs"), "{text}");
+}
+
+/// A session that goes on with a colleague's branch and takes in `main`: neither the colleague's
+/// work nor that of `main` is its own.
+#[test]
+fn a_colleagues_earlier_commits_stay_out_when_main_comes_in() {
+    let (repo, _) = repository();
+    let root = repo.path();
+    let tree = tempfile::tempdir().unwrap();
+    let work = tree.path().join("work");
+    sh(root, START, &["worktree", "add", "-q", "-b", "feat/theirs", work.to_str().unwrap()]);
+    write(&work, "colleague.rs", "a colleague's work\n");
+    let head = commit(&work, START - 10 * MINUTE, "Work of a colleague");
+    write(&work, "export.rs", "fn export() { stream() }\n");
+    let mine = commit(&work, START + MINUTE, "Stream the export");
+    write(root, "elsewhere.rs", "other people's work\n");
+    commit(root, START + MINUTE, "Work of others");
+    sh(&work, START + 2 * MINUTE, &["merge", "-q", "-m", "Take in main", "main"]);
+    let mut turn = report("p1", START, START + 3 * MINUTE, "It streams.");
+    turn.commits = vec![format!("{} Stream the export", &mine[..7])];
+    let file = transcript(&[said(START, "Stream it"), replied(START + MINUTE, "It streams.")]);
+    let digest = build(&Input { events: vec![began("p1", START, Some(&head), "Stream it"), ended(&turn)], ..input(AgentKind::Claude, &work, Some(file.path())) });
     assert_eq!(digest.base.as_deref(), Some(head.as_str()));
     assert!(part(&digest.text, 5).contains("export.rs +1 −1"));
+    for others in ["colleague.rs", "Work of a colleague", "elsewhere.rs", "Work of others"] {
+        assert!(!digest.text.contains(others), "{others}: {}", digest.text);
+    }
+}
+
+/// An amend takes the commit away that the first turn began at. The next turn's is not the first's:
+/// what the first one did would be missing.
+#[test]
+fn a_first_turn_that_amended_its_commit_keeps_its_work() {
+    let (repo, main) = repository();
+    let root = repo.path();
+    let tree = tempfile::tempdir().unwrap();
+    let work = tree.path().join("work");
+    sh(root, START, &["worktree", "add", "-q", "-b", "fix/csv", work.to_str().unwrap()]);
+    write(&work, "start.rs", "begun\n");
+    let first = commit(&work, START - MINUTE, "Begin");
+    write(&work, "one.rs", "the first turn's\n");
+    sh(&work, START + MINUTE, &["add", "-A"]);
+    sh(&work, START + MINUTE, &["commit", "-q", "--amend", "-m", "Begin, and the first turn"]);
+    let second = sh(&work, START, &["rev-parse", "HEAD"]);
+    write(&work, "two.rs", "the second turn's\n");
+    commit(&work, START + 11 * MINUTE, "The second turn");
+    let file = transcript(&[said(START, "One"), replied(START + MINUTE, "Done one."), said(START + 10 * MINUTE, "Two"), replied(START + 11 * MINUTE, "Done two.")]);
+    let events = vec![
+        began("p1", START, Some(&first), "One"),
+        ended(&report("p1", START, START + 2 * MINUTE, "Done one.")),
+        began("p2", START + 10 * MINUTE, Some(&second), "Two"),
+        ended(&report("p2", START + 10 * MINUTE, START + 12 * MINUTE, "Done two.")),
+    ];
+    let input = Input { events, ..input(AgentKind::Claude, &work, Some(file.path())) };
+    let digest = build(&input);
+    assert_eq!(digest.base.as_deref(), Some(main.as_str()));
+    let git = part(&digest.text, 5);
+    assert!(git.contains("one.rs +1 −0") && git.contains("two.rs +1 −0"), "{git}");
+    assert!(git.contains("where the branch left `main`: the commit the session's first turn began at is not in the branch any more, since an amend or a rebase replaced it, so earlier work on the branch is in it too"), "{git}");
+    // With no default branch to have left, the later turn's commit is better than none, and says so.
+    sh(&work, START, &["checkout", "-q", "--detach"]);
+    sh(root, START, &["checkout", "-q", "--detach"]);
+    sh(root, START, &["branch", "-q", "-D", "main", "fix/csv"]);
+    let digest = build(&input);
+    assert_eq!(digest.base.as_deref(), Some(second.as_str()));
+    assert!(digest.text.contains("the commit a later turn began at: ") && digest.text.contains("the work before that turn is not in it"), "{}", digest.text);
+
+    // From a moment on, it is the last commit before that moment, and it says why.
+    let digest = build(&Input { since_ms: Some(START - MINUTE / 2), ..input });
+    assert!(digest.text.contains("the last commit before that moment: the commit the first of these turns began at is not in the branch any more"), "{}", digest.text);
+}
+
+/// A log pasted into one message gives its middle before the commands, the replies and the diff
+/// lose anything.
+#[test]
+fn a_paste_does_not_push_the_rest_out() {
+    let (repo, head) = repository();
+    let dir = repo.path();
+    write(dir, "export.rs", &"fn export() { stream() }\n".repeat(200));
+    let log = format!("Why does it stop? {} Tell me.", "a line of a log\n".repeat(12_500));
+    let mut lines = vec![said(START, &log)];
+    lines.extend((0..30).map(|n| ran(START + MINUTE, &format!("t{n}"), &format!("cargo test case_{n}"))));
+    lines.push(replied(START + 2 * MINUTE, &format!("It ran out of memory. {} So it streams now.", "Some words of it. ".repeat(100))));
+    let file = transcript(&lines);
+    let events = vec![began("p1", START, Some(&head), "Why does it stop?"), ended(&report("p1", START, START + 3 * MINUTE, "It ran out of memory."))];
+    let digest = build(&Input { events, ..input(AgentKind::Claude, dir, Some(file.path())) });
+    assert_eq!(digest.cut, ["The middle of 1 message of the person's, longer than 6500 characters. No message is left out."]);
+    assert!(digest.text.contains("> Why does it stop? a line") && digest.text.contains("Tell me."));
+    assert!((0..30).all(|n| digest.text.contains(&format!("- `cargo test case_{n}`"))) && digest.text.matches("+fn export() { stream() }").count() == 200);
+    assert!(digest.text.contains("So it streams now."));
+}
+
+/// Plans and to-dos are the agent's, as many as it likes. They do not make the digest longer than its
+/// bound, nor say that the person's messages did.
+#[test]
+fn many_plans_and_todos_are_bounded() {
+    let dir = tempfile::tempdir().unwrap();
+    let todos: Vec<Value> = (0..400).map(|n| json!({"content": format!("To-do {n}: {}", "words and words ".repeat(40)), "status": "pending"})).collect();
+    let mut lines = vec![said(START, "Do it all")];
+    lines.extend((0..200).map(|n| agent(START + n * MINUTE, json!([{"type": "tool_use", "id": format!("x{n}"), "name": "ExitPlanMode", "input": {"plan": format!("Plan {n}. {}", "One more step. ".repeat(100))}}]))));
+    lines.push(agent(START + 300 * MINUTE, json!([{"type": "tool_use", "id": "p", "name": "TodoWrite", "input": {"todos": todos}}])));
+    let file = transcript(&lines);
+    let digest = build(&input(AgentKind::Claude, dir.path(), Some(file.path())));
+    assert!(digest.text.len() <= DIGEST_BYTES, "{}: {:?}", digest.text.len(), digest.cut);
+    let plans = part(&digest.text, 4);
+    assert!((197..200).all(|n| plans.contains(&format!("> Plan {n}."))) && !plans.contains("Plan 196."), "{plans}");
+    assert!(plans.contains("To-do 399") && !plans.contains("To-do 359:"));
+    assert!(part(&digest.text, 6).contains("and 380 more") && part(&digest.text, 6).len() < 8_000);
+    assert_eq!(digest.cut, ["The oldest 197 plans: the newest 3 are told.", "The first 360 to-dos."]);
 }
 
 /// The journal's own files, and the reply's excerpt as its writer keeps it.

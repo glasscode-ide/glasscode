@@ -825,11 +825,36 @@ pub fn commit_before(dir: &Path, unix: u64) -> Option<String> {
     run(cmd).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
 }
 
-/// The full ids of the commits `to` has and `from` has not, newest first.
-pub fn commits_between(dir: &Path, from: &str, to: &str) -> anyhow::Result<Vec<String>> {
+/// A commit, where it came from and which files it touched ([`changes_from`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// Its full id.
+    pub sha: String,
+    /// The commits it was made on: a merge has two, its own line first.
+    pub parents: Vec<String>,
+    /// When it was committed (Unix seconds).
+    pub at: u64,
+    /// A moved file has its old path here and its new one; a merge has the files that came out as in
+    /// none of its parents.
+    pub files: Vec<String>,
+}
+
+/// Every commit the checkout has and `base` has not, the checkout's own first.
+pub fn changes_from(dir: &Path, base: &str) -> anyhow::Result<Vec<Change>> {
     let mut cmd = git(dir);
-    cmd.args(["rev-list", &format!("{from}..{to}")]);
-    Ok(run(cmd)?.lines().map(str::to_string).collect())
+    cmd.args(["log", "--topo-order", "--no-color", "--no-show-signature", "--no-ext-diff", "--no-renames", "-c", "--name-only", "-z", "--format=%x01%H%x1f%P%x1f%ct%x1e", &format!("{base}..HEAD")]);
+    let out = run(cmd)?;
+    let change = |record: &str| {
+        let (head, files) = record.split_once('\u{1e}')?;
+        let mut fields = head.split('\u{1f}');
+        Some(Change {
+            sha: fields.next()?.to_string(),
+            parents: fields.next()?.split_whitespace().map(str::to_string).collect(),
+            at: fields.next()?.parse().ok()?,
+            files: files.split('\0').map(|file| file.trim_start_matches('\n')).filter(|file| !file.is_empty()).map(str::to_string).collect(),
+        })
+    };
+    Ok(out.split('\u{1}').filter_map(change).collect())
 }
 
 /// The commits the checkout has and `base` has not, oldest first: the newest `limit` of them.
@@ -878,14 +903,17 @@ pub fn stat_from(dir: &Path, base: &str) -> anyhow::Result<Vec<crate::turns::Fil
 /// The diff from `base` to the work tree, file by file: the work committed since, the changes not
 /// committed yet, and new files. At most about `max_bytes` of it is read; the flag says that there
 /// was more. A file whose name says it holds secrets (`looks_secret`) is named and not shown.
-pub fn diff_from(dir: &Path, base: &str, max_bytes: usize) -> anyhow::Result<(Vec<FileDiff>, bool)> {
+/// `only`: the files to compare; none for all of them.
+pub fn diff_from(dir: &Path, base: &str, max_bytes: usize, only: &[&str]) -> anyhow::Result<(Vec<FileDiff>, bool)> {
     let mut cmd = git(dir);
+    // A name is a name, whatever is in it.
+    cmd.arg("--literal-pathspecs");
     // The person's own diff settings (a viewer, other prefixes, quoted names) would change its form.
-    cmd.args(["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]);
+    cmd.args(["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]).args(only);
     let (out, mut more) = run_within(cmd, max_bytes)?;
     let mut files = split_diff(&out);
     let mut read = out.len();
-    for (n, change) in status(dir)?.into_iter().filter(|c| c.status == '?').enumerate() {
+    for (n, change) in status(dir)?.into_iter().filter(|c| c.status == '?' && (only.is_empty() || only.contains(&c.path.as_str()))).enumerate() {
         if n >= NEW_FILES || read >= max_bytes {
             more = true;
             break;
@@ -994,13 +1022,20 @@ pub fn commit_all(dir: &Path, message: &str) -> anyhow::Result<()> {
     run(cmd).map(|_| ())
 }
 
-/// Files that look like secrets (env files, keys), which a first commit must not take.
+/// Files that look like secrets (env files, keys, logins), which a first commit must not take and a
+/// digest does not show.
 fn looks_secret(name: &str) -> bool {
     (name.starts_with(".env") && !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template"))
         || name.ends_with(".pem")
         || name.ends_with(".key")
         || name.starts_with("id_rsa")
         || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || name.ends_with(".pfx")
+        || name.ends_with(".p12")
+        || name.ends_with("credentials.json")
+        // npm's and git's own logins.
+        || matches!(name, ".npmrc" | ".netrc" | "_netrc")
 }
 
 /// Make a folder a git repository: `git init` on `main` and a first commit of what is in
@@ -1381,7 +1416,7 @@ mod from_a_base_tests {
         let of = |path: &str| stat.iter().find(|f| f.path == path).map(|f| (f.added, f.removed));
         assert_eq!((of("a.txt"), of("new.txt"), of("neuer größer.txt")), (Some((2, 0)), Some((2, 0)), Some((0, 0))), "{stat:?}");
 
-        let (files, more) = diff_from(dir, &base, 1 << 20).unwrap();
+        let (files, more) = diff_from(dir, &base, 1 << 20, &[]).unwrap();
         assert!(!more);
         let text = |path: &str| files.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path} in {files:?}")).text.clone();
         assert!(text("a.txt").contains("+two\n+three"), "{files:?}");
@@ -1392,8 +1427,45 @@ mod from_a_base_tests {
         let commits = commits_from(dir, &base, 10).unwrap();
         assert_eq!(commits.iter().map(|c| (c.subject.as_str(), c.body.as_str(), c.author.as_str())).collect::<Vec<_>>(), [("Add two", "Because one was alone.", "t")]);
         assert!(commit_of(dir, "HEAD").unwrap().starts_with(&commits[0].sha) && commits[0].at > 0);
-        assert_eq!(commits_between(dir, &base, "HEAD").unwrap().len(), 1);
+        let changes = changes_from(dir, &base).unwrap();
+        assert_eq!((changes.len(), &changes[0].parents, changes[0].at), (1, &vec![base.clone()], commits[0].at));
+        assert_eq!(changes[0].files, ["a.txt", "neuer größer.txt", "old name.txt"]);
         assert!(commits_from(dir, "0000000", 10).is_err());
+    }
+
+    /// Which side of a merge a commit came from, and what the merge itself changed.
+    #[test]
+    fn the_changes_from_a_base_tell_the_two_sides_of_a_merge_apart() {
+        let repo = repository();
+        let dir = repo.path();
+        let base = commit_of(dir, "HEAD").unwrap();
+        let make = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            sh(dir, &["add", "-A"]);
+            sh(dir, &["commit", "-qm", name]);
+            commit_of(dir, "HEAD").unwrap()
+        };
+        sh(dir, &["checkout", "-qb", "side"]);
+        let theirs = make("theirs.txt", "x\n");
+        sh(dir, &["checkout", "-qb", "mine", &base]);
+        let mine = make("mine.txt", "x\n");
+        sh(dir, &["merge", "-q", "-m", "Take in side", "side"]);
+        let changes = changes_from(dir, &base).unwrap();
+        assert_eq!(changes[0].parents, [mine.clone(), theirs.clone()]);
+        assert_eq!(changes[0].files, Vec::<String>::new());
+        let of = |sha: &str| changes.iter().find(|c| c.sha == sha).unwrap().files.clone();
+        assert_eq!((changes.len(), of(&mine), of(&theirs)), (3, vec!["mine.txt".to_string()], vec!["theirs.txt".to_string()]));
+        assert!(changes_from(dir, "HEAD").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_can_say_that_a_file_holds_secrets() {
+        for name in [".env", ".env.local", "server.pem", "tls.key", "id_rsa", "id_ed25519.pub", "id_ecdsa", "credentials.json", "client_credentials.json", ".npmrc", ".netrc", "_netrc", "sign.pfx", "sign.p12"] {
+            assert!(looks_secret(name), "{name}");
+        }
+        for name in [".env.example", ".env.sample", ".env.template", "credentials.rs", "npmrc.md", "keyboard.rs", "package.json", "id.rs"] {
+            assert!(!looks_secret(name), "{name}");
+        }
     }
 
     #[test]
@@ -1414,9 +1486,13 @@ mod from_a_base_tests {
         let dir = repo.path();
         let base = commit_of(dir, "HEAD").unwrap();
         std::fs::write(dir.join("a.txt"), "a long line of text\n".repeat(50_000)).unwrap();
-        let (files, more) = diff_from(dir, &base, 10_000).unwrap();
+        let (files, more) = diff_from(dir, &base, 10_000, &[]).unwrap();
         assert!(more);
         assert!(files[0].text.len() <= 10_000 && files[0].text.ends_with('\n'), "{}", files[0].text.len());
+        // Asked for by name, another file is read all the same.
+        std::fs::write(dir.join("old name.txt"), "changed\n").unwrap();
+        let (files, more) = diff_from(dir, &base, 10_000, &["old name.txt"]).unwrap();
+        assert!(!more && files.len() == 1 && files[0].text.contains("+changed"), "{files:?}");
     }
 
     /// The work of a branch starts where it left the default branch, whichever copy of that is the

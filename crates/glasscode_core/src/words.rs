@@ -274,7 +274,7 @@ pub const SECRET: &str = "[secret]";
 /// The text with its secrets replaced by [`SECRET`]: tokens by their known prefixes (GitHub,
 /// Anthropic, OpenAI, Slack, AWS, Linear, GitLab, npm, Google, Hugging Face), JSON web tokens,
 /// private key blocks, `Bearer` tokens, the password of a URL, and the value of an assignment whose
-/// name says it is a secret (`API_KEY=…`, `password: …`).
+/// name says it is a secret (`API_KEY=…`, `password: …`, `"password": "…"`, `password: string = "…"`).
 pub fn scrub(text: &str) -> String {
     replace(text, &secrets(text))
 }
@@ -340,6 +340,26 @@ fn token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
+/// The value at `from`, when it is long enough to be a secret: within its quotes, or up to a space.
+fn value_at(text: &str, from: usize) -> Option<Range<usize>> {
+    let value = &text[from..];
+    let quote = ["\"", "'", "\\\""].into_iter().find(|quote| value.starts_with(quote));
+    let (from, end) = match quote {
+        Some(quote) => (from + quote.len(), from + quote.len() + value[quote.len()..].find(quote).unwrap_or(value.len() - quote.len())),
+        None => (from, from + value.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';')).unwrap_or(value.len())),
+    };
+    let secret = &text[from..end];
+    let long_enough = if quote.is_some() { !secret.is_empty() } else { secret.len() >= 6 && !secret.bytes().all(|b| b.is_ascii_digit()) };
+    (long_enough && secret != SECRET).then_some(from..end)
+}
+
+/// Whether what stands between a `:` and a `=` can be a type: `string`, `&'static str`,
+/// `Option<String>`, `string | null`.
+fn names_a_type(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text.len() <= 60 && text.chars().all(|c| c.is_ascii_alphanumeric() || " _<>[]|&'.,?:*".contains(c))
+}
+
 /// The secrets of `text`, sorted and apart.
 fn secrets(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
@@ -386,19 +406,20 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
         // A name that says it is a secret, then = or :, then its value.
         let name_end = run(at, token_char);
         if name_end > at && SECRET_NAMES.iter().any(|word| text[at..name_end].to_ascii_uppercase().contains(word)) {
-            let after = text[name_end..].trim_start_matches([' ', '\t']);
+            let blank = [' ', '\t'];
+            // The name of a field may be quoted, also as `\"password\"` in a text that is itself
+            // quoted, and in brackets.
+            let named = &text[name_end..];
+            let named = named.strip_prefix(['"', '\'']).or_else(|| named.strip_prefix("\\\"")).unwrap_or(named);
+            let after = named.strip_prefix(']').unwrap_or(named).trim_start_matches(blank);
             if let Some(value) = after.strip_prefix(['=', ':']) {
-                let value = value.trim_start_matches([' ', '\t']);
-                let from = text.len() - value.len();
-                let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
-                let (from, end) = match quote {
-                    Some(q) => (from + 1, from + 1 + value[1..].find(q).unwrap_or(value.len() - 1)),
-                    None => (from, from + value.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';')).unwrap_or(value.len())),
-                };
-                let secret = &text[from..end];
-                let long_enough = if quote.is_some() { !secret.is_empty() } else { secret.len() >= 6 && !secret.bytes().all(|b| b.is_ascii_digit()) };
-                if long_enough && secret != SECRET {
-                    found.push(from..end);
+                let start = |value: &str| text.len() - value.len();
+                found.extend(value_at(text, start(value.trim_start_matches(blank))));
+                // `name: type = value`: what comes first is only the type.
+                if after.starts_with(':')
+                    && let Some(at) = value.find(['=', '\n']).filter(|at| value[*at..].starts_with('=') && names_a_type(&value[..*at]))
+                {
+                    found.extend(value_at(text, start(value[at + 1..].trim_start_matches(blank))));
                 }
             }
         }
@@ -1296,6 +1317,30 @@ mod tests {
         // Replacing twice changes nothing more.
         let once = scrub("API_KEY=abcdef123456 and ghp_aaaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(scrub(&once), once);
+    }
+
+    /// As they stand in a config file, in a request, and in code.
+    #[test]
+    fn finds_the_secrets_of_fields_and_typed_declarations() {
+        for (text, kept) in [
+            (r#"{"password": "hunter2", "user": "ada"}"#, r#"{"password": "[secret]", "user": "ada"}"#),
+            (r#"{"apiKey":"abc"}"#, r#"{"apiKey":"[secret]"}"#),
+            ("{'db_password' : 'hunter2'}", "{'db_password' : '[secret]'}"),
+            (r#"-d "{\"password\": \"hunter2\", \"n\": 1}""#, r#"-d "{\"password\": \"[secret]\", \"n\": 1}""#),
+            (r#"config["client_secret"] = "hunter2""#, r#"config["client_secret"] = "[secret]""#),
+            (r#"const password: string = "hunter2";"#, r#"const password: [secret] = "[secret]";"#),
+            (r#"const API_KEY: &'static str = "hunter2";"#, r#"const API_KEY: &'static str = "[secret]";"#),
+            (r#"let token: Option<String> = "hunter2".into();"#, r#"let token: [secret] = "[secret]".into();"#),
+            ("password: str = 'hunter2'", "password: str = '[secret]'"),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+        for text in [r#""password" is a field"#, r#"{"tokens": 4096}"#, "the token: see https://example.com/?page=introduction", "\"secret\"", "password:", "password: x = "] {
+            assert_eq!(scrub(text), text);
+        }
+        // What was a secret before is one still, whatever comes after it.
+        assert_eq!(scrub("password: s3cr3tpass, user=ada"), "password: [secret], user=ada");
     }
 
     #[test]
