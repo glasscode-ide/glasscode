@@ -321,7 +321,7 @@ impl Workspace {
 
     /// The session that made one of the person's pull requests: the one whose branch GitHub
     /// says it is (`pr_status`), not a review.
-    fn own_pr_session(&self, repo: &str, number: u64) -> Option<String> {
+    pub(crate) fn own_pr_session(&self, repo: &str, number: u64) -> Option<String> {
         if let Some((_, _, id)) = self.tickets.page.links.iter().find(|(r, n, _)| r.eq_ignore_ascii_case(repo) && *n == number) {
             return Some(id.clone());
         }
@@ -467,6 +467,17 @@ impl Workspace {
                 }
             }))
         });
+        // Only where the code is here: a film is made from it.
+        let film = self.film_project_of(&row.repo).is_some().then(|| {
+            let (repo, number) = (row.repo.clone(), row.number);
+            ui::button_with_icon(SharedString::from(format!("{list}-film-{i}")), icons::PLAY, None)
+                .tooltip(ui::tip("Explain with a video"))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    let session = this.own_pr_session(&repo, number);
+                    this.film_pull_request(&repo, number, session, window, cx);
+                }))
+        });
         div()
             .id(SharedString::from(format!("{list}-{i}")))
             .flex()
@@ -489,6 +500,7 @@ impl Workspace {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(13.)).text_color(theme::text()).child(row.title.clone()))
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(row.detail())),
             )
+            .children(film)
             .children(action)
             .into_any_element()
     }

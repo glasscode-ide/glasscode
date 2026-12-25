@@ -68,6 +68,7 @@ mod usage_ui;
 mod video_make;
 mod video_ops;
 mod video_settings;
+mod video_tab;
 mod voice_server;
 mod voice_sessions;
 mod voice_view;

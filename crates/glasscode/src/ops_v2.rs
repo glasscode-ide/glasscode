@@ -447,6 +447,8 @@ impl Workspace {
         let center = match self.tabs.get(self.tab) {
             Some(CenterTab::Session(id)) => visible(id).map(|s| json!({ "session": s.id })),
             Some(CenterTab::File(path)) => session.as_ref().map(|_| json!({ "file": path })),
+            // The session that makes the film in it, when there is one.
+            Some(CenterTab::Video(worktree)) => Some(json!({ "film": self.film_tabs.get(worktree).and_then(|tab| tab.film_session()).and_then(visible).map(|s| s.id.clone()) })),
             None => None,
         };
         let prompt = session.as_ref().filter(|_| self.view == View::Sessions).and_then(|(id, _)| {

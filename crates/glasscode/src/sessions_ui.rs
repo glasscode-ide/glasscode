@@ -460,10 +460,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The worktree's menu, from one of its sessions: its "Rename…" renames that session.
+    /// The worktree's menu, from one of its sessions: its "Rename…" renames that session, and its
+    /// "Show me how…" explains it.
     fn open_session_menu(&mut self, id: &str, project_id: &str, worktree: &Path, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.last_in_worktree.insert(worktree.to_path_buf(), id.to_string());
         self.open_row_menu(project_id.to_string(), Some(worktree.to_path_buf()), position, cx);
+        if let Some(menu) = &mut self.row_menu {
+            menu.session = Some(id.to_string());
+        }
     }
 
     /// The pull request of a session's branch, and how its checks went.

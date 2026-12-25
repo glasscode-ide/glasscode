@@ -182,7 +182,7 @@ Status: done. Core 1290 passed, app 402, CLI 8, none failed. With the real engin
 
 ## S7. The tab
 
-Status: not started
+Status: done. Core 1320 passed, app 409, CLI 8, none failed. With a stand-in for `claude` (no model), the app made a real film from the row's "…" menu: the engine drew it and this computer's voice read it, and "Change something" then replaced it. Each state was looked at on Windows in the dark theme, and some also in light, in high contrast, at 130% and in a narrow window. Not checked: no real agent has written a film in the tab, no real pull request was filmed from its buttons, and Gemini has read nothing. Not compiled for macOS. "Storyboard first" has no tick box yet: it comes with S9. The Films page, the notification and the ready strip are S8's.
 
 **Design:** D6.1, D6.3 (first-use states), D6.7 (the tab's part).
 

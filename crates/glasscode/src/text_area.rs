@@ -69,11 +69,22 @@ impl TextArea {
         self.content.to_string()
     }
 
+    /// What the empty field says, when that depends on something else on the page.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.content = text.into();
         self.selected_range = 0..0;
         self.scroll_y = px(0.);
         cx.notify();
+    }
+
+    /// Words that were put in for the person: the caret goes after them, so typing goes on from there.
+    pub fn caret_to_end(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), cx);
     }
 
     fn cursor_offset(&self) -> usize {

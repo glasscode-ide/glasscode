@@ -11,6 +11,7 @@ use gpui::{
     prelude::*, px, relative, size,
 };
 
+use crate::icons;
 use crate::sidebar::RowState;
 use crate::theme;
 
@@ -34,6 +35,15 @@ fn base_button(id: impl Into<ElementId>) -> Stateful<Div> {
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    outlined_button(id).child(label.into())
+}
+
+/// A button with an icon before its words, or the icon alone (say what it does in a `tip` then).
+pub fn button_with_icon(id: impl Into<ElementId>, glyph: &'static [u8], label: Option<&'static str>) -> Stateful<Div> {
+    outlined_button(id).child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft())).children(label)
+}
+
+fn outlined_button(id: impl Into<ElementId>) -> Stateful<Div> {
     base_button(id)
         .border_1()
         .border_color(theme::border_strong())
@@ -42,7 +52,6 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> State
         .font_weight(FontWeight::MEDIUM)
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()).text_color(theme::text_strong()))
-        .child(label.into())
 }
 
 pub fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {

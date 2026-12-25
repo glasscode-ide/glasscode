@@ -60,6 +60,8 @@ pub const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg")
 pub const BACK: &[u8] = include_bytes!("../assets/icons/back.svg");
 pub const FORWARD: &[u8] = include_bytes!("../assets/icons/forward.svg");
 pub const PLAY: &[u8] = include_bytes!("../assets/icons/play.svg");
+/// A film (▶ in a frame): Show me how.
+pub const FILM: &[u8] = include_bytes!("../assets/icons/film.svg");
 pub const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
 /// A keyboard (the prototype's `i-key`), for shortcuts.
 pub const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
@@ -90,7 +92,7 @@ pub const THUMB_UP: &[u8] = include_bytes!("../assets/icons/thumb-up.svg");
 pub const THUMB_DOWN: &[u8] = include_bytes!("../assets/icons/thumb-down.svg");
 
 /// Every icon with its name: the kit page shows them, the tests parse them.
-pub const ALL: [(&str, &[u8]); 59] = [
+pub const ALL: [(&str, &[u8]); 60] = [
     ("logo", LOGO),
     ("sessions", SESSIONS),
     ("tickets", TICKETS),
@@ -133,6 +135,7 @@ pub const ALL: [(&str, &[u8]); 59] = [
     ("back", BACK),
     ("forward", FORWARD),
     ("play", PLAY),
+    ("film", FILM),
     ("shield", SHIELD),
     ("keyboard", KEYBOARD),
     ("pin", PIN),

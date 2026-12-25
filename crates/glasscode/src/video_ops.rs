@@ -71,25 +71,21 @@ pub struct Making {
 }
 
 /// A contact sheet.
-#[allow(dead_code)] // The Show me how tab shows it (S7 of docs/show-me-how-slices.md).
 pub struct Sheet {
     pub storyboard: PathBuf,
-    pub path: PathBuf,
     /// How long the film will run.
     pub seconds: f64,
 }
 
 /// Why there is no film.
-#[allow(dead_code)] // The Show me how tab says it (S7).
 pub struct Failure {
-    pub session: Option<String>,
     pub why: String,
     /// Gemini could not read it, and this computer's voice still may: the tab offers it.
     pub try_system: bool,
 }
 
 impl VideoState {
-    fn begin(&mut self, storyboard: PathBuf, session: Option<String>, job: Arc<Job>) -> u64 {
+    pub(crate) fn begin(&mut self, storyboard: PathBuf, session: Option<String>, job: Arc<Job>) -> u64 {
         self.asked += 1;
         self.failed.remove(&storyboard);
         self.making.push(Making { number: self.asked, storyboard, session, job, progress: None });
@@ -112,7 +108,7 @@ impl VideoState {
             (None, Reply::Done { text, data, .. }) => {
                 // Without the words for the command line, when there are some.
                 let why = data["why"].as_str().unwrap_or(text).to_string();
-                self.failed.insert(making.storyboard, Failure { session: making.session, why, try_system: data["try_voice"] == Reader::System.key() });
+                self.failed.insert(making.storyboard, Failure { why, try_system: data["try_voice"] == Reader::System.key() });
             }
             (None, Reply::Waiting { .. }) => {}
         }
@@ -130,7 +126,7 @@ impl VideoState {
     }
 
     /// The films being made from `folder`, or asked for by `session`.
-    fn made_from<'a>(&'a self, session: &'a str, folder: &'a Path) -> impl Iterator<Item = &'a Making> {
+    pub(crate) fn made_from<'a>(&'a self, session: &'a str, folder: &'a Path) -> impl Iterator<Item = &'a Making> {
         self.making.iter().filter(move |making| making.session.as_deref() == Some(session) || paths::below(folder, &making.storyboard).is_some())
     }
 
@@ -140,6 +136,17 @@ impl VideoState {
 
     pub(crate) fn stop_from(&self, session: &str, folder: &Path) {
         self.made_from(session, folder).for_each(|making| making.job.cancel());
+    }
+
+    /// Why the last film of `folder` is not there, with the storyboard it was to be made from. The
+    /// person's own render has no session, so the folder tells whose it is.
+    pub(crate) fn failure(&self, folder: &Path) -> Option<(&Path, &Failure)> {
+        self.failed.iter().find(|(storyboard, _)| paths::below(folder, storyboard).is_some()).map(|(storyboard, failure)| (storyboard.as_path(), failure))
+    }
+
+    /// The contact sheet that was drawn in `folder` in this run of the app.
+    pub(crate) fn sheet(&self, folder: &Path) -> Option<&Sheet> {
+        self.sheets.values().find(|sheet| paths::below(folder, &sheet.storyboard).is_some())
     }
 
     fn is_making(&self, number: u64) -> bool {
@@ -304,7 +311,7 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                     let sheet = make::preview(&paths::root(), &env, &source, &at, &tts, job.as_deref())?;
                     Ok((source.storyboard, sheet))
                 });
-                let sheet = drawn.as_ref().ok().map(|(storyboard, sheet)| Sheet { storyboard: storyboard.clone(), path: sheet.out.clone(), seconds: sheet.seconds });
+                let sheet = drawn.as_ref().ok().map(|(storyboard, sheet)| Sheet { storyboard: storyboard.clone(), seconds: sheet.seconds });
                 (sheet, told(person, answers::preview(drawn.map(|(_, sheet)| sheet), job.as_deref())))
             });
             cx.spawn(async move |this, cx| {
@@ -312,6 +319,7 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 let _ = this.update(cx, |ws, cx| {
                     if let Some(sheet) = sheet {
                         ws.video.sheets.insert(session.unwrap_or_default(), sheet);
+                        ws.film_tabs_look(cx);
                         cx.notify();
                     }
                     ws.reply(r, reply);
@@ -351,6 +359,7 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 let (film, title, reply) = task.await;
                 let _ = this.update(cx, |ws, cx| {
                     ws.video.end(number, film.as_ref(), &reply);
+                    ws.film_tabs_look(cx);
                     ws.clean_films(cx);
                     match title {
                         Some(title) => ws.show_toast(format!("Film ready: {title}"), cx),
@@ -429,6 +438,7 @@ fn video_delete(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             let _ = this.update(cx, |ws, cx| {
                 if let Reply::Done { data, .. } = &reply {
                     ws.video.ready.retain(|id| data["id"] != id.as_str());
+                    ws.film_tabs_look(cx);
                     cx.notify();
                 }
                 ws.reply(r, told(person, reply));
@@ -482,7 +492,7 @@ mod tests {
         let why = "The narrator could not record it.";
         state.end(first, None, &Reply::Done { code: 1, text: format!("{why}\nadd --voice system."), data: json!({ "narrator_failed": true, "why": why, "try_voice": "system" }) });
         let failure = &state.failed[&storyboard];
-        assert!(!state.is_making(first) && failure.try_system && failure.session.as_deref() == Some("s-1") && failure.why == why);
+        assert!(!state.is_making(first) && failure.try_system && failure.why == why);
         let second = state.begin(storyboard.clone(), Some("s-1".into()), Job::new());
         assert!(state.failed.is_empty() && first != second);
 
@@ -514,6 +524,13 @@ mod tests {
         // The person makes it again.
         state.begin(folder.join("storyboard.json"), None, job.clone());
         state.begin("/wt/shop/.show-me-how/another/storyboard.json".into(), Some("s-2".into()), Job::new());
+        // What went wrong and what was drawn are found by the folder too: the person's own command
+        // names no session.
+        let other = Path::new("/wt/shop/.show-me-how/a-vide");
+        state.failed.insert(folder.join("storyboard.json"), Failure { why: "No.".into(), try_system: false });
+        state.sheets.insert(String::new(), Sheet { storyboard: folder.join("storyboard.json"), seconds: 65. });
+        assert!(state.failure(folder).is_some_and(|(storyboard, failure)| storyboard.ends_with("storyboard.json") && failure.why == "No.") && state.failure(other).is_none());
+        assert!(state.sheet(folder).is_some() && state.sheet(other).is_none());
         assert!(state.is_from("s-1", folder) && state.is_from("s-2", Path::new("/wt/shop/.show-me-how/a-vide")));
         assert!(!state.is_from("s-1", Path::new("/wt/shop/.show-me-how/a-vide")));
         state.stop_from("s-1", folder);

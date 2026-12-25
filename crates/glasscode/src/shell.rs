@@ -26,12 +26,14 @@ pub enum View {
     FirstRun,
 }
 
-/// A tab of the centre: a session of the worktree on screen, or a file (`file_view.rs`). The
-/// session view draws them.
+/// A tab of the centre: a session of the worktree on screen, a file (`file_view.rs`), or Show me
+/// how for a worktree (`video_tab.rs`). The session view draws them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CenterTab {
     Session(String),
     File(std::path::PathBuf),
+    /// By the worktree it is of.
+    Video(std::path::PathBuf),
 }
 
 /// A popover over the status bar (`status_bar.rs` draws them).

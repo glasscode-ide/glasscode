@@ -279,6 +279,7 @@ pub const INVENTORY: &[Capability] = &[
     op("Tree sidebar", "a worktree's menu: open in the editor", "open_in_editor", "worktree.open"),
     planned("Tree sidebar", "pin a session", "toggle_pin", "worktree.pin"),
     local("Tree sidebar", "fold a project", "set_folded"),
+    local("Tree sidebar", "a worktree's menu: Show me how…", "open_film_tab"),
     op("Tree sidebar", "the session list", "render_tree", "session.list"),
     op("Tree sidebar", "the worktrees of a project", "render_tree", "worktree.list"),
     // ----- Today
@@ -337,6 +338,8 @@ pub const INVENTORY: &[Capability] = &[
     op("Session view", "comment on the pull request", "render_pr_section", "pr.comment"),
     planned("Session view", "reply to a review thread", "render_pr_section", "pr.reply"),
     op("Session view", "the preview label", "render_pr_section", "pr.label"),
+    op("Session view", "tab: pull request, Explain with a video", "film_pull_request", "video.make"),
+    local("Session view", "the header's menu: Show me how…", "open_film_tab"),
     planned("Session view", "tab: changes, stage a file", "toggle_stage", "git.stage"),
     planned("Session view", "tab: changes, unstage a file", "toggle_stage", "git.unstage"),
     planned("Session view", "tab: changes, stage all", "stage_all", "git.stage"),
@@ -378,6 +381,7 @@ pub const INVENTORY: &[Capability] = &[
     // ----- pull requests
     op("Pull requests", "the pull requests asking for your review", "render_prs", "pr.list"),
     op("Pull requests", "build on a pull request", "work_on_pr", "pr.build"),
+    op("Pull requests", "▶ Explain with a video", "film_pull_request", "video.make"),
     // ----- Jump
     op("Jump", "jump New session…", "open_new_session", "session.new"),
     op("Jump", "jump Go to Today", "open_today", "app.open"),
@@ -393,6 +397,8 @@ pub const INVENTORY: &[Capability] = &[
     op("Jump", "jump GitHub account for a project", "open_settings", "ui.open"),
     op("Jump", "jump Add a project…", "prompt_add_project", "project.import"),
     op("Jump", "jump Hand off this session…", "open_handoff", "session.hand_off"),
+    local("Jump", "jump Show me how…", "open_film_tab_here"),
+    local("Jump", "Show me how: what was typed", "open_film_tab_here"),
     op("Jump", "jump Show or hide the left sidebar", "toggle_left", "ui.panel"),
     op("Jump", "jump Show or hide the side panel", "toggle_right", "ui.panel"),
     op("Jump", "jump Browser", "open_settings", "ui.open"),
@@ -667,6 +673,20 @@ pub const INVENTORY: &[Capability] = &[
     op("Command", "glasscode video list", "control_handle_as", "video.list"),
     op("Command", "glasscode video open", "control_handle_as", "video.open"),
     op("Command", "glasscode video delete (for you only)", "control_handle_as", "video.delete"),
+    // The Show me how tab (S7): a film is asked for and watched there.
+    local("Show me how", "what it explains, the text, the length, the narrator, the voice and the agent", "film_form"),
+    op("Show me how", "Make", "film_make", "video.make"),
+    op("Show me how", "stop the setting up or the render", "film_stop", "ops.cancel"),
+    op("Show me how", "how far the film is", "film_stage", "video.check"),
+    local("Show me how", "Get Node.js", "film_act"),
+    person("Show me how", "Skip, use this computer's voice", "film_act", "Only you can choose who reads your films.", Place::Settings(Section::Integrations)),
+    op("Show me how", "See it working", "film_act", "session.open"),
+    op("Show me how", "Play", "film_act", "video.open"),
+    op("Show me how", "Show in folder", "film_act", "video.open"),
+    local("Show me how", "Copy path, also of the small copy", "film_act"),
+    local("Show me how", "Save a copy…", "film_save_copy"),
+    op("Show me how", "Change something", "film_change", "session.send"),
+    op("Show me how", "try again, also with this computer's voice", "film_again", "video.render"),
 ];
 
 /// What the manager cannot do, in its own words, by screen (design section 11): the person-only

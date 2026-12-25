@@ -430,6 +430,7 @@ impl Workspace {
         self.gh.files.menu = None;
         // The session comes in front of a file tab, with the keyboard in its prompt.
         self.gh.files.tabs.session_to_front();
+        self.film_tabs.step_back();
         self.focus_active(window, cx);
         self.show_toast(format!("@{path} is in the session's prompt."), cx);
     }

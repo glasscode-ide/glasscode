@@ -36,6 +36,11 @@ impl FilmKey {
     pub fn is_known(&self) -> bool {
         self.state.kept.is_some()
     }
+
+    /// Whether there is a key; None until the keychain has answered.
+    pub fn has_key(&self) -> Option<bool> {
+        self.state.kept
+    }
 }
 
 /// What is going on with the key.

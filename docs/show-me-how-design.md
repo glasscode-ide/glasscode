@@ -124,18 +124,21 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 └──────────────────────────────────────────────────────────┘
 ```
 
-- A new kind of centre tab, `CenterTab::Video`, modelled on the file tab. One per worktree; opening it again brings it to the front.
-- **Explain.** "This session" is the session the tab was opened from; it is hidden when the tab was opened from a worktree without one, where "This branch" takes its place. "This pull request" shows when the worktree has one. "A topic" is always there. The text field is optional for a session or a pull request, and narrows the film when filled.
+- A new kind of centre tab, `CenterTab::Video`, modelled on the file tab. One per worktree; opening it again brings it to the front. It stands beside the sessions of its worktree. A worktree without a session shows it alone in the centre, and the sidebar and the right panel stay on the session that was there.
+- **Explain.** "This session" is the session the tab was opened from; it is hidden when the tab was opened from a worktree without one, where "This branch" takes its place. "This pull request" shows when the worktree has one. "A topic" is always there. The text field is optional for a session or a pull request, and narrows the film when filled. A session that is a plain shell has no agent to explain, so its film is about the branch.
 - **Length.** Quick 30 s, Standard 60 s, Long 120 s, Walkthrough up to 300 s. A Walkthrough the agent cannot fit in 300 s becomes chapters (6.9).
 - **Narrator** is the engine's tone: sarcastic, documentary, noir, hype, corporate, bedtime, plain.
-- **Make** starts the film session (6.4). From then on the lower half shows the film's state: setting up, writing the storyboard, the contact sheet, recording and rendering with a meter, ready, or failed with the reason. "See it working" goes to the film session.
-- **Change something** sends the text to the film session through the delivery queue (`ci_fix.rs` `queue_delivery`), never by typing straight into the terminal.
-- The tab's fields and its film are held per worktree in memory. The film itself is in the index (6.6), so closing the tab loses nothing.
+- **Agent** shows when more than one agent has an account.
+- **Make** starts the film session (6.4), through the `video.make` op. From then on the lower half shows the film's state: setting up, writing the storyboard, the contact sheet, recording and rendering with a meter, ready, or failed with the reason. "See it working" goes to the film session. It reads "See its session" when nothing works there: the film is ready, the session asks something, or it ended before there was a film. A failed film also has "Try again", which renders the storyboard once more. Setting up and rendering have a Stop.
+- The tick box for the storyboard comes with slice S9: until then it would do nothing.
+- The tab has one film in hand. Make while another is being made shows the new one, and the earlier one goes on in its session.
+- **Change something** sends the text to the film session with the `session.send` op, which uses the delivery queue (`ci_fix.rs` `queue_delivery`), never by typing straight into the terminal.
+- The tab's fields are held per worktree in memory. The film is found again by its session or in the index (6.6), so closing the tab or the app loses no film.
 
 **Ways to open it**
 
 - "Show me how…" in the sidebar row's "…" menu (worktree and session rows) and in the session header's "…" menu.
-- ▶ on every row of the Pull requests page and "Explain with a video" in the Pull request tab: these start the film at once with the saved defaults and open the tab on its progress.
+- ▶ on every row of the Pull requests page and "Explain with a video" in the Pull request tab: these start the film at once with the saved defaults and open the tab on its progress. A film session that is already there for that pull request is shown instead of starting a second one. The Pull requests page shows ▶ only for a repository that is a project here, because a film needs its code.
 - "Show me how…" in Jump, and a row "Show me how: <typed text>" when the typed text matches nothing else.
 - `glasscode video make` (6.7), which is also how an agent does it when asked in plain words.
 
@@ -165,7 +168,7 @@ Before the first film, on a background task, with its state shown in the tab:
 1. **Node.js.** Find `node` in the login environment (`agents::resolve_program`) and read its version. Missing or older than 20.9: "Films need Node.js 20.9 or newer" with a link to nodejs.org, and stop.
 2. **Engine.** If `~/.glasscode/show-me-how/engine/` does not hold the pinned version: download the tag's tarball, check its SHA-256, unpack it with the system's `tar`, and run `npm ci --omit=dev` as `node <npm-cli.js>`. Work in a `.part` folder and rename at the end; a stamp file names the version. The pin is a constant in `glasscode_core`.
 3. **ffmpeg.** Use the `ffmpeg` on the person's PATH when it can write H.264 (on Windows only an `.exe`: the engine starts it without a shell, and Node.js refuses a `.cmd` then); otherwise fetch one, once, into `~/.glasscode/show-me-how/ffmpeg/`: version 6.1.1 from the release `b6.1.1` of `eugeneware/ffmpeg-static` on GitHub, about 30 MB. The address, the size and the SHA-256 for each kind of computer are constants in `glasscode_core`, and the file is checked before it is unpacked or run. No package manager and no install script takes part. Node.js unpacks it, its licence is kept beside it, and it takes its place when it can write H.264. A computer the release has no program for is told to install ffmpeg. The app passes the one it chose as `FFMPEG_PATH` on every call, so the engine never looks in `~/.show-me-how/`, which a session could write.
-4. **Voice.** If no Gemini key is saved, the tab shows the key card of 6.5 with a "Skip, use this computer's voice" button.
+4. **Voice.** If no Gemini key is saved, the tab shows the key card of 6.5 with a "Skip, use this computer's voice" button. The button saves that voice as the default, so the card does not come back.
 
 `~/.glasscode/show-me-how/` is classed Authority, as `voice` is: the code in it runs with the key in its environment, so no session may change it.
 
@@ -248,7 +251,7 @@ A new op group, `video`, with its own gate row.
 - The tab shows it. A notification says "Film ready: <title>", and its Open plays the film.
 - A strip at the top of the source session and of the film session, in the place the "Session history" strip uses: "▶ <title> · 1:07 · Play · Show in folder · ✕". It is the app's, not part of the transcript, and goes when dismissed.
 - The Pull request tab shows the film of that pull request the same way.
-- For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path" offers it.
+- For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path of the small one" stands beside "Copy path".
 
 ### 6.8 The digest of a session
 

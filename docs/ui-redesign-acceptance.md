@@ -139,6 +139,7 @@ home, as Settings would save it.
 | `linear` | The Board, then Settings at Integrations (Linear). |
 | `palette[:light\|dark\|classic\|contrast][:90\|100\|115\|130][:<words>]` | Jump, with the words typed. |
 | `prs[:sample][:<theme>][:<scale>]` | The Pull requests page. `sample` puts made-up pull requests in both lists and links the first of "Mine" to the active session. |
+| `video[:<state>][:<theme>][:<scale>]` | The "Show me how" tab of the active session, with made-up content: `form`, `voices`, `node`, `setup`, `key`, `starting`, `refused`, `writing`, `asks`, `sheet`, `rendering`, `ready`, `changing`, `failed`, `stopped`, or `idle` (a worktree without a session). It writes to the session's worktree, so it needs a `GLASSCODE_HOME` of its own. |
 | `status[:usage\|resources\|ports][:<theme>][:<scale>]` | A popover of the status bar. |
 | `firstrun[:projects\|agents\|appearance\|summary]` | The first run at a step. |
 | `voice[:prism\|aurora\|dusk\|none][:smooth\|dither][:light\|dark][:<scale>]` | The voice screen, with made-up states in a loop. |

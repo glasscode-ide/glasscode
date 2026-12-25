@@ -47,7 +47,7 @@ pub const PIN: Pin = Pin {
 /// The ffmpeg release that [`fetch_ffmpeg`] gets one from: version 6.1.1, as the npm package
 /// `ffmpeg-static` 5.3.0 uses it. One gzipped program for each kind of computer, with its licence
 /// beside it.
-const FFMPEG: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1";
+pub(super) const FFMPEG: &str = "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1";
 
 /// The ffmpeg of one kind of computer in that release.
 #[derive(Clone, Copy, Debug)]

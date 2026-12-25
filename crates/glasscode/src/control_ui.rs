@@ -303,14 +303,16 @@ pub(crate) enum WakeAct {
 }
 
 /// How a gated call is made (`control_gated_as`): for a caller that does not wait for it
-/// (`detach`), as an op of a wake's answer (`act`, M51), with the caller's own op id (ops-10), or
-/// as the taking back of an earlier op (`undoes`, `ops.undo`).
+/// (`detach`), as an op of a wake's answer (`act`, M51), with the caller's own op id (ops-10), as
+/// the taking back of an earlier op (`undoes`, `ops.undo`), or under a job of the caller's own
+/// (`job`): a part of the window that shows how far the op is, and stops it.
 #[derive(Default)]
 pub(crate) struct Gated {
     pub detach: bool,
     pub act: Option<WakeAct>,
     pub op_id: Option<String>,
     pub undoes: Option<u64>,
+    pub job: Option<std::sync::Arc<ops::job::Job>>,
 }
 
 /// An op that can be taken back (ops-18): its inverse call, whose it was, and a version of what
@@ -1652,7 +1654,7 @@ impl Workspace {
     /// op of a wake's answer (`act`, M51).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn control_gated_as(&mut self, op: Op, caller: Caller, sinks: Vec<Sink>, command: String, done: Option<Box<dyn FnOnce(&mut Workspace, &Reply)>>, gated: Gated, window: &mut Window, cx: &mut Context<Self>) {
-        let Gated { detach, act, op_id, undoes } = gated;
+        let Gated { detach, act, op_id, undoes, job } = gated;
         // A call with the caller's own op id (ops-10), of an op that changes something: one asked
         // again gets the first one's answer, and never runs twice.
         let op_id = op_id.filter(|_| op.spec.dry_runs() && !op.dry_run());
@@ -1790,7 +1792,7 @@ impl Workspace {
             pending: None,
             undoes,
             op_id: op_key,
-            job: None,
+            job,
             detach,
         };
         if let Decision::Never { why } = &decision {
