@@ -880,71 +880,142 @@ pub(crate) fn sound_alias(sound: super::Sound) -> windows::core::PCWSTR {
 
 /// Open the file `below` the folder `root` to read it. No link is followed on the way down from
 /// `root`, and the file has no second name: whoever writes below `root` cannot make it another
-/// file, not even while this looks.
+/// file, not even while this looks. While it is open, none of its names can be taken away.
 pub fn open_inside(root: &Path, below: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let (_held, path) = hold_inside(root, below)?;
-    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
-    let meta = file.metadata()?;
-    if is_link(&meta) || !meta.is_file() || names_of(&file)? != 1 { Err(super::not_its_own(&path)) } else { Ok(file) }
+    hold_inside(root, below)?.read()
 }
 
 /// Write the file `below` the folder `root` whole, in a folder that is there. No link is followed on
 /// the way; one that has the file's name, and a file with a second name, is replaced and what it
 /// leads to stays as it is.
 pub fn write_inside(root: &Path, below: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    use std::os::windows::fs::OpenOptionsExt as _;
-    let (_held, path) = hold_inside(root, below)?;
-    let mut number = [0; 8];
-    super::random_bytes(&mut number);
-    let part = path.with_file_name(format!("{:016x}.part", u64::from_ne_bytes(number)));
-    let write = || {
-        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&part)?;
-        file.write_all(bytes)?;
-        drop(file);
-        std::fs::rename(&part, &path)
-    };
-    write().inspect_err(|_| {
-        let _ = std::fs::remove_file(&part);
-    })
+    hold_inside(root, below)?.write(bytes)
 }
 
 /// Look at what has the name itself, not at what it leads to.
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Others may read and write what is open, and not move or delete it: `FILE_SHARE_DELETE` is left out.
+const STAYS: u32 = 0x1 | 0x2;
 
-/// The path of `below` in `root`, and each folder on the way to it, held open: Windows moves and
-/// deletes no folder that is open like this, so none can become a link while the file is used.
-/// `root` itself may be reached through a link, which is the person's.
-fn hold_inside(root: &Path, below: &Path) -> std::io::Result<(Vec<std::fs::File>, std::path::PathBuf)> {
+/// The way to a file below a folder. Windows moves and deletes no folder that is open as these are.
+///
+/// That does not keep a folder what it is: an empty one can become a junction while it is held, and
+/// what is opened through it then lies somewhere else. So the system is asked where an open file
+/// really is ([`Way::leads_to`]), and only then is it used.
+struct Way {
+    /// The folder at the top, then each one on the way.
+    held: Vec<std::fs::File>,
+    below: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+/// Hold the way to `below` in `root`. `root` itself may be reached through a link, which is the
+/// person's.
+fn hold_inside(root: &Path, below: &Path) -> std::io::Result<Way> {
     use std::os::windows::fs::OpenOptionsExt as _;
     use std::path::Component;
     const FILE_LIST_DIRECTORY: u32 = 0x1;
-    const FILE_SHARE_READ: u32 = 0x1;
-    const FILE_SHARE_WRITE: u32 = 0x2;
     const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    let hold = |folder: &Path, more: u32| std::fs::OpenOptions::new().access_mode(FILE_LIST_DIRECTORY).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | more).open(folder);
-    let mut held = vec![hold(root, 0)?];
-    let mut at = root.to_path_buf();
+    let hold = |folder: &Path, more: u32| std::fs::OpenOptions::new().access_mode(FILE_LIST_DIRECTORY).share_mode(STAYS).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | more).open(folder);
+    let mut way = Way { held: vec![hold(root, 0)?], below: std::path::PathBuf::new(), path: root.to_path_buf() };
     let mut names = below.components().peekable();
     while let Some(name) = names.next() {
-        // A `:` names another stream of a file.
+        // A `:` names another stream of a file. A space or a dot at the end is dropped from the last
+        // name of a path and can be kept in one before it, so the folder that is held here would not
+        // be the one that the file is opened in.
         let Component::Normal(name) = name else { break };
-        if name.to_string_lossy().contains(':') {
+        if name.to_string_lossy().contains(':') || name.to_string_lossy().ends_with([' ', '.']) {
             break;
         }
-        at.push(name);
+        way.below.push(name);
+        way.path.push(name);
         if names.peek().is_none() {
-            return Ok((held, at));
+            return Ok(way);
         }
-        let folder = hold(&at, FILE_FLAG_OPEN_REPARSE_POINT)?;
+        let folder = hold(&way.path, FILE_FLAG_OPEN_REPARSE_POINT)?;
         let meta = folder.metadata()?;
         if is_link(&meta) || !meta.is_dir() {
-            return Err(super::not_its_own(&at));
+            return Err(super::not_its_own(&way.path));
         }
-        held.push(folder);
+        way.held.push(folder);
     }
     Err(super::not_its_own(&root.join(below)))
+}
+
+impl Way {
+    fn read(&self) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let file = std::fs::OpenOptions::new().read(true).share_mode(STAYS).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&self.path)?;
+        let meta = file.metadata()?;
+        if is_link(&meta) || !meta.is_file() || names_of(&file)? != 1 || !self.leads_to(&file, &self.below)? { Err(super::not_its_own(&self.path)) } else { Ok(file) }
+    }
+
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let _pin = self.pin()?;
+        let part = self.path.with_file_name(format!("{}.part", random_name()));
+        let write = || {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&part)?;
+            file.write_all(bytes)?;
+            drop(file);
+            std::fs::rename(&part, &self.path)
+        };
+        write().inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+    }
+
+    /// An empty file in the last folder, which goes when it is dropped. A folder with a file in it
+    /// cannot become a junction, and nobody can take this one out: once it is known to lie where it
+    /// should, what is written beside it does too, by whichever call.
+    fn pin(&self) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let name = format!("{}.pin", random_name());
+        let pin = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(DELETE)
+            .share_mode(STAYS)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.with_file_name(&name))?;
+        if self.leads_to(&pin, &self.below.with_file_name(&name))? { Ok(pin) } else { Err(super::not_its_own(&self.path)) }
+    }
+
+    /// Whether the open `file` lies at `below` in the folder at the top, wherever its path led.
+    fn leads_to(&self, file: &std::fs::File, below: &Path) -> std::io::Result<bool> {
+        let at = real_path(&self.held[0])?.join(below);
+        Ok(real_path(file)?.to_string_lossy().to_lowercase() == at.to_string_lossy().to_lowercase())
+    }
+}
+
+fn random_name() -> String {
+    let mut number = [0; 8];
+    super::random_bytes(&mut number);
+    format!("{:016x}", u64::from_ne_bytes(number))
+}
+
+/// Where an open file or folder is, with every link on the way to it resolved, and by the names it
+/// was opened by. Under the device's own name: not every disk has a letter.
+fn real_path(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_NAME_OPENED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW, VOLUME_NAME_NT};
+    let form = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_NT.0);
+    let mut path = vec![0; 512];
+    loop {
+        // SAFETY: the handle is open for as long as `file`, and the call gets the buffer's length.
+        let length = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut path, form) } as usize;
+        match length {
+            0 => return Err(std::io::Error::last_os_error()),
+            length if length < path.len() => return Ok(std::ffi::OsString::from_wide(&path[..length]).into()),
+            // The length it needs.
+            length => path.resize(length + 1, 0),
+        }
+    }
 }
 
 /// How many names an open file has: more than one is a hard link.
@@ -1343,6 +1414,133 @@ fn start_time(handle: windows::Win32::Foundation::HANDLE) -> std::io::Result<u64
     // In 100 ns steps since 1601, which is 11 644 473 600 seconds before 1970.
     let since_1601 = ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)) / 10_000_000;
     Ok(since_1601.saturating_sub(11_644_473_600))
+}
+
+/// Make the empty `folder` a junction to `target`, as any program that may write it can, also while
+/// it is held open. For the tests: `mklink` only makes a new one, and none whose name ends in a space.
+#[cfg(test)]
+pub(crate) fn become_a_junction(folder: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    let name: Vec<u16> = r"\??\".encode_utf16().chain(target.as_os_str().encode_wide()).collect();
+    let bytes = name.len() as u16 * 2;
+    // REPARSE_DATA_BUFFER for IO_REPARSE_TAG_MOUNT_POINT: the tag, the length of what follows, then
+    // where the name and the shown name (none) are in the text after these numbers.
+    let mut data = vec![0x0003, 0xA000, 8 + bytes + 4, 0, 0, bytes, bytes + 2, 0];
+    data.extend(name);
+    data.extend([0, 0]);
+    let folder = std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(folder)?;
+    // SAFETY: the handle is open, `data` lives past the call and its length is given in bytes.
+    unsafe { DeviceIoControl(HANDLE(folder.as_raw_handle()), FSCTL_SET_REPARSE_POINT, Some(data.as_ptr().cast()), data.len() as u32 * 2, None, 0, Some(&mut 0), None) }.map_err(control::io_error)
+}
+
+#[cfg(test)]
+mod inside_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A folder that a session writes, and one of the person's with a file in it.
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let [theirs, mine] = ["theirs", "mine"].map(|name| home.path().join(name));
+        std::fs::create_dir_all(theirs.join("a")).unwrap();
+        std::fs::create_dir(&mine).unwrap();
+        std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+        (home, theirs, mine)
+    }
+
+    fn refused<T>(result: std::io::Result<T>) -> bool {
+        result.err().unwrap().to_string().contains("is not a plain file of its own folder")
+    }
+
+    /// Windows reads `a ` as `a` where a path ends in it, and as itself in the middle of one: a look
+    /// at the folder and a look at a file in it are then looks at two folders.
+    #[test]
+    fn a_name_that_ends_in_a_space_or_a_dot_leads_nowhere() {
+        let (_home, theirs, mine) = folders();
+        for name in ["a ", "a.."] {
+            let trap = PathBuf::from(format!(r"\\?\{}\{name}", theirs.display()));
+            std::fs::create_dir(&trap).unwrap();
+            become_a_junction(&trap, &mine).unwrap();
+            let is_link = |path: &Path| is_link(&std::fs::symlink_metadata(path).unwrap());
+            assert!(is_link(&trap) && !is_link(&theirs.join(name)));
+            assert_eq!(std::fs::read_to_string(theirs.join(name).join("notes.txt")).unwrap(), "mine");
+
+            assert!(refused(open_inside(&theirs, &Path::new(name).join("notes.txt"))), "{name:?}");
+            assert!(refused(write_inside(&theirs, &Path::new(name).join("new.txt"), b"x")), "{name:?}");
+            assert!(refused(write_inside(&theirs, &Path::new("a").join(name), b"x")), "{name:?}");
+            std::fs::remove_dir(&trap).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1);
+    }
+
+    /// An empty folder can become a junction while it is held. The file is then another one, and it is
+    /// known by where it really is.
+    #[test]
+    fn a_folder_that_becomes_a_junction_while_it_is_held_leads_nowhere() {
+        let (_home, theirs, mine) = folders();
+        let read = hold_inside(&theirs, Path::new("a/notes.txt")).unwrap();
+        let write = hold_inside(&theirs, Path::new("A/new.txt")).unwrap();
+        become_a_junction(&theirs.join("a"), &mine).unwrap();
+        assert_eq!(std::fs::read_to_string(&read.path).unwrap(), "mine", "the way leads to the person's file");
+        assert!(refused(read.read()) && refused(write.write(b"x")));
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1, "nothing stays there");
+    }
+
+    /// From the look at the way until the new file has its name.
+    #[test]
+    fn a_folder_that_is_written_in_cannot_become_a_junction() {
+        let (_home, theirs, mine) = folders();
+        let way = hold_inside(&theirs, Path::new("a/new.txt")).unwrap();
+        let pin = way.pin().unwrap();
+        let file = std::fs::read_dir(theirs.join("a")).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::remove_file(&file).is_err() && std::fs::rename(&file, mine.join("pin")).is_err());
+        assert!(become_a_junction(&theirs.join("a"), &mine).is_err());
+        drop(pin);
+        assert!(!file.exists());
+        way.write(b"new").unwrap();
+        let left: Vec<_> = std::fs::read_dir(theirs.join("a")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["new.txt"]);
+    }
+
+    /// Another case, the other slash, a short name, and a folder that is reached through the person's
+    /// own link: it is the same file.
+    #[test]
+    fn a_file_is_itself_by_each_of_its_paths() {
+        let (home, theirs, _) = folders();
+        for name in ["Größe.txt", "the whole text.txt"] {
+            std::fs::write(theirs.join("a").join(name), "it").unwrap();
+        }
+        let named = home.path().join("named");
+        std::fs::create_dir(&named).unwrap();
+        become_a_junction(&named, &theirs).unwrap();
+        for root in [theirs.clone(), named, home.path().join("THEIRS"), PathBuf::from(format!(r"\\?\{}", theirs.display()))] {
+            for below in ["a/Größe.txt", r"A\GRÖßE.TXT", "a/the whole text.txt"] {
+                assert!(open_inside(&root, Path::new(below)).is_ok(), "{} {below}", root.display());
+            }
+            // Not every disk gives short names.
+            let short = Path::new("a").join("THEWHO~1.TXT");
+            assert_eq!(open_inside(&root, &short).is_ok(), root.join(&short).is_file(), "{}", root.display());
+        }
+    }
+
+    /// Its second name would be gone when the names are counted.
+    #[test]
+    fn a_file_that_is_being_read_keeps_its_names() {
+        let (_home, theirs, _) = folders();
+        let [one, two] = ["one.txt", "two.txt"].map(|name| theirs.join("a").join(name));
+        std::fs::write(&one, "one").unwrap();
+        let file = open_inside(&theirs, Path::new("a/one.txt")).unwrap();
+        assert!(std::fs::remove_file(&one).is_err() && std::fs::rename(&one, &two).is_err());
+        assert_eq!(std::io::read_to_string(&file).unwrap(), "one");
+        drop(file);
+        std::fs::rename(&one, &two).unwrap();
+    }
 }
 
 #[cfg(test)]

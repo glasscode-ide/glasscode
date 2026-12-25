@@ -30,6 +30,8 @@ const PICTURES: u64 = 100 * 1024 * 1024;
 const KEPT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 const TAKE_KEPT: Duration = Duration::from_secs(24 * 60 * 60);
 const TAKE: &str = "take-";
+/// In the name of a folder that was moved aside to be removed ([`retire`]).
+const ASIDE: &str = ".gone-";
 
 fn home(root: &Path) -> PathBuf {
     root.join("show-me-how").join("work")
@@ -70,7 +72,7 @@ impl Work {
         };
         put(&work.storyboard, &work.read.bytes)?;
         let mut left = PICTURES;
-        for picture in if pictures { work.read.pictures() } else { Vec::new() } {
+        for picture in if pictures { work.read.pictures()? } else { Vec::new() } {
             // The engine says which one is missing, and whether it matters.
             let Some(bytes) = storyboard::own_bytes(worktree, &beside.join(&picture), PICTURE)? else { continue };
             left = left.checked_sub(bytes.len() as u64).ok_or_else(|| format!("The pictures of {} are larger than {} MB together.", storyboard.display(), PICTURES / 1024 / 1024))?;
@@ -143,12 +145,15 @@ pub fn remove(root: &Path, worktree: &Path, folder: &Path) {
 /// Remove the folders nothing was made from for a week, and the takes of a Glasscode that was closed
 /// while the engine ran.
 pub fn sweep(root: &Path) {
-    // A folder's own time is that of the last take in it.
-    let unused = |at: &Path, kept: Duration| std::fs::metadata(at).and_then(|meta| meta.modified()).is_ok_and(|used| used.elapsed().is_ok_and(|ago| ago > kept));
     let inside = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|entry| entry.path()).collect::<Vec<_>>();
     for folder in inside(&home(root)) {
-        if unused(&folder, KEPT) {
+        // One whose Glasscode was closed while it was being removed.
+        if folder.file_name().is_some_and(|name| name.to_string_lossy().contains(ASIDE)) {
             clear(&folder);
+            continue;
+        }
+        if unused(&folder, KEPT) {
+            retire(&folder);
             continue;
         }
         let left = |at: &PathBuf| at.file_name().is_some_and(|name| name.to_string_lossy().starts_with(TAKE)) && unused(at, TAKE_KEPT);
@@ -156,10 +161,82 @@ pub fn sweep(root: &Path) {
     }
 }
 
+/// Whether nothing was made from it for so long: a folder's own time is that of the last take in it.
+fn unused(at: &Path, kept: Duration) -> bool {
+    std::fs::metadata(at).and_then(|meta| meta.modified()).is_ok_and(|used| used.elapsed().is_ok_and(|ago| ago > kept))
+}
+
+/// Remove a folder that was found unused. A preview can begin in it at that very moment, and would
+/// lose its files one by one. So the folder is moved aside first, where none begins, and looked at once
+/// more: one that was used since goes back. Windows does not move a folder with an open file in it,
+/// and it stays then.
+fn retire(folder: &Path) {
+    let name = folder.file_name().unwrap_or_default().to_string_lossy();
+    let aside = folder.with_file_name(format!("{name}{ASIDE}{}", crate::model::new_id()));
+    if let Err(error) = std::fs::rename(folder, &aside) {
+        log::warn!("films: {} is in use, or could not be moved: {error}", folder.display());
+        return;
+    }
+    if !unused(&aside, KEPT) && std::fs::rename(&aside, folder).is_ok() {
+        return;
+    }
+    clear(&aside);
+}
+
 fn clear(folder: &Path) {
     if let Err(error) = sys::remove_dir_all(folder)
         && error.kind() != std::io::ErrorKind::NotFound
     {
         log::warn!("films: {} could not be removed: {error}", folder.display());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A root with one work folder in it that has a recording and was last used `ago`.
+    fn used(ago: Duration) -> (tempfile::TempDir, PathBuf) {
+        let root = tempfile::tempdir().unwrap();
+        let folder = folder(root.path(), Path::new("shop"), Path::new("shop/.show-me-how/a-video"));
+        std::fs::create_dir_all(folder.join("voice")).unwrap();
+        std::fs::write(folder.join("voice").join("one.wav"), "one").unwrap();
+        filetime::set_file_mtime(&folder, filetime::FileTime::from_system_time(std::time::SystemTime::now() - ago)).unwrap();
+        (root, folder)
+    }
+
+    #[test]
+    fn a_folder_nothing_was_made_from_for_a_week_goes() {
+        let (root, folder) = used(KEPT + Duration::from_secs(60));
+        // Half gone, when Glasscode was closed.
+        std::fs::create_dir(home(root.path()).join(format!("0123{ASIDE}4567"))).unwrap();
+        sweep(root.path());
+        assert!(!folder.exists());
+        assert_eq!(std::fs::read_dir(home(root.path())).unwrap().count(), 0);
+        let (root, folder) = used(KEPT / 2);
+        sweep(root.path());
+        assert!(folder.join("voice").join("one.wav").is_file());
+    }
+
+    /// A preview began in it after the look that found it unused.
+    #[test]
+    fn a_folder_that_was_used_since_the_look_stays() {
+        let (root, folder) = used(Duration::ZERO);
+        retire(&folder);
+        assert!(folder.join("voice").join("one.wav").is_file());
+        assert_eq!(std::fs::read_dir(home(root.path())).unwrap().count(), 1);
+    }
+
+    /// The same, when the preview has a file of it open: nothing beside that file goes either.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_with_an_open_file_in_it_stays_whole() {
+        let (root, folder) = used(KEPT + Duration::from_secs(60));
+        let open = std::fs::File::create(folder.join("voice").join("two.wav")).unwrap();
+        sweep(root.path());
+        assert!(folder.join("voice").join("one.wav").is_file());
+        drop(open);
+        sweep(root.path());
+        assert!(!folder.exists());
     }
 }

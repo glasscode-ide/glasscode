@@ -390,12 +390,30 @@ pub(crate) fn sound_command(sound: super::Sound) -> std::process::Command {
 /// `root`, and the file has no second name: whoever writes below `root` cannot make it another
 /// file, not even while this looks.
 pub fn open_inside(root: &Path, below: &Path) -> std::io::Result<std::fs::File> {
-    use std::os::unix::fs::MetadataExt as _;
+    use std::os::fd::AsRawFd as _;
     let (folder, name) = folder_inside(root, below)?;
+    // The names are counted before the file is opened: a second name can be taken away at any moment,
+    // and the open file would then be one with a single name. What is opened is the file that was
+    // counted, or it is refused.
+    // SAFETY: the folder is open, the name ends in a nul, and `about` is a struct of ours to fill.
+    let counted = stat_of(|about| unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), about, libc::AT_SYMLINK_NOFOLLOW) })?;
     // Without O_NONBLOCK, opening a pipe that was planted there would wait for ever.
     let file: std::fs::File = open_at(&folder, &name, libc::O_RDONLY | libc::O_NONBLOCK).map_err(|error| in_words(error, &root.join(below)))?.into();
-    let meta = file.metadata()?;
-    if !meta.is_file() || meta.nlink() != 1 { Err(super::not_its_own(&root.join(below))) } else { Ok(file) }
+    // SAFETY: the file is open, and `about` as above.
+    let opened = stat_of(|about| unsafe { libc::fstat(file.as_raw_fd(), about) })?;
+    let same = (counted.st_dev, counted.st_ino) == (opened.st_dev, opened.st_ino);
+    let own = opened.st_mode & libc::S_IFMT == libc::S_IFREG && counted.st_nlink == 1 && opened.st_nlink == 1;
+    if same && own { Ok(file) } else { Err(super::not_its_own(&root.join(below))) }
+}
+
+/// What one of the `stat` calls, given a place for its answer, says of a file.
+fn stat_of(call: impl FnOnce(*mut libc::stat) -> libc::c_int) -> std::io::Result<libc::stat> {
+    let mut about = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if call(about.as_mut_ptr()) != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it has filled the struct.
+    Ok(unsafe { about.assume_init() })
 }
 
 /// Write the file `below` the folder `root` whole, in a folder that is there. No link is followed on

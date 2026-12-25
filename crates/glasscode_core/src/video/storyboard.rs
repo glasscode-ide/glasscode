@@ -9,6 +9,7 @@
 //! - **It is read once** ([`read`]), through an open that follows no link. The engine gets these bytes
 //!   in a folder of the app's own ([`super::work`]) and never opens the session's file.
 
+use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -62,6 +63,9 @@ pub fn find(worktree: &Path, path: &Path) -> Result<PathBuf, String> {
     let Some(below) = below else {
         return Err(format!("A storyboard lies in {} of this session's worktree, and {} does not.", worktree.join(FOLDER).display(), path.display()));
     };
+    if below.components().any(ends_oddly) {
+        return Err(format!("No name in a storyboard's path ends in a space or a dot: {} is refused.", path.display()));
+    }
     let mut at = worktree.to_path_buf();
     for part in &below {
         at.push(part);
@@ -73,11 +77,18 @@ pub fn find(worktree: &Path, path: &Path) -> Result<PathBuf, String> {
     Ok(at)
 }
 
+/// Whether Windows can take the name for another one: it drops spaces and dots from the end of a
+/// path's last name and can keep them in a name before it, so a look at the folder `art ` is one at
+/// `art`, and a look at a file in it is not. No system needs such a name here.
+fn ends_oddly(name: Component) -> bool {
+    matches!(name, Component::Normal(name) if name.to_string_lossy().ends_with([' ', '.']))
+}
+
 /// What of `path` lies below `worktree` when it names the worktree another way: a junction, a link
 /// or a short name of the person's. It is looked at from the top down, so nothing below the
 /// worktree is followed here, and nothing that leads to another drive or computer is.
 fn by_another_name(worktree: &Path, path: &Path) -> Option<PathBuf> {
-    if !path.is_absolute() || paths::drive(path) != paths::drive(worktree) {
+    if !path.is_absolute() || paths::drive(path) != paths::drive(worktree) || path.components().any(ends_oddly) {
         return None;
     }
     for dir in from_the_top(path) {
@@ -127,6 +138,9 @@ const MOST: u64 = 2 * 1024 * 1024;
 /// a toast, and an agent may have written them after reading a stranger's text.
 const TITLE: usize = 80;
 const TEACHES: usize = 160;
+/// The most pictures one storyboard may name. A film has a few; each is opened and copied while
+/// every other film waits.
+const PICTURES: usize = 200;
 
 /// A storyboard as it was when it was read. It is not read again.
 pub struct Storyboard {
@@ -183,37 +197,42 @@ impl Storyboard {
     /// The pictures it may show, relative to it: whatever a `src` in it names that the engine would
     /// take (`make.mjs`, `loadImages`). A picture is named by a prop, by a prop of a set, and by an
     /// act that changes one, so every `src` counts. One that goes up, that starts at the top of a
-    /// disk or that is no picture is not among them, and the engine then says so.
-    pub fn pictures(&self) -> Vec<PathBuf> {
-        fn look(value: &Value, found: &mut Vec<PathBuf>) {
+    /// disk or that is no picture is not among them, and the engine then says so. More than
+    /// [`PICTURES`] are refused.
+    pub fn pictures(&self) -> Result<Vec<PathBuf>, String> {
+        fn look(value: &Value, seen: &mut HashSet<PathBuf>, found: &mut Vec<PathBuf>) {
             match value {
                 Value::Object(fields) => {
                     for (name, value) in fields {
                         if let (true, Some(picture)) = (name == "src", value.as_str().and_then(picture))
-                            && !found.contains(&picture)
+                            && seen.insert(picture.clone())
                         {
                             found.push(picture);
                         }
-                        look(value, found);
+                        look(value, seen, found);
                     }
                 }
-                Value::Array(values) => values.iter().for_each(|value| look(value, found)),
+                Value::Array(values) => values.iter().for_each(|value| look(value, seen, found)),
                 _ => {}
             }
         }
         let mut found = Vec::new();
-        look(&self.value, &mut found);
-        found
+        look(&self.value, &mut HashSet::new(), &mut found);
+        if found.len() > PICTURES {
+            return Err(format!("{} names {} pictures, and a film shows at most {PICTURES}.", self.path.display(), found.len()));
+        }
+        Ok(found)
     }
 }
 
 /// The path of a picture in the storyboard's own folder or below it, from a `src`; both slashes part
-/// names, as the engine reads them on every system.
+/// names, as the engine reads them on every system. None for a name that Windows can take for another
+/// one ([`ends_oddly`]).
 fn picture(src: &str) -> Option<PathBuf> {
     const SLASHES: [char; 2] = ['/', '\\'];
     let kind = src.rsplit_once('.').map(|(_, kind)| kind.to_ascii_lowercase())?;
-    let up = |name: &str| name == ".." || name.contains(':');
-    if src.starts_with(SLASHES) || src.split(SLASHES).any(up) || !["png", "jpg", "jpeg", "webp"].contains(&kind.as_str()) {
+    let astray = |name: &str| name.contains(':') || name != "." && name.ends_with([' ', '.']);
+    if src.starts_with(SLASHES) || src.split(SLASHES).any(astray) || !["png", "jpg", "jpeg", "webp"].contains(&kind.as_str()) {
         return None;
     }
     Some(src.split(SLASHES).filter(|name| !matches!(*name, "" | ".")).collect())
@@ -322,6 +341,45 @@ pub(crate) mod tests {
         assert_eq!(find(&worktree, &named.join(below)), Ok(storyboard));
     }
 
+    #[test]
+    fn a_name_that_ends_in_a_space_or_a_dot_is_refused() {
+        let (_home, worktree, storyboard) = worktree();
+        let folder = worktree.join(FOLDER);
+        for path in [folder.join("session-1-video ").join("storyboard.json"), folder.join("session-1-video..").join("storyboard.json"), storyboard.with_file_name("storyboard.json."), storyboard.with_file_name("storyboard.json ")] {
+            assert_eq!(find(&worktree, &path), Err(format!("No name in a storyboard's path ends in a space or a dot: {} is refused.", path.display())));
+        }
+    }
+
+    /// Where a path ends in such a name, Windows looks at its neighbour without the space: a junction
+    /// there is not seen, and is followed all the same.
+    #[cfg(windows)]
+    #[test]
+    fn no_junction_hides_behind_a_plain_folder() {
+        let (home, worktree, storyboard) = worktree();
+        let trap = |at: &Path, target: &Path| {
+            let at = PathBuf::from(format!(r"\\?\{} ", at.display()));
+            std::fs::create_dir(&at).unwrap();
+            sys::become_a_junction(&at, target).unwrap();
+            at
+        };
+        let outside = home.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("storyboard.json"), "{}").unwrap();
+        let in_the_folder = trap(storyboard.parent().unwrap(), &outside);
+        let path = worktree.join(FOLDER).join("session-1-video ").join("storyboard.json");
+        assert!(path.is_file() && plain(path.parent().unwrap()).is_ok(), "it leads outside, and does not look so");
+        assert!(find(&worktree, &path).unwrap_err().starts_with("No name in "));
+        // Nor is the worktree looked for behind one.
+        std::fs::create_dir(home.path().join("named")).unwrap();
+        let above = trap(&home.path().join("named"), home.path());
+        let path = home.path().join("named ").join("shop").join(storyboard.strip_prefix(&worktree).unwrap());
+        assert!(path.is_file());
+        assert!(find(&worktree, &path).unwrap_err().starts_with("A storyboard lies in "));
+        for trap in [in_the_folder, above] {
+            std::fs::remove_dir(trap).unwrap();
+        }
+    }
+
     /// A path that names a computer makes Windows sign in to it as the person, and one that names a
     /// device opens it: no look at the disk comes before the refusal.
     #[cfg(windows)]
@@ -388,13 +446,29 @@ pub(crate) mod tests {
     fn the_pictures_of_a_storyboard_are_those_beside_it() {
         let named = |src: &str| {
             let value = serde_json::json!({ "scenes": [{ "props": { "p": { "is": "image", "src": src } } }] });
-            Storyboard { path: PathBuf::new(), bytes: Vec::new(), value }.pictures()
+            Storyboard { path: PathBuf::new(), bytes: Vec::new(), value }.pictures().unwrap()
         };
         for (src, picture) in [("a.png", "a.png"), ("./art/b.JPG", "art/b.JPG"), ("art\\c.webp", "art/c.webp"), ("d..e.jpeg", "d..e.jpeg")] {
             assert_eq!(named(src), [picture.split('/').collect::<PathBuf>()], "{src}");
         }
-        for src in ["../a.png", "art/../../a.png", "/etc/a.png", "\\a.png", "C:\\a.png", "C:a.png", "\\\\host\\share\\a.png", "a.png:b.png", "a.svg", "notes.txt", "png", ""] {
+        for src in ["../a.png", "art/../../a.png", "/etc/a.png", "\\a.png", "C:\\a.png", "C:a.png", "\\\\host\\share\\a.png", "a.png:b.png", "art /a.png", "art./a.png", "art\\. ./a.png", "... /a.png", "a.svg", "notes.txt", "png", ""] {
             assert_eq!(named(src), Vec::<PathBuf>::new(), "{src}");
         }
+    }
+    /// They are looked for while every other film waits.
+    #[test]
+    fn a_storyboard_names_a_bounded_number_of_pictures() {
+        let named = |srcs: Vec<String>| {
+            let props: Vec<Value> = srcs.into_iter().map(|src| serde_json::json!({ "is": "image", "src": src })).collect();
+            Storyboard { path: PathBuf::from("storyboard.json"), bytes: Vec::new(), value: serde_json::json!({ "scenes": [{ "props": props }] }) }.pictures()
+        };
+        let each = |count: usize| (0..count).map(|n| format!("{n}.png")).collect::<Vec<_>>();
+        let found = named([each(PICTURES), each(PICTURES)].concat()).unwrap();
+        assert_eq!((found.len(), &found[0], &found[PICTURES - 1]), (PICTURES, &PathBuf::from("0.png"), &PathBuf::from("199.png")));
+        assert_eq!(named(each(PICTURES + 1)), Err("storyboard.json names 201 pictures, and a film shows at most 200.".into()));
+        // Each was once compared with all before it, and this took minutes.
+        let started = std::time::Instant::now();
+        assert!(named(each(30_000)).is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
     }
 }
