@@ -66,6 +66,7 @@ mod ui;
 mod update_ui;
 mod usage_ui;
 mod video_ops;
+mod video_settings;
 mod voice_server;
 mod voice_sessions;
 mod voice_view;

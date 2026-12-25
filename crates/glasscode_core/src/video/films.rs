@@ -46,10 +46,11 @@ pub struct Subject {
 }
 
 /// How long a film is meant to be.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Length {
     Quick,
+    #[default]
     Standard,
     Long,
     Walkthrough,
@@ -65,6 +66,16 @@ impl Length {
             Length::Standard => "standard",
             Length::Long => "long",
             Length::Walkthrough => "walkthrough",
+        }
+    }
+
+    /// Its name on a button.
+    pub fn label(self) -> &'static str {
+        match self {
+            Length::Quick => "Quick",
+            Length::Standard => "Standard",
+            Length::Long => "Long",
+            Length::Walkthrough => "Walkthrough",
         }
     }
 

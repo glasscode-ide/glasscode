@@ -1821,6 +1821,8 @@ impl Workspace {
         if let Some(form) = self.settings.form.as_mut() {
             form.linear_first = true;
         }
+        // Integrations shows then (`settings_ui::shown_section`), with the card of the Gemini key.
+        self.film_key_look(cx);
     }
 }
 

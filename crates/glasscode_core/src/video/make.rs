@@ -73,24 +73,6 @@ impl From<String> for Unmade {
     }
 }
 
-/// Who reads a film, and what the person should know about it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Voice {
-    pub tts: Tts,
-    pub note: Option<String>,
-}
-
-/// The one place a voice is chosen, from `--voice` (S4 brings the Gemini key and the person's own
-/// default here). Until then this computer's voice reads what Gemini was asked to.
-pub fn voice_for(asked: Option<&str>) -> Result<Voice, String> {
-    match asked.map(|word| word.trim().to_lowercase()).as_deref() {
-        None | Some("system") => Ok(Voice { tts: Tts::System, note: None }),
-        Some("none") => Ok(Voice { tts: Tts::Silent, note: None }),
-        Some("gemini") => Ok(Voice { tts: Tts::System, note: Some("Gemini is not set up in Glasscode yet, so this computer's voice reads it.".into()) }),
-        Some(other) => Err(format!("--voice is gemini, system or none (not {other}).")),
-    }
-}
-
 /// What the list says of a film beside what its storyboard says.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct About {
@@ -150,6 +132,7 @@ pub struct Order {
     pub source: Source,
     /// Half the size, drawn in half the time.
     pub draft: bool,
+    /// From [`super::voice::choose`].
     pub tts: Tts,
     pub about: About,
 }
@@ -852,12 +835,38 @@ mod tests {
         }
     }
 
+    /// The key goes with the film Gemini reads, and nowhere else: a look at the same storyboard has
+    /// none, no other voice has one, and what the narrator says of it is not passed on.
     #[test]
-    fn a_voice_is_this_computers_unless_there_is_none() {
-        let tts = |asked: Option<&str>| voice_for(asked).unwrap().tts;
-        assert_eq!([tts(None), tts(Some("system")), tts(Some("None")), tts(Some("gemini"))], [Tts::System, Tts::System, Tts::Silent, Tts::System]);
-        assert!(voice_for(Some("gemini")).unwrap().note.is_some() && voice_for(None).unwrap().note.is_none());
-        assert_eq!(voice_for(Some("loud")).unwrap_err(), "--voice is gemini, system or none (not loud).");
+    fn only_a_film_that_gemini_reads_gets_the_key() {
+        use crate::video::answers;
+        use crate::video::voice::{Reader, choose};
+
+        const KEY: &str = "AIza-the-persons-own";
+        let set = Set::new();
+        let keys = || -> Vec<(String, Value)> { set.stand_in.calls().iter().map(|call| (call["args"][1].as_str().unwrap_or("--version").to_string(), call["env"]["GEMINI_API_KEY"].clone())).collect() };
+        let order = |reader: Reader, stays_here: bool| Order { tts: choose(Some(reader), Reader::Gemini, Some(KEY.into()), stays_here).tts, ..set.order(About::default()) };
+
+        lint(&set.root(), &set.stand_in.env, &set.source(), &Reader::Gemini.to_look()).unwrap();
+        preview(&set.root(), &set.stand_in.env, &set.source(), &[], &Reader::Gemini.to_look(), None).unwrap();
+        render(&order(Reader::System, false), &Job::new()).unwrap();
+        render(&order(Reader::None, false), &Job::new()).unwrap();
+        render(&order(Reader::Gemini, true), &Job::new()).unwrap();
+        assert!(keys().iter().all(|(_, key)| key.is_null()), "{:?}", keys());
+        let before = keys().len();
+        render(&order(Reader::Gemini, false), &Job::new()).unwrap();
+        // The film, and the picture of what was recorded for it.
+        let given: Vec<(String, Value)> = keys().split_off(before).into_iter().filter(|(_, key)| !key.is_null()).collect();
+        assert_eq!(given, [("render".to_string(), json!(KEY)), ("preview".to_string(), json!(KEY))]);
+
+        let says = format!("HTTP 400: {KEY} is not valid");
+        let answer = json!({ "ok": false, "stderr": says, "failed": [{ "text": "Hello.", "stderr": says }] }).to_string();
+        set.stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stdout": answer }]));
+        let (voice, job) = (choose(None, Reader::Gemini, Some(KEY.into()), false), Job::new());
+        let reply = answers::render(&set.films(), render(&Order { tts: voice.tts.clone(), ..set.order(About::default()) }, &job), &voice, &job);
+        let told = format!("{reply:?} {}", serde_json::to_string(&reply).unwrap());
+        assert!(told.contains("the narrator could not record it (HTTP 400: (the key) is not valid)") && told.contains("try_voice") && !told.contains(KEY), "{told}");
+        assert!(!format!("{voice:?} {:?}", job.progress()).contains(KEY));
     }
 
     /// The whole way of `video render` with the real engine, from an empty Glasscode folder:
@@ -877,7 +886,7 @@ mod tests {
         let say = |reply: &crate::control::Reply| eprintln!("{}\n", serde_json::to_string_pretty(reply).unwrap());
         let went_well = |reply: &crate::control::Reply| matches!(reply, crate::control::Reply::Done { code: 0, .. });
 
-        say(&answers::check(&root, &env));
+        say(&answers::check(&root, &env, false));
         assert!(!went_well(&answers::guide(&root, &env)), "nothing is fetched to look");
         // The first sheet fetches the engine. An empty storyboard is refused, in the engine's words.
         let source = Source { worktree: worktree.clone(), storyboard: storyboard.clone(), look: Some(worktree.clone()) };
@@ -894,7 +903,8 @@ mod tests {
 
         let films = Films::at(&root);
         let work = work::folder(&root, &worktree, &scratch);
-        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, tts: Tts::Silent, about: About { project: Some("shop".into()), ..About::default() } };
+        let voice = crate::video::voice::Voice { tts: Tts::Silent, not_gemini: None };
+        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, tts: voice.tts.clone(), about: About { project: Some("shop".into()), ..About::default() } };
 
         // Stopped while it draws: no film, no line, and nothing of it in either folder.
         let job = Job::new();
@@ -907,7 +917,7 @@ mod tests {
             job.cancel();
             made.join().unwrap()
         });
-        say(&answers::render(&films, stopped, None, &job));
+        say(&answers::render(&films, stopped, &voice, &job));
         eprintln!("after the stop: {:?}, {:?} and {:?}", names(&films.dir), names(&work), names(&scratch));
         assert!(films.list(&Filter::default()).unwrap().is_empty());
         assert!(!names(&films.dir).iter().any(|name| name.contains(".mp4") || name.contains(".png")));
@@ -920,7 +930,7 @@ mod tests {
         let job = Job::new();
         let second = render(&order(&env), &job);
         let film = second.as_ref().unwrap().film.clone();
-        say(&answers::render(&films, second, None, &job));
+        say(&answers::render(&films, second, &voice, &job));
         say(&answers::list(&films, &Filter::default(), |_| true, |id| Some(id.to_uppercase())));
         eprintln!("kept: {:?}", names(&films.dir));
         assert_eq!(films.list(&Filter::default()).unwrap(), std::slice::from_ref(&film));
@@ -943,6 +953,6 @@ mod tests {
         let missing = preview(&root, &env, &source, &[1.0], &Tts::System, None).unwrap_err().to_string();
         eprintln!("without its picture: {missing}");
         assert!(missing.contains(&*scratch.to_string_lossy()) && !missing.contains("take-"), "{missing}");
-        say(&answers::check(&root, &env));
+        say(&answers::check(&root, &env, false));
     }
 }

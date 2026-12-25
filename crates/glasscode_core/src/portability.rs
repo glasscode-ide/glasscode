@@ -993,7 +993,7 @@ fn codex_homes() -> Vec<PathBuf> {
 }
 
 /// The keys Glasscode keeps in the system's keychain, by service.
-const KEYCHAIN: [&str; 2] = ["Glasscode Linear", "glasscode-manager-voice"];
+const KEYCHAIN: [&str; 3] = ["Glasscode Linear", crate::video::voice::KEYCHAIN_SERVICE, "glasscode-manager-voice"];
 
 /// Everything Glasscode made on this computer, and what uninstall would do with each.
 pub fn uninstall_plan() -> Vec<Made> {
@@ -1037,6 +1037,7 @@ pub fn uninstall_plan() -> Vec<Made> {
 fn keychain_account(service: &str) -> &'static str {
     match service {
         "Glasscode Linear" => crate::linear::KEYCHAIN_ACCOUNT,
+        crate::video::voice::KEYCHAIN_SERVICE => crate::video::voice::KEYCHAIN_ACCOUNT,
         _ => crate::manager::voice::KEYCHAIN_ACCOUNT,
     }
 }
@@ -1402,8 +1403,13 @@ mod tests {
         let bad = vec![Made { path: outside.path().to_path_buf(), what: "x".into(), blocks: None, removed: true, kind: MadeKind::Folder }, Made { path: outside.path().join("config.toml"), what: "x".into(), blocks: None, removed: true, kind: MadeKind::CodexTrust }];
         assert_eq!(uninstall(&bad, false).unwrap(), 0);
         assert!(outside.path().exists());
-        // The folder, and the two keys (a test never reaches the keychain itself).
-        assert_eq!(uninstall(&plan, false).unwrap(), 3);
+        // Each key by its service: the Gemini key too.
+        for service in ["Glasscode Linear", "Glasscode Gemini", "glasscode-manager-voice"] {
+            assert!(plan.iter().any(|m| m.removed && m.path == Path::new(&format!("{}: {service}", crate::keychain::NAME))), "{service}");
+        }
+        assert_eq!(keychain_account("Glasscode Gemini"), crate::video::voice::KEYCHAIN_ACCOUNT);
+        // The folder, and the three keys (a test never reaches the keychain itself).
+        assert_eq!(uninstall(&plan, false).unwrap(), 4);
         assert!(!paths::root().exists());
     }
 

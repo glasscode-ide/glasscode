@@ -181,6 +181,8 @@ pub struct Workspace {
     pub update: crate::update_ui::UpdateUi,
     /// The films being made, those that came out and those that did not (Show me how).
     pub video: crate::video_ops::VideoState,
+    /// The Gemini key of Settings › Integrations › Show me how, as its card shows it.
+    pub film_key: crate::video_settings::FilmKey,
     pub mirror: crate::mirror_ui::MirrorUi,
     /// The journal's part of the app (M14).
     pub journal: crate::journal_ui::JournalUi,
@@ -358,6 +360,7 @@ impl Workspace {
             server: crate::server_ui::ServerUi::new(),
             update: crate::update_ui::UpdateUi::new(),
             video: Default::default(),
+            film_key: crate::video_settings::FilmKey::new(cx),
             mirror: crate::mirror_ui::MirrorUi::new(),
             journal: Default::default(),
             trust: Default::default(),

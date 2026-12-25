@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use super::engine::{self, Ffmpeg, Node, State};
 use super::films::{Film, Films, Filter, SubjectKind};
 use super::make::{self, Made, Source, Unmade};
+use super::voice::{Reader, Voice};
 use super::{Failure, Preview, Tts, guide as the_guide};
 use crate::control::{Reply, code};
 use crate::ops::job::{self, Cancelled, Job};
@@ -33,8 +34,9 @@ pub fn told(person: bool, reply: Reply) -> Reply {
     }
 }
 
-/// `video check`: what a film needs, there or not. Nothing is fetched, and no key is shown.
-pub fn check(root: &Path, env: &HashMap<String, String>) -> Reply {
+/// `video check`: what a film needs, there or not. Nothing is fetched, and no key is shown: only
+/// whether it `has_key`.
+pub fn check(root: &Path, env: &HashMap<String, String>, has_key: bool) -> Reply {
     let engine::Version(major, minor, _) = engine::OLDEST_NODE;
     let install = format!("films need {major}.{minor} or newer. Install it from nodejs.org, then restart Glasscode");
     let (node_words, node) = match engine::node(env) {
@@ -53,8 +55,9 @@ pub fn check(root: &Path, env: &HashMap<String, String>) -> Reply {
         Ffmpeg::Needs => ("ffmpeg: none here writes H.264; the first film fetches one, once, about 30 MB.", "needs"),
     };
     let ready = node["state"] == "ready" && engine["state"] == "ready" && ffmpeg == "ready";
-    let text = [node_words.as_str(), &engine_words, ffmpeg_words, "Gemini key: not set."].join("\n");
-    Reply::ok(text, json!({ "ready": ready, "node": node, "engine": engine, "ffmpeg": ffmpeg, "key": "not set" }))
+    let key = if has_key { "set" } else { "not set" };
+    let text = [node_words.as_str(), &engine_words, ffmpeg_words, &format!("Gemini key: {key}.")].join("\n");
+    Reply::ok(text, json!({ "ready": ready, "node": node, "engine": engine, "ffmpeg": ffmpeg, "key": key }))
 }
 
 /// `video guide`.
@@ -92,10 +95,9 @@ fn unmade(what: &str, why: Unmade, job: Option<&Job>) -> Reply {
     match why {
         Unmade::Stopped => job::cancelled(&job.and_then(|job| job.check().err()).unwrap_or(Cancelled { done: Vec::new(), midway: None })),
         Unmade::Engine(Failure::Storyboard { errors, warnings }) => storyboard_errors(&errors, &warnings),
-        // Its own class, so that another voice can be offered.
         Unmade::Engine(Failure::Narrator { why, failed }) => {
-            let count = failed.len();
-            Reply::Done { code: code::FAILED, text: wrap::clean(&format!("{what}: the narrator could not record it ({why}).")), data: json!({ "narrator_failed": true, "lines": count }) }
+            let why = wrap::clean(&format!("{what}: the narrator could not record it ({why})."));
+            Reply::Done { code: code::FAILED, text: why.clone(), data: json!({ "narrator_failed": true, "lines": failed.len(), "why": why }) }
         }
         Unmade::Engine(failure) => failed(wrap::clean(&format!("{what}: {failure}"))),
         Unmade::Other(why) => failed(why),
@@ -115,8 +117,9 @@ pub fn preview(made: Result<Preview, Unmade>, job: Option<&Job>) -> Reply {
     }
 }
 
-/// `video render`: the film, or why there is none. `voice` is what is to be said of the voice.
-pub fn render(films: &Films, made: Result<Made, Unmade>, voice: Option<&str>, job: &Job) -> Reply {
+/// `video render`: the film, or why there is none. `voice` is the one that was to read it: when
+/// that was Gemini and it could not, the answer offers this computer's (`try_voice`).
+pub fn render(films: &Films, made: Result<Made, Unmade>, voice: &Voice, job: &Job) -> Reply {
     match made {
         Ok(made) => {
             let film = &made.film;
@@ -129,14 +132,20 @@ pub fn render(films: &Films, made: Result<Made, Unmade>, voice: Option<&str>, jo
                 text.push_str("\nIt replaces the earlier film of the same thing.");
                 data["replaced"] = json!(made.replaced.iter().map(|film| &film.id).collect::<Vec<_>>());
             }
-            let notes: Vec<&str> = voice.into_iter().chain(made.notes.iter().map(String::as_str)).collect();
+            let notes: Vec<String> = voice.not_gemini.iter().map(ToString::to_string).chain(made.notes).collect();
             for note in &notes {
                 text.push_str(&format!("\nNote: {note}"));
             }
             data["notes"] = json!(notes);
             Reply::ok(wrap::clean(&text), data)
         }
-        Err(why) => unmade("The film could not be made", why, Some(job)),
+        Err(why) => match unmade("The film could not be made", why, Some(job)) {
+            Reply::Done { code, text, mut data } if data["narrator_failed"] == true && matches!(voice.tts, Tts::Gemini { .. }) => {
+                data["try_voice"] = json!(Reader::System);
+                Reply::Done { code, text: format!("{text}\nTo make it with this computer's voice, add --voice system."), data }
+            }
+            reply => reply,
+        },
     }
 }
 
@@ -204,6 +213,7 @@ mod tests {
     use crate::video::Render;
     use crate::video::films::{Length, Subject};
     use crate::video::stand_in::StandIn;
+    use crate::video::voice::{NotGemini, choose};
 
     fn parts(reply: Reply) -> (i32, String, Value) {
         match reply {
@@ -236,7 +246,7 @@ mod tests {
     fn a_check_says_what_is_there_and_fetches_nothing() {
         let stand_in = StandIn::new();
         let root = tempfile::tempdir().unwrap();
-        let (code, text, data) = parts(check(root.path(), &stand_in.env));
+        let (code, text, data) = parts(check(root.path(), &stand_in.env, false));
         assert_eq!(code, 0);
         assert_eq!(
             text,
@@ -246,11 +256,11 @@ mod tests {
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 
         stand_in.set_up(root.path());
-        let (_, text, data) = parts(check(root.path(), &stand_in.env));
-        assert_eq!(text, "Node.js: 22.20.0, ready.\nFilm engine: v0.8.0, ready.\nffmpeg: ready.\nGemini key: not set.");
-        assert_eq!(data["ready"], json!(true));
+        let (_, text, data) = parts(check(root.path(), &stand_in.env, true));
+        assert_eq!(text, "Node.js: 22.20.0, ready.\nFilm engine: v0.8.0, ready.\nffmpeg: ready.\nGemini key: set.");
+        assert_eq!((&data["ready"], &data["key"]), (&json!(true), &json!("set")));
         let nothing = HashMap::from([("PATH".to_string(), String::new())]);
-        let (code, text, _) = parts(check(root.path(), &nothing));
+        let (code, text, _) = parts(check(root.path(), &nothing, false));
         assert!(code == 0 && text.starts_with("Node.js: missing; films need 20.9 or newer. Install it from nodejs.org, then restart Glasscode.\n"), "{text}");
     }
 
@@ -284,20 +294,28 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let films = Films::at(root.path());
         let made = Made { film: film("f-2", SubjectKind::Topic, "t"), path: films.film("f-2"), replaced: vec![film("f-1", SubjectKind::Topic, "t")], notes: vec!["runs 65 s".into()] };
-        let (code, text, data) = parts(render(&films, Ok(made), Some("This computer's voice reads it."), &Job::new()));
+        let (code, text, data) = parts(render(&films, Ok(made), &choose(Some(Reader::Gemini), Reader::Gemini, None, false), &Job::new()));
         let path = films.film("f-2");
-        assert_eq!((code, text), (0, format!("Film ready: “The cache that lied”, 1:05, 4.2 MB.\nId: f-2\nFile: {}\nIt replaces the earlier film of the same thing.\nNote: This computer's voice reads it.\nNote: runs 65 s", path.display())));
+        assert_eq!((code, text), (0, format!("Film ready: “The cache that lied”, 1:05, 4.2 MB.\nId: f-2\nFile: {}\nIt replaces the earlier film of the same thing.\nNote: {}\nNote: runs 65 s", path.display(), NotGemini::NoKey)));
         for (field, value) in [("id", json!("f-2")), ("title", json!("The cache that lied")), ("seconds", json!(65.04)), ("bytes", json!(4_185_118)), ("path", json!(path)), ("picture", Value::Null), ("replaced", json!(["f-1"]))] {
             assert_eq!(data[field], value, "{field}");
         }
 
         let job = Job::new();
-        let why = |why: Unmade| parts(render(&films, Err(why), None, &job));
+        let system = choose(None, Reader::System, None, false);
+        let why = |why: Unmade| parts(render(&films, Err(why), &system, &job));
         assert_eq!(why(Unmade::Other("There is no x.".into())).1, "There is no x.");
-        let narrator = Failure::Narrator { why: "429 quota".into(), failed: vec![crate::video::Unrecorded { text: "Hello.".into(), why: "429 quota".into() }] };
-        assert_eq!(why(Unmade::Engine(narrator)), (1, "The film could not be made: the narrator could not record it (429 quota).".into(), json!({ "narrator_failed": true, "lines": 1 })));
+        let narrator = || Unmade::Engine(Failure::Narrator { why: "429 quota".into(), failed: vec![crate::video::Unrecorded { text: "Hello.".into(), why: "429 quota".into() }] });
+        let reason = "The film could not be made: the narrator could not record it (429 quota).";
+        assert_eq!(why(narrator()), (1, reason.into(), json!({ "narrator_failed": true, "lines": 1, "why": reason })), "this computer's voice is not offered in its own place");
+        let gemini = choose(None, Reader::Gemini, Some("a-key".into()), false);
+        let (code, text, data) = parts(render(&films, Err(narrator()), &gemini, &job));
+        assert_eq!((code, text), (1, format!("{reason}\nTo make it with this computer's voice, add --voice system.")));
+        assert_eq!(data, json!({ "narrator_failed": true, "lines": 1, "why": reason, "try_voice": "system" }));
+        // No other failure is the narrator's.
+        assert!(parts(render(&films, Err(Unmade::Engine(Failure::Refused("no font".into()))), &gemini, &job)).2["try_voice"].is_null());
         job.cancel();
-        let (code, text, data) = parts(render(&films, Err(Unmade::Stopped), None, &job));
+        let (code, text, data) = parts(render(&films, Err(Unmade::Stopped), &gemini, &job));
         assert_eq!((code, text.as_str(), data["status"].clone()), (1, "Cancelled as asked: nothing was done.", json!("cancelled")));
         // Read as the engine answers it: the fields the reply is made of are there.
         let _: Render = serde_json::from_value(json!({ "out": "f", "seconds": 1.0, "bytes": 2, "backend": "silent" })).unwrap();

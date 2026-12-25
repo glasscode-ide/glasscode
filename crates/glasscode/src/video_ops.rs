@@ -11,11 +11,11 @@ use glasscode_core::caller::Caller as Channel;
 use glasscode_core::control::{Kind, Reply};
 use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::ops::{self, Op, World};
-use glasscode_core::video::answers::told;
+use glasscode_core::video::answers::{self, told};
 use glasscode_core::video::films::{Film, Films, Filter};
 use glasscode_core::video::make::{self, About, Order, Source, Stranger};
 use glasscode_core::video::storyboard::Place;
-use glasscode_core::video::{Tts, answers};
+use glasscode_core::video::voice::{self, Reader};
 use glasscode_core::{gate, paths};
 use gpui::{AppContext as _, Context};
 use serde_json::json;
@@ -81,8 +81,8 @@ pub struct Sheet {
 pub struct Failure {
     pub session: Option<String>,
     pub why: String,
-    /// The narrator could not read it: another voice still may.
-    pub narrator: bool,
+    /// Gemini could not read it, and this computer's voice still may: the tab offers it.
+    pub try_system: bool,
 }
 
 impl VideoState {
@@ -107,7 +107,9 @@ impl VideoState {
             // The person, or whoever asked for it, stopped it: nothing went wrong.
             (None, Reply::Done { data, .. }) if data["status"] == "cancelled" => {}
             (None, Reply::Done { text, data, .. }) => {
-                self.failed.insert(making.storyboard, Failure { session: making.session, why: text.clone(), narrator: data["narrator_failed"] == true });
+                // Without the words for the command line, when there are some.
+                let why = data["why"].as_str().unwrap_or(text).to_string();
+                self.failed.insert(making.storyboard, Failure { session: making.session, why, try_system: data["try_voice"] == Reader::System.key() });
             }
             (None, Reply::Waiting { .. }) => {}
         }
@@ -224,7 +226,7 @@ fn video_make(_: &mut Workspace, _: &Caller, _: &Op) -> Planned {
 
 fn video_check(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
     let env = ws.env.clone();
-    read_later(move || answers::check(&paths::root(), &env))
+    read_later(move || answers::check(&paths::root(), &env, voice::key().is_some()))
 }
 
 fn video_guide(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
@@ -235,8 +237,9 @@ fn video_guide(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
 fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
     let (env, person) = (ws.env.clone(), ws.caller_is_person(caller));
+    let tts = ws.state.film_defaults.voice.to_look();
     read_later(move || match asked.find() {
-        Ok(source) => told(person, answers::lint(&paths::root(), &env, &source, &Tts::System)),
+        Ok(source) => told(person, answers::lint(&paths::root(), &env, &source, &tts)),
         Err(why) => failed(why),
     })
 }
@@ -244,6 +247,7 @@ fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
 fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
     let at = make::seconds(op.text("at")).map_err(usage)?;
+    let tts = ws.state.film_defaults.voice.to_look();
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
     let planned = plan(Kind::Board, format!("draw the contact sheet of {}", short(&asked.path)), {
         let asked = asked.clone();
@@ -252,7 +256,7 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             let task = cx.background_spawn(async move {
                 let drawn = asked.find().map_err(make::Unmade::from).and_then(|source| {
                     // It hears nothing: the voice only settles how long the lines take.
-                    let sheet = make::preview(&paths::root(), &env, &source, &at, &Tts::System, job.as_deref())?;
+                    let sheet = make::preview(&paths::root(), &env, &source, &at, &tts, job.as_deref())?;
                     Ok((source.storyboard, sheet))
                 });
                 let sheet = drawn.as_ref().ok().map(|(storyboard, sheet)| Sheet { storyboard: storyboard.clone(), path: sheet.out.clone(), seconds: sheet.seconds });
@@ -276,7 +280,7 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
 
 fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
-    let voice = make::voice_for(op.text("voice")).map_err(usage)?;
+    let (asked_voice, default) = (Reader::asked(op.text("voice")).map_err(usage)?, ws.state.film_defaults.voice);
     let draft = op.on("draft");
     let about = about(ws, caller, &asked.path);
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
@@ -290,10 +294,11 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             ws.watch_film(number, cx);
             let task = cx.background_spawn(async move {
                 let root = paths::root();
-                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts, about }, &job));
+                let voice = voice::for_film(asked_voice, default, about.project.as_deref());
+                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts.clone(), about }, &job));
                 let film = made.as_ref().ok().map(|made| (made.film.id.clone(), made.replaced.iter().map(|film| film.id.clone()).collect()));
                 let title = made.as_ref().ok().map(|made| made.film.title.clone());
-                (film, title, answers::render(&Films::at(&root), made, voice.note.as_deref(), &job))
+                (film, title, answers::render(&Films::at(&root), made, &voice, &job))
             });
             cx.spawn(async move |this, cx| {
                 let (film, title, reply) = task.await;
@@ -420,9 +425,10 @@ mod tests {
         assert_eq!(state.making[0].progress.as_ref().map(|progress| progress.text.as_str()), Some("drawing the film, 41%"));
 
         // It failed, by the narrator; tried again, that is forgotten.
-        state.end(first, None, &Reply::Done { code: 1, text: "The narrator could not record it.".into(), data: json!({ "narrator_failed": true }) });
+        let why = "The narrator could not record it.";
+        state.end(first, None, &Reply::Done { code: 1, text: format!("{why}\nadd --voice system."), data: json!({ "narrator_failed": true, "why": why, "try_voice": "system" }) });
         let failure = &state.failed[&storyboard];
-        assert!(!state.is_making(first) && failure.narrator && failure.session.as_deref() == Some("s-1") && failure.why.contains("narrator"));
+        assert!(!state.is_making(first) && failure.try_system && failure.session.as_deref() == Some("s-1") && failure.why == why);
         let second = state.begin(storyboard.clone(), Some("s-1".into()), Job::new());
         assert!(state.failed.is_empty() && first != second);
 
@@ -440,7 +446,7 @@ mod tests {
         // One that was refused while another of the same storyboard waited: that one came out.
         let (waits, refused) = (state.begin(storyboard.clone(), None, Job::new()), state.begin(storyboard.clone(), None, Job::new()));
         state.end(refused, None, &Reply::fail(1, "A film of this session waits for its turn already."));
-        assert_eq!(state.failed.len(), 1);
+        assert!(state.failed.len() == 1 && !state.failed[&storyboard].try_system && state.failed[&storyboard].why.starts_with("A film of this session waits"));
         state.end(waits, Some(&made("d", &["b", "c"])), &Reply::ok("Film ready.", json!({})));
         assert!(state.failed.is_empty() && state.ready == ["d"]);
     }

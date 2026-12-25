@@ -262,6 +262,10 @@ pub struct State {
     /// Smaller choices from Settings (editor, asking before closing).
     #[serde(default)]
     pub prefs: crate::prefs::Prefs,
+    /// How films are made unless the person says otherwise (the Gemini key is in the keychain,
+    /// not here).
+    #[serde(default, deserialize_with = "lenient")]
+    pub film_defaults: crate::video::voice::FilmDefaults,
     /// What agents may do with the `glasscode` command (Settings › Permissions).
     #[serde(default, deserialize_with = "lenient")]
     pub agents: crate::control::AgentSettings,

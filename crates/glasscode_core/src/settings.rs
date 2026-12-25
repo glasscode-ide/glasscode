@@ -9,9 +9,11 @@
 //!   person asks first (the gate's `Settings` rule decides; this tier says it is not free).
 //! - **PersonOnly**: the gate itself (the 13 rules, programs outside Glasscode, the skill, the log
 //!   of what agents did), the manager's switch, what runs a program (the editor), and what acts
-//!   outward by itself (autofix, auto-review, moving tickets, the update channel). Refused for
+//!   outward by itself (autofix, auto-review, moving tickets, the update channel, a narrator that
+//!   gets a film's script). Refused for
 //!   every caller but the person in the app, with the section that has it.
-//! - **Secret**: never returned and never set (the Linear key; account credentials have no key).
+//! - **Secret**: never returned and never set (the Linear key, the Gemini key; account credentials
+//!   have no key).
 //!
 //! This binds callers confined to the op surface (the manager's brain, the phone, voice). A
 //! session with a shell can still edit `state.json` itself; for sessions the walls are the agent's
@@ -244,6 +246,14 @@ pub static SETTINGS: &[Setting] = &[
     setting("projects.delete_branch", Type::Switch, Ask, "Git and projects", "also delete the local branch when removing a worktree", |s| json!(!s.prefs.keep_branch_on_remove), |s, v| s.prefs.keep_branch_on_remove = !switch(v)),
     // Integrations
     setting("integrations.linear_key", Type::Text, Secret, "Integrations", "the Linear API key", |_| Value::Null, |_, _| {}),
+    setting("integrations.gemini_key", Type::Text, Secret, "Integrations", "the Gemini key that reads films aloud", |_| Value::Null, |_, _| {}),
+    // It says whether a film's script goes to Google when nobody names a voice.
+    setting("films.voice", Type::Choice(&["gemini", "system", "none"]), PersonOnly, "Integrations", "who reads films: gemini (this computer's voice until there is a key), system (this computer's voice) or none", |s| to(s.film_defaults.voice), |s, v| s.film_defaults.voice = from(v)),
+    setting("films.narrator", Type::Choice(&["sarcastic", "documentary", "noir", "hype", "corporate", "bedtime", "plain"]), Ask, "Integrations", "how the narrator of a film speaks", |s| to(s.film_defaults.narrator), |s, v| s.film_defaults.narrator = from(v)),
+    setting("films.length", Type::Choice(&["quick", "standard", "long", "walkthrough"]), Ask, "Integrations", "how long films are", |s| to(s.film_defaults.length), |s, v| s.film_defaults.length = from(v)),
+    setting("films.captions", Type::Switch, Ask, "Integrations", "write the narrator's words in the picture", |s| json!(!s.film_defaults.captions_off), |s, v| s.film_defaults.captions_off = !switch(v)),
+    setting("films.music", Type::Switch, Ask, "Integrations", "music in films", |s| json!(!s.film_defaults.music_off), |s, v| s.film_defaults.music_off = !switch(v)),
+    setting("films.storyboard_first", Type::Switch, Ask, "Integrations", "show the storyboard before the film is made", |s| json!(s.film_defaults.storyboard_first), |s, v| s.film_defaults.storyboard_first = switch(v)),
     // Automation: what acts outward by itself is the person's.
     setting("automation.fix_ci", Type::Switch, PersonOnly, "Automation", "ask the agent to fix failing CI", |s| json!(!s.ci_autofix_off), |s, v| s.ci_autofix_off = !switch(v)),
     setting("automation.fix_conflicts", Type::Switch, PersonOnly, "Automation", "ask the agent to fix merge conflicts", |s| json!(!s.conflict_autofix_off), |s, v| s.conflict_autofix_off = !switch(v)),
@@ -318,10 +328,12 @@ mod tests {
 
     #[test]
     fn secrets_are_never_given_or_set() {
-        let key = find("integrations.linear_key").unwrap();
-        assert_eq!(key.get(&State::default()), json!("(secret)"));
-        assert!(key.set(&mut State::default(), &json!("lin_api_x")).is_err());
-        assert_eq!(all(&State::default())["integrations.linear_key"], json!("(secret)"));
+        for (name, value) in [("integrations.linear_key", "lin_api_x"), ("integrations.gemini_key", "AIza-x")] {
+            let key = find(name).unwrap();
+            assert_eq!(key.get(&State::default()), json!("(secret)"));
+            assert!(key.set(&mut State::default(), &json!(value)).is_err());
+            assert_eq!(all(&State::default())[name], json!("(secret)"));
+        }
     }
 
     /// The manager (any caller that is not the person) sets no key of the gate, of what runs a

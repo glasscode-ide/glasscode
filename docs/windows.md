@@ -181,6 +181,7 @@ on the owner's Windows machine are still to come.
 | The `glasscode` command | `.glasscode\bin\glasscode.exe` |
 | The agent browser's profile and MCP config | `.glasscode\browser` |
 | The Linear key | Windows Credential Manager, generic credential `Glasscode Linear/api-key` |
+| The Gemini key of Show me how | Windows Credential Manager, generic credential `Glasscode Gemini/api-key` |
 | The manager's feature switches | `.glasscode\authority\engine.json` |
 | The journal, a file per UTC day (30 kept) | `.glasscode\journal` |
 | The project memory (a git repository) | `.glasscode\memory` |

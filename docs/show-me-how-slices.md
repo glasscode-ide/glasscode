@@ -127,7 +127,7 @@ Status: done (df8f6d3), with the fixes from the review of S1 before it (aed9710)
 
 ## S4. The key and the voice
 
-Status: not started
+Status: done. Core 1278 passed, app 399, CLI 8, none failed. Not checked: the card has not been seen on screen, the check of a key ran only against a stand-in on this computer and never against Google, and no film was read by Gemini. No new code for Unix, and nothing compiled there. Narrator, length, captions, music and "storyboard first" are saved and shown but not read yet: S6 and S7 read the first four, S9 the last.
 
 **Design:** D6.5.
 

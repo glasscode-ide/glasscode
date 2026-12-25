@@ -3949,10 +3949,10 @@ mod tests {
         for read in ["reads::git_", "reads::file_", "reads::pr_", "reads::ci_", "reads::review_"] {
             assert!(!v2.contains(read), "ops_v2 calls {read} on the main thread");
         }
-        // And the films': the list, the storyboard's file and the engine.
+        // And the films': the list, the storyboard's file, the engine, and the key in the keychain.
         let films = include_str!("video_ops.rs");
         let films = main_thread(&films[films.find("\nfn video_make(").unwrap()..films.find("#[cfg(test)]\nmod tests").unwrap()]);
-        for call in ["answers::", "make::preview(", "make::render(", "make::look_from(", "work::", "storyboard::", "Films::", "films.", "asked.find(", "digest::"] {
+        for call in ["answers::", "make::preview(", "make::render(", "make::look_from(", "work::", "storyboard::", "Films::", "films.", "asked.find(", "digest::", "voice::key(", "voice::for_film(", "voice::stays_here("] {
             assert!(!films.contains(call), "video_ops calls {call} on the main thread");
         }
         // And the scan sees what it looks for: a call outside those is found.

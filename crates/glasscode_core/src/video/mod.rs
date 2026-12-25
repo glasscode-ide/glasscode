@@ -3,7 +3,8 @@
 //! one call per command, and what each answers. [`engine`] gets it onto this computer, [`proc`]
 //! runs it. [`storyboard`] says which file a command may name, [`work`] is the folder the engine
 //! gets it in, [`make`] draws and films it, [`films`] keeps the films, [`guide`] is what the agent
-//! that writes one follows, and [`digest`] is what that agent is told about a session.
+//! that writes one follows, and [`digest`] is what that agent is told about a session. [`voice`]
+//! says who reads a film, and keeps the key of the narrator that needs one.
 //!
 //! The engine is a Node.js program that prints one JSON line per command. Nothing outside this
 //! module knows its flags or its fields, so that it can be replaced.
@@ -18,6 +19,7 @@ pub mod guide;
 pub mod make;
 pub mod proc;
 pub mod storyboard;
+pub mod voice;
 pub mod work;
 
 use std::collections::HashMap;
