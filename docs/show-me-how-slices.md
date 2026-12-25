@@ -110,7 +110,7 @@ Status: done. Core 1214 passed, app 392 passed, none failed; the whole render ra
 
 ## S3. Long jobs from the command line
 
-Status: not started
+Status: done (df8f6d3), with the fixes from the review of S1 before it (aed9710). Core 1241 passed, app 395, CLI 8, none failed. Tried against a stand-in app on the real named pipe, and Ctrl-C by hand; not yet against the running app (the Screen step waits for the fixes to S2). The Unix code is not compiled.
 
 **Design:** D6.6, "The CLI and long jobs".
 
