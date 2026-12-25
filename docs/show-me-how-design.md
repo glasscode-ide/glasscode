@@ -1,0 +1,317 @@
+# Show me how: a narrated cartoon of a session, a pull request or a topic
+
+| | |
+|---|---|
+| Status | Design, approved in outline by the owner on 2026-12-25. Not built. |
+| Plan | `docs/show-me-how-slices.md` |
+| Base | `main` at `0faa98a` |
+| Engine | [show-me-how](https://github.com/ShahriarBijoy/show-me-how) `v0.8.0` (MIT), unchanged |
+
+## 1. Intent
+
+At any moment the person can ask Glasscode to show them how something works or what happened:
+what a session did, what a pull request changes, or any topic in the code.
+They get a cartoon, from half a minute to five minutes long, in which a mascot acts the idea out and a narrator tells it.
+
+Today this is the show-me-how plugin for Claude Code and Codex.
+Here it is a feature of Glasscode with a place of its own: a tab to make a film, a page that keeps the films, and commands for the terminal and for agents.
+It works on Windows and on macOS, for Claude and for Codex sessions, and nobody installs a plugin.
+
+Who it is for: the person coming back to a session after three days, the reviewer with ten minutes, the teammate who joins next week, and anyone who takes in a picture faster than a page.
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals**
+
+1. From any session, one menu item opens a tab where the person says what to explain, picks a length, and gets a film.
+2. "What did this session do" works for a session that is busy, idle, closed or very long, without touching that session.
+3. Every film ever made is found again on one page, whatever happened to its session.
+4. The same from the command line, for a person and for an agent.
+5. Nothing to install by hand except Node.js, and Glasscode says so plainly when it is missing.
+6. The agent never sees the narrator's key.
+7. Glasscode talks to the engine through one narrow contract (section 5), so the engine can later be replaced by a Rust one.
+
+**Non-goals for this version**
+
+- Playing the video inside Glasscode's window. It opens in the system's player.
+- The plugin's comics (`explain`, `write-doc`, `pr-review`) and its image-model backends.
+- The Linux server (`glasscoded`), server sessions, and the glasses app.
+- A port of the engine to Rust, and bundling Node.js, ffmpeg or the engine in the installer.
+
+**Anti-goals** (the feature has failed if any of these is true, even when films come out)
+
+- The app is slower, larger at rest, or slower to start. No engine process exists unless a film is being made, and a render redraws the window only when its progress changes.
+- A film session asks the person to approve `node`, `npm` or `glasscode video` commands on their own project.
+- Any GPL or LGPL file is in Glasscode's bundle.
+- A film says something about the code that is not true. A joke may exaggerate a feeling, never a behaviour, a number or a name.
+- The original session is changed, slowed or filled up because a film was made about it.
+
+## 3. Constraints found in the code
+
+- No Node.js, ffmpeg, webview or video playback in Glasscode. Chat shows pictures; GPUI's `img()` takes a file path.
+- External programs start from a background task, never in a click handler or a draw (`docs/architecture.md`).
+- Operating-system calls live in `glasscode_core::sys`, the same function in `unix.rs` and `windows.rs`. macOS keeps behaving as it does.
+- Claude sessions get Glasscode's plugin through `--plugin-dir`, with `Bash(glasscode:*)` allowed. Codex sessions get instruction text.
+- With session profiles on, a session writes only inside its worktree and cannot read `~/.claude`, `~/.codex` or most of `~/.glasscode`. So the app runs the engine, and whatever an agent must read is put in its worktree.
+- A centre tab exists only while a session of its worktree is on screen and is not kept over a restart (`shell.rs` `CenterTab`, `session_view.rs` `sync_tabs`).
+- The sidebar "…" menu belongs to a worktree; the session header's "…" menu has the session.
+- A long op has progress and cancel only when it runs detached, and today only the MCP server detaches (`mcp.rs` `LONG`). A typed `glasscode` command blocks silently.
+- A session started by anyone but the person is marked Automation for life, and falls in the gate's automation column (`control_mark_driven`, `gate/mod.rs` `decide`).
+- New entries under `~/.glasscode` need a `LAYOUT` row; new controls need rows in `capabilities.rs`; new ops need goldens. No new crate and no change in `vendor/`.
+
+## 4. Approaches
+
+### 4.1 The engine
+
+- **A. Fetch the existing Node engine on first use (chosen by the owner).** All of show-me-how is reused and there is one codebase. It needs Node.js 20.9 or newer and a first-use download. A process that exists only while a film renders costs the app nothing at rest.
+- **B. Port the engine to Rust.** Nothing to fetch, but a rewrite of about 400 KB of drawing, puppet, audio and timeline code while the engine is at 0.8, new crates, and still an H.264 encoder to find.
+- **C. Bundle Node.js, the engine and ffmpeg.** Works offline, but puts GPL and LGPL files in the bundle and a running `node.exe` in the folder the Windows self-update overwrites.
+
+Tried on 2026-12-25 on Windows 11 with Node 22: v0.8.0 fetched, `npm ci` ran, and the example storyboard rendered to a 65-second film in 33 s without a voice and in 49 s with the Windows voice.
+
+### 4.2 Where it lives
+
+- **A. A tab beside the session, plus a Films page in the rail (chosen by the owner).** The tab keeps the session, its diff and its files in sight while the film is made; the page keeps films after the tab is gone.
+- **B. A rail page only.** Making a film about a session would take the person away from that session.
+- **C. A fifth tab in the right panel.** It is 300 to 760 px wide, wraps, and can be hidden.
+- **D. A dialog.** The wrong place to wait minutes for a render, and nowhere to look at a contact sheet.
+
+### 4.3 Who writes a film about a session
+
+- **A. A fresh session in the same worktree, reading a digest Glasscode writes (chosen).** It leaves the original alone, works when the original is busy, closed or stuck at a menu, works the same for Claude and Codex, and costs a small, bounded context. Hand off's "New tab" already starts a session this way.
+- **B. The same session.** It has the reasons in its context, but the storyboard work is added to a context that may already hold 300k tokens, a message sent mid-task is mixed into the work, and a closed session cannot be asked.
+- **C. A headless run.** It has no tools, so it cannot lint, look at the contact sheet and fix it, which is where the engine's quality comes from.
+
+## 5. The contract between Glasscode and the engine
+
+Glasscode knows the engine only as what this section lists.
+Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text); success is the `ok` field and a failure carries `stderr` in that line. An unknown command exits 2 with no JSON, which is a failure too.
+
+| Command | Out |
+|---|---|
+| `check --cwd DIR` | `ok`, `ffmpeg`, `install`, `voice`, `backend`, `needsKey` |
+| `catalog` | text: every act, prop, mood and sound |
+| `lint --storyboard S` | `ok`, `errors`, `warnings` |
+| `preview --storyboard S --scratch DIR --out sheet.png [--at t,t] --cwd DIR` | the contact sheet, `seconds`, `times`, `notes` |
+| `render --storyboard S --scratch DIR --out film.mp4 [--draft] --cwd DIR` | `ok`, `out`, `seconds`, `bytes`, `notes`, `warnings`, `failed`, `estimatedUsd`; progress as `NN% ` on stderr, separated by carriage returns |
+
+- `check`, `preview` and `render` take `--tts gemini-api|system|silent`. The app passes it on every call.
+- The engine looks for ffmpeg in `FFMPEG_PATH` first. The app always sets it (6.3).
+- `scripts/work.mjs start|clean`, `scripts/slug.mjs`, and the files `skills/video/references/comedy.md`, `storyboard.md` and `example.storyboard.json` belong to the contract as well.
+- A storyboard's `length` is 10 to 300 seconds.
+
+## 6. How it works
+
+### 6.1 The tab
+
+```
+[✳ hometask] [▶ Show me how ×]  +
+┌──────────────────────────────────────────────────────────┐
+│ Explain   (This session) (This pull request) (A topic)   │
+│ ┌──────────────────────────────────────────────────────┐ │
+│ │ what did we change in the checker, and why?          │ │
+│ └──────────────────────────────────────────────────────┘ │
+│ Length  Quick · Standard · Long · Walkthrough            │
+│ Narrator  Sarcastic ▾    Voice  Gemini ▾    Agent Claude ▾│
+│ ☐ Show me the storyboard first               [ Make ]    │
+│──────────────────────────────────────────────────────────│
+│ Writing the storyboard…  step 2 of 4      See it working │
+│ [contact sheet, then the film's picture]                 │
+│ The cache that lied · 1:07 · 3.1 MB                      │
+│ Play · Show in folder · Copy path · Save a copy…         │
+│ Change something: [ make the ending shorter          ]   │
+└──────────────────────────────────────────────────────────┘
+```
+
+- A new kind of centre tab, `CenterTab::Video`, modelled on the file tab. One per worktree; opening it again brings it to the front.
+- **Explain.** "This session" is the session the tab was opened from; it is hidden when the tab was opened from a worktree without one, where "This branch" takes its place. "This pull request" shows when the worktree has one. "A topic" is always there. The text field is optional for a session or a pull request, and narrows the film when filled.
+- **Length.** Quick 30 s, Standard 60 s, Long 120 s, Walkthrough up to 300 s. A Walkthrough the agent cannot fit in 300 s becomes chapters (6.9).
+- **Narrator** is the engine's tone: sarcastic, documentary, noir, hype, corporate, bedtime, plain.
+- **Make** starts the film session (6.4). From then on the lower half shows the film's state: setting up, writing the storyboard, the contact sheet, recording and rendering with a meter, ready, or failed with the reason. "See it working" goes to the film session.
+- **Change something** sends the text to the film session through the delivery queue (`ci_fix.rs` `queue_delivery`), never by typing straight into the terminal.
+- The tab's fields and its film are held per worktree in memory. The film itself is in the index (6.6), so closing the tab loses nothing.
+
+**Ways to open it**
+
+- "Show me how…" in the sidebar row's "…" menu (worktree and session rows) and in the session header's "…" menu.
+- ▶ on every row of the Pull requests page and "Explain with a video" in the Pull request tab: these start the film at once with the saved defaults and open the tab on its progress.
+- "Show me how…" in Jump, and a row "Show me how: <typed text>" when the typed text matches nothing else.
+- `glasscode video make` (6.7), which is also how an agent does it when asked in plain words.
+
+### 6.2 The Films page
+
+A sixth view in the rail, "Films", after Pull requests.
+
+```
+Films                                   [ Search ]  All projects ▾
+┌────────────┐ ┌────────────┐ ┌────────────┐
+│  picture   │ │  picture   │ │  picture   │
+│ The cache  │ │ PR #412    │ │ Catch up:  │
+│ that lied  │ │ 1:32       │ │ hometask   │
+│ 1:07 · shop│ │ shop       │ │ 0:58       │
+└────────────┘ └────────────┘ └────────────┘
+```
+
+- Every film on this machine, newest first, with its picture, title, length, project, subject and date. A film being made shows its progress and a Cancel.
+- A card: Play, Show in folder, Copy path, Save a copy…, Open its session (when it still exists), Delete….
+- "Make a film…" opens the tab in the session last shown.
+- An empty page says what the feature does and where to start one.
+
+### 6.3 First use and the engine
+
+Before the first film, on a background task, with its state shown in the tab:
+
+1. **Node.js.** Find `node` in the login environment (`agents::resolve_program`) and read its version. Missing or older than 20.9: "Films need Node.js 20.9 or newer" with a link to nodejs.org, and stop.
+2. **Engine.** If `~/.glasscode/show-me-how/engine/` does not hold the pinned version: download the tag's tarball, check its SHA-256, unpack it with the system's `tar`, and run `npm ci --omit=dev` as `node <npm-cli.js>`. Work in a `.part` folder and rename at the end; a stamp file names the version. The pin is a constant in `glasscode_core`.
+3. **ffmpeg.** Use the `ffmpeg` on the person's PATH when it can write H.264; otherwise `npm install ffmpeg-static` into `~/.glasscode/show-me-how/ffmpeg/` after saying "Fetching ffmpeg, once, about 80 MB". The app passes the one it chose as `FFMPEG_PATH` on every call, so the engine never looks in `~/.show-me-how/`, which a session could write.
+4. **Voice.** If no Gemini key is saved, the tab shows the key card of 6.5 with a "Skip, use this computer's voice" button.
+
+`~/.glasscode/show-me-how/` is classed Authority, as `voice` is: the code in it runs with the key in its environment, so no session may change it.
+
+### 6.4 The film session
+
+Glasscode starts an ordinary interactive session, marked as a film session (a new saved field naming its film), with a first prompt and a brief file.
+
+| Subject | Worktree | The brief holds |
+|---|---|---|
+| A session | the same worktree as that session | the digest of 6.8 |
+| A pull request | `video/<n>`, at the pushed head, push disabled (a twin of `git::checkout_review`) | title, body, author, files, and where the diff is |
+| A topic | the worktree the tab was opened in | the topic text |
+| A branch (no session) | that worktree | commits and diff since the base branch |
+
+- The app picks the slug (`session-<id8>`, `pr-<n>`, or the engine's `slug.mjs` of the topic), runs `work.mjs start`, and writes `brief.md` into `<worktree>/.show-me-how/<slug>-video/`, kept out of git with `git::exclude`. Nothing an agent must read lies outside its worktree.
+- The first prompt is short: the subject, the length in seconds, the tone, the brief's path, the storyboard's path, and "run `glasscode video guide` and follow it". It travels as a command-line argument, so the brief is never in it.
+- Claude also gets a second skill in Glasscode's plugin, `skills/show-me-how/SKILL.md`, and Codex a line in its instructions. Both say: to make a film, or when the person asks for a video of something, run `glasscode video make`; inside a film session, follow `glasscode video guide`.
+- The agent defaults to the source session's agent and account, and the person can change it in the tab.
+- **Trust.** A film session about a quarantined session is quarantined before it starts (`control_mark_quarantined`), and a film about a stranger's pull request is quarantined as a review of it is (`control_quarantine_for`).
+- The film session stays until the person closes it. Its scratch folder is cleaned (`work.mjs clean`) when the film is deleted, when its session is closed, or when its worktree is removed, whichever comes first.
+
+`glasscode video guide` prints Glasscode's own steps, then the engine's `comedy.md`, `storyboard.md` and example, then its catalog. The steps:
+
+1. Read the brief. Write down the one sentence a viewer must repeat, three to six facts each with the file, line or commit that proves it, the physical metaphor, and the gotcha. Nothing goes in the script that is not on that list.
+2. Write the storyboard, with `"length"` as given.
+3. `glasscode video lint <storyboard>` until it is clean.
+4. `glasscode video preview <storyboard>`, open the sheet, and fix what does not read. At most three full sheets.
+5. `glasscode video render <storyboard>`.
+6. End with the sentence the film teaches and the sources, one per line.
+
+### 6.5 The narrator and the key
+
+- One Gemini key for the whole app, kept in the system keychain (`core::keychain`, service "Glasscode Gemini"), never in a file. The uninstall list in `portability.rs` learns the service.
+- A card in Settings, "Show me how", and the same card inside the tab on first use: "1. Make a free key" (opens aistudio.google.com/apikey), "2. Paste it here" (a masked field). Save calls Gemini once with the key and keeps it only if it answers, as the Linear card does. Saved state reads "saved", with Remove.
+- The card also holds the defaults: voice, narrator, length, captions, music, and "Show me the storyboard first".
+- `glasscode settings` lists the key as a secret; no command sets or prints it.
+- The app passes the key to the engine process as `GEMINI_API_KEY` in that process's environment only. The engine's environment is the login environment without `GEMINI_API_KEY`, `OPENROUTER_API_KEY` and `SHOW_ME_HOW_GEMINI_KEY`, so a key from the person's shell is never used.
+- Voices offered: Gemini (greyed out without a key), this computer's voice, none (text and music). Without a key the default is this computer's voice.
+- **What leaves the machine.** With the Gemini voice, the narration lines of the storyboard go to Google. Nothing else does. A project marked `local_only` never uses Gemini: its films use this computer's voice, and the tab says why.
+- When the narrator cannot record (no network, the day's free requests used up), no film is written; the tab says why and offers "Make it with this computer's voice".
+- The repo's own `show-me-how.md` (mascot, font, colours) is honoured through `--cwd`; its `tts` line is not. For a quarantined film session `--cwd` is the project's own checkout, because a stranger's copy could name any font file on the computer.
+
+### 6.6 The ops and the films
+
+A new op group, `video`, with its own gate row.
+
+| Command | Does | Effect |
+|---|---|---|
+| `video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude\|codex] [--length quick\|standard\|long\|walkthrough] [--tone <t>] [--voice gemini\|system\|none] [--since <when>] [--open]` | starts a film session and answers with the film's id | Create; long |
+| `video check` | Node.js, the engine, ffmpeg and the key: there or not, never the key | Read |
+| `video guide` | the guide of 6.4 | Read |
+| `video lint <storyboard>` | the engine's `lint` | Read |
+| `video preview <storyboard> [--at <t,t>]` | writes `sheet.png` beside the storyboard, answers with its path and notes, and shows it in the tab | LocalWrite |
+| `video render <storyboard> [--draft]` | records, renders, files the film | Create; long, cancellable |
+| `video list [--project <p>] [--session <s>] [--pr <n>]` | the films on this machine | Read |
+| `video open <film> [--folder]` | plays a film, or shows its folder | Navigate |
+| `video delete <film>` | removes a film | Destructive; the person only |
+
+- `glasscode show` is taken (`app.open`), so the noun is `video`, with `videos` and `film` as aliases.
+- A storyboard path must lie under `.show-me-how/` in the calling session's worktree. Any other path is refused before the engine starts.
+- The engine runs through a process helper modelled on `runtime::driver::Proc`: no shell, a cleared and rebuilt environment, stderr read as it comes so that `NN%` becomes the job's progress, and `sys::end_tree` on cancel.
+- One render at a time on the machine; a second waits and says so.
+- **Permissions.** The `video` group is allowed for every kind of session at every level, with two exceptions: `video make` follows the rules for starting a session, and `video delete` is the person's. Reason: the person asked for this film, a render writes only into Glasscode's own folder, and what it can spend is a few of the person's daily Gemini requests, one render at a time. This also covers a film session that an agent or the CLI started, which is marked Automation for life and would otherwise meet a card at every render.
+- **The CLI and long jobs.** A typed `glasscode` command for an op in `LONG` runs detached and then waits, printing the job's changed progress on stderr and its result at the end; `--detach` prints the id and returns, for agents whose shell tool has a time limit. An op that passed an approval card gets a job as well, so it has progress and cancel.
+- **Storage.** A film is `~/.glasscode/videos/<id>.mp4` with `<id>.png`, and one line in `~/.glasscode/videos/index.json`: id, title, the sentence it teaches, subject kind and reference, project, session, film session, length preset, seconds, bytes, voice, chapter, created. A film of the same subject and the same request replaces the earlier one; a different request makes a new film. The folder is the app's: sessions never read or write it. Removing Glasscode's data removes the films, so the card offers "Save a copy…".
+- The picture is the middle tile's frame, drawn with the engine's `preview --at`.
+
+### 6.7 When a film is ready
+
+- The tab shows it. A notification says "Film ready: <title>", and its Open plays the film.
+- A strip at the top of the source session and of the film session, in the place the "Session history" strip uses: "▶ <title> · 1:07 · Play · Show in folder · ✕". It is the app's, not part of the transcript, and goes when dismissed.
+- The Pull request tab shows the film of that pull request the same way.
+- For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path" offers it.
+
+### 6.8 The digest of a session
+
+A new builder in `glasscode_core`, run in the background, that writes the brief for "what did this session do". No model is called. It holds, in this order and with every text scrubbed by `words::scrub` and marked as data:
+
+1. Title, agent, branch, dates, the ticket and the pull request with their state.
+2. Every message the person sent, in order, each clipped.
+3. One block per turn from the journal's turn reports: how it ended, commands, files, commits, failed steps and what followed, questions asked. The closing reply of each turn comes from the transcript, not the journal's 200-character excerpt.
+4. Plans, todos, and a note wherever the conversation was compacted.
+5. Commits since the session's first turn, a diff stat, and a bounded diff from that base to the work tree, committed work included.
+6. The finish result and what is still open.
+7. A plain note of anything cut, and of other sessions that share the worktree, whose changes cannot be told apart.
+
+The transcript is paged whole with `transcript::read` cursors, not read from its last megabytes. A session older than the journal's 30 days has no turn reports: the digest then rests on the transcript and git alone and says so. The base is the first turn's recorded head, else the merge base with the default branch. The digest is bounded at about 60 KB; what does not fit is cut from the middle of long replies first, never from the person's messages.
+
+`--since` (and Catch me up) limits items 2 to 5 to what happened after a moment.
+
+### 6.9 The three extras
+
+- **Catch me up.** Glasscode records when each session was last shown. When the person opens a session they have not looked at for a day or more and it finished turns since, a strip offers "N turns since you were last here · ▶ Catch me up". It makes a Standard film from a digest limited to that time. Also `glasscode video make --session <s> --since last-seen`.
+- **Show me the storyboard first.** When ticked, `video render` does not record at once: the contact sheet shows in the tab with "Record and render" and a field. A click renders; text in the field ends the op with "not rendered, the person asks: …", and the agent revises and tries again. No voice is paid for until the person agrees.
+- **Walkthrough.** One film up to 300 seconds. When the agent judges that the subject needs more, it writes up to four storyboards, `…-1` to `…-4`, each a chapter with its own title, and renders them in order. The index groups them, and the Films page shows them as one card with its chapters.
+
+### 6.10 Files
+
+| Path | What | Class |
+|---|---|---|
+| `~/.glasscode/show-me-how/engine/`, `ffmpeg/` | the fetched engine, its packages, ffmpeg | Authority |
+| `~/.glasscode/videos/` | films, pictures, `index.json` | the app's; sessions denied |
+| `<worktree>/.show-me-how/` | brief, storyboard, contact sheets, recordings in progress | scratch, out of git |
+| `~/.show-me-how/voice/` | the engine's week of recordings | the engine's |
+
+## 7. Windows and macOS
+
+- `npm` runs as `node <npm-cli.js>`; `npm.cmd` cannot be read by `script_target`.
+- Unpacking uses the system's `tar` on both.
+- The engine's code is the same on both, and its voice goes through PowerShell on Windows and `say` on macOS. Its own tests run on Linux only.
+- No file is added to either bundle; the bundling scripts and the self-update are untouched.
+- This work is built and run on Windows. macOS branches are written and reviewed but not run; the pull request says so.
+
+## 8. Risks
+
+- **A film can be wrong.** The guide's facts-with-proof step and the sources in the final message are the guard. A film of a session also depends on the digest; item 7 of 6.8 says what it could not know.
+- **A storyboard written after reading a stranger's text is untrusted.** The engine treats it as data and refuses picture paths outside the storyboard's folder (`make.mjs` 147-155); the stranger's `show-me-how.md` is not read.
+- **The tarball's checksum.** GitHub makes tag tarballs on request and has changed their bytes before. If the checksum fails, the message says so and nothing is run; the fix is an asset attached to the engine's release.
+- **Node.js is missing for some people.** This is the known cost of the Node engine, and how often first use stops there is the signal for a Rust engine.
+- **GPL ffmpeg and LGPL libvips are fetched onto the person's machine**, never into the bundle. The tab names what is fetched and from where.
+- **"Show me" is already a label in the manager's chat.** The feature's name in the interface is always the full "Show me how", and its page is "Films".
+
+## 9. Decisions
+
+**The owner's**
+
+1. The Node engine, fetched on first use (2026-12-25).
+2. A tab beside the session and a Films page (2026-12-25).
+3. One key, pasted once into the app, for every project (2026-12-25).
+4. A render for a stranger's pull request is not a problem to guard against (2026-12-25).
+5. Catch me up, the storyboard first, and Walkthrough are in (2026-12-25).
+
+**The author's, for the owner to overrule**
+
+1. A fresh session writes the film, never the session it is about.
+2. Films live in `~/.glasscode/videos/`, not in the repo.
+3. The `video` group is allowed without a question for every session (6.6).
+4. Without a key the voice is this computer's; OpenRouter is not offered; a key from the shell is never used.
+5. A `local_only` project never uses the Gemini voice.
+6. ffmpeg from the person's PATH is used when it is good enough.
+7. A pull request's film uses its own worktree `video/<n>` at the pushed head.
+8. A film session stays in the sidebar as an ordinary session until it is closed.
+9. Server sessions get none of this in this version.
+
+## 10. How it is checked
+
+- Unit tests in `glasscode_core` with a stand-in engine script: the version check, the fetch, the path rule, each reply's parsing, progress, cancel, the index, the digest.
+- The ops goldens, the capabilities inventory and its baseline, regenerated on the integration branch after each slice.
+- On screen on Windows, in a copy of the app with its own `GLASSCODE_HOME`: a film of a real session, of a real pull request and of a topic; with a key, without one, and with Node.js off the PATH.
+- The real engine once per slice that touches the contract, with `--tts silent` and `--tts system`, so no check spends the key.
