@@ -1048,6 +1048,16 @@ pub const DATA_MAP: &[DataRow] = &[
         ..TODAY
     },
     DataRow {
+        path: "show-me-how/work/",
+        module: "video::work",
+        writer: "the app, while a film or its contact sheet is made",
+        format: "per folder of storyboards `<hash>/voice/`: the recordings, as WAV; a copy of the storyboard and its pictures while the engine runs",
+        retention: "until its film is made and the session's work folder goes, or a week unused",
+        on_damage: "recorded again",
+        sync: "none: this machine's own",
+        ..TODAY
+    },
+    DataRow {
         path: "videos/",
         module: "video::films",
         writer: "the app only, when a film is made or deleted",

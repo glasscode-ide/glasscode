@@ -384,6 +384,81 @@ pub(crate) fn sound_command(sound: super::Sound) -> std::process::Command {
     afplay
 }
 
+// ----- a file of a folder that others write ------------------------------------------------------
+
+/// Open the file `below` the folder `root` to read it. No link is followed on the way down from
+/// `root`, and the file has no second name: whoever writes below `root` cannot make it another
+/// file, not even while this looks.
+pub fn open_inside(root: &Path, below: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt as _;
+    let (folder, name) = folder_inside(root, below)?;
+    // Without O_NONBLOCK, opening a pipe that was planted there would wait for ever.
+    let file: std::fs::File = open_at(&folder, &name, libc::O_RDONLY | libc::O_NONBLOCK).map_err(|error| in_words(error, &root.join(below)))?.into();
+    let meta = file.metadata()?;
+    if !meta.is_file() || meta.nlink() != 1 { Err(super::not_its_own(&root.join(below))) } else { Ok(file) }
+}
+
+/// Write the file `below` the folder `root` whole, in a folder that is there. No link is followed on
+/// the way; one that has the file's name, and a file with a second name, is replaced and what it
+/// leads to stays as it is.
+pub fn write_inside(root: &Path, below: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd as _;
+    let (folder, name) = folder_inside(root, below)?;
+    let mut number = [0; 8];
+    super::random_bytes(&mut number);
+    let part = std::ffi::CString::new(format!("{:016x}.part", u64::from_ne_bytes(number)))?;
+    let write = || {
+        let mut file: std::fs::File = open_at(&folder, &part, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?.into();
+        file.write_all(bytes)?;
+        // SAFETY: the folder is open and both names end in a nul; a rename follows no link.
+        if unsafe { libc::renameat(folder.as_raw_fd(), part.as_ptr(), folder.as_raw_fd(), name.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    write().inspect_err(|_| {
+        // SAFETY: as above.
+        unsafe { libc::unlinkat(folder.as_raw_fd(), part.as_ptr(), 0) };
+    })
+}
+
+/// The folder the file `below` `root` is in, opened one name at a time so that no link is followed,
+/// and the file's own name. `root` itself may be reached through a link, which is the person's.
+fn folder_inside(root: &Path, below: &Path) -> std::io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Component;
+    let mut folder: std::os::fd::OwnedFd = std::fs::File::open(root)?.into();
+    let mut names = below.components().peekable();
+    while let Some(Component::Normal(name)) = names.next() {
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        if names.peek().is_none() {
+            return Ok((folder, name));
+        }
+        folder = open_at(&folder, &name, libc::O_RDONLY | libc::O_DIRECTORY).map_err(|error| in_words(error, &root.join(below)))?;
+    }
+    Err(super::not_its_own(&root.join(below)))
+}
+
+/// Open the entry `name` of an open folder, never through a link. A new file is the person's to
+/// write and everyone's to read, as the system's own `umask` allows.
+fn open_at(folder: &std::os::fd::OwnedFd, name: &std::ffi::CStr, flags: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let mode: libc::c_uint = 0o644;
+    // SAFETY: the folder is open and the name ends in a nul. The mode is an int in the C call.
+    let opened = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode) };
+    if opened < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: openat gave this descriptor to us alone.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(opened) })
+}
+
+/// What O_NOFOLLOW says of a link (ELOOP; for a folder, Linux says ENOTDIR), in words.
+fn in_words(error: std::io::Error, path: &Path) -> std::io::Error {
+    if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) { super::not_its_own(path) } else { error }
+}
+
 // ----- agent browser (S17) ---------------------------------------------------------------------
 
 /// Start `command` in the background, with none of Glasscode's standard streams. A program on

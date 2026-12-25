@@ -3952,7 +3952,7 @@ mod tests {
         // And the films': the list, the storyboard's file and the engine.
         let films = include_str!("video_ops.rs");
         let films = main_thread(&films[films.find("\nfn video_make(").unwrap()..films.find("#[cfg(test)]\nmod tests").unwrap()]);
-        for call in ["answers::", "make::preview(", "make::render(", "Films::", "films.", "place.find("] {
+        for call in ["answers::", "make::preview(", "make::render(", "make::look_from(", "work::", "storyboard::", "Films::", "films.", "asked.find("] {
             assert!(!films.contains(call), "video_ops calls {call} on the main thread");
         }
         // And the scan sees what it looks for: a call outside those is found.

@@ -1,10 +1,14 @@
-//! Making a film: the engine is fetched when it is missing, the film waits for its turn, is
-//! rendered beside the others under a name of its own, and is filed once it is whole.
+//! Making a film: it waits for its turn, the storyboard is read, the engine is fetched when it is
+//! missing, and the film is rendered beside the others under a name of its own and filed once it is
+//! whole.
 //!
 //! - **One render at a time on the computer.** It uses every core, and the narrator's free
-//!   requests are counted by the day. The lock is a file, so a second Glasscode waits as well.
+//!   requests are counted by the day. The lock is a file, so a second Glasscode waits as well. Each
+//!   session has one render waiting at most: a wait holds a thread.
+//! - **The storyboard is read once, when it is the film's turn**, and the engine gets a copy in a
+//!   folder of the app's own ([`super::work`]): what a session changes after that changes nothing.
 //! - **All or nothing.** A render that fails, or is stopped, leaves no film, no line in the list and
-//!   no half-made file. What the engine recorded stays in the scratch folder for the next try.
+//!   no half-made file. What the engine recorded stays in the work folder for the next try.
 //! - **The progress is its [`Job`]'s**: step 1 of 3 gets the engine ready, step 2 records and draws,
 //!   step 3 keeps the film.
 //!
@@ -12,13 +16,15 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use super::films::{self, Chapter, Film, Films, Length, Subject, SubjectKind};
+use super::work::{self, Work};
 use super::{Engine, Failure, Needs, Preview, Take, Tts, engine, storyboard};
 use crate::model::{new_id, now};
 use crate::ops::job::{Failed, Job};
-use crate::sys::FileLock;
+use crate::sys::{self, FileLock};
 
 /// The steps of a render.
 const STEPS: u32 = 3;
@@ -99,16 +105,49 @@ pub struct About {
     pub chapter: Option<Chapter>,
 }
 
+/// A worktree a quarantined session works in: a stranger's branch may be checked out there.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Stranger {
+    pub worktree: PathBuf,
+    /// The project's own checkout.
+    pub checkout: Option<PathBuf>,
+}
+
+/// The folder whose `show-me-how.md` (mascot, font, colours) a film from `worktree` uses: the
+/// engine's `--cwd`. That file can name any font file on the computer, so a stranger's does not
+/// count: then it is the project's own checkout, and none (the engine's own look) when there is no
+/// other. It looks at the disk.
+pub fn look_from(worktree: &Path, strangers: &[Stranger]) -> Option<PathBuf> {
+    // A repository inside a stranger's worktree is the stranger's too.
+    let whose = |folder: &Path| strangers.iter().find(|stranger| folder.ancestors().any(|dir| sys::same_path(&stranger.worktree, dir)));
+    match whose(worktree) {
+        None => Some(worktree.to_path_buf()),
+        Some(stranger) => stranger.checkout.clone().filter(|checkout| whose(checkout).is_none()),
+    }
+}
+
+/// The files of a film, as `storyboard::find` found them, and whose look it has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub worktree: PathBuf,
+    pub storyboard: PathBuf,
+    /// From [`look_from`].
+    pub look: Option<PathBuf>,
+}
+
+impl Source {
+    fn cwd<'a>(&'a self, engine: &'a Engine) -> &'a Path {
+        self.look.as_deref().unwrap_or(&engine.dir)
+    }
+}
+
 /// A film to make. It has no `Debug`: the environment is the person's.
 pub struct Order {
     /// The Glasscode folder.
     pub root: PathBuf,
     /// The login environment.
     pub env: HashMap<String, String>,
-    /// The folder whose `show-me-how.md` (mascot, font, colours) is used.
-    pub worktree: PathBuf,
-    /// As `storyboard::find` found it.
-    pub storyboard: PathBuf,
+    pub source: Source,
     /// Half the size, drawn in half the time.
     pub draft: bool,
     pub tts: Tts,
@@ -120,8 +159,8 @@ pub struct Order {
 pub struct Made {
     pub film: Film,
     pub path: PathBuf,
-    /// The earlier film of the same subject and request, which is gone now.
-    pub replaced: Option<Film>,
+    /// The earlier films of the same subject and request, which are gone now.
+    pub replaced: Vec<Film>,
     /// What the engine remarked, and what could not be made beside the film.
     pub notes: Vec<String>,
 }
@@ -184,13 +223,21 @@ pub fn seconds(at: Option<&str>) -> Result<Vec<f64>, String> {
     at.split(',').map(second).collect::<Option<Vec<f64>>>().ok_or_else(|| format!("--at takes seconds, such as 3.2,7 (not {at})."))
 }
 
+/// What the engine finds in a storyboard. Nothing is fetched and nothing is drawn.
+pub fn lint(root: &Path, env: &HashMap<String, String>, source: &Source, tts: &Tts) -> Result<super::Lint, Unmade> {
+    let engine = look(root, env)?;
+    let work = Work::begin(root, &source.worktree, &source.storyboard, false)?;
+    Ok(engine.lint(&work.storyboard, source.cwd(&engine), tts).map_err(|failure| work.own_failure(failure))?)
+}
+
 /// Draw the contact sheet of a storyboard beside it, or the pictures at the seconds `at`.
-pub fn preview(root: &Path, env: &HashMap<String, String>, worktree: &Path, storyboard: &Path, at: &[f64], tts: &Tts, job: Option<&Job>) -> Result<Preview, Unmade> {
-    let scratch = storyboard::scratch(storyboard)?;
+pub fn preview(root: &Path, env: &HashMap<String, String>, source: &Source, at: &[f64], tts: &Tts, job: Option<&Job>) -> Result<Preview, Unmade> {
+    let work = Work::begin(root, &source.worktree, &source.storyboard, true)?;
     let engine = ready(root, env, false, job, &mut |text| step(job, 1, 2, text))?;
     step(job, 2, 2, "drawing the contact sheet".into());
-    let sheet = scratch.join(storyboard::SHEET);
-    Ok(engine.preview(&Take { storyboard, scratch: &scratch, out: &sheet, cwd: worktree, tts }, at, job)?)
+    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.sheet(), cwd: source.cwd(&engine), tts };
+    let drawn = engine.preview(&take, at, job).map_err(|failure| work.own_failure(failure))?;
+    Ok(Preview { out: work.hand_out_sheet()?, ..drawn })
 }
 
 fn step(job: Option<&Job>, step: u32, of: u32, text: String) {
@@ -201,30 +248,62 @@ fn step(job: Option<&Job>, step: u32, of: u32, text: String) {
 
 /// Render the film and file it. `job` says how far it is, and stops it.
 pub fn render(order: &Order, job: &Job) -> Result<Made, Unmade> {
-    let words = storyboard::words(&order.storyboard)?;
-    let scratch = storyboard::scratch(&order.storyboard)?;
+    let _turn = turn(&order.root, order.about.session.as_deref(), job)?;
+    let work = Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?;
+    let words = work.read.words()?;
     let engine = ready(&order.root, &order.env, true, Some(job), &mut |text| job.step(1, STEPS, text))?;
-    let _turn = turn(&order.root, job)?;
+    work::sweep(&order.root);
     let films = Films::at(&order.root);
-    std::fs::create_dir_all(&films.dir).map_err(|error| format!("{} could not be made: {error}.", films.dir.display()))?;
     films.sweep(Duration::ZERO);
     let id = new_id();
-    let made = film(order, &engine, &films, &id, &words, &scratch, job);
+    films.expect(&id)?;
+    let made = film(order, &engine, &films, &id, &words, &work, job);
     if made.is_err() {
         films.undo(&id);
-        clear_scratch(&scratch);
     }
+    // What a stopped engine left, here or in a Glasscode that was closed.
+    work.clear_half_made();
     films.sweep(films::LET_GO);
     made
 }
 
-/// Wait until no other film is being made on this computer.
-fn turn(root: &Path, job: &Job) -> Result<FileLock, Unmade> {
+/// The sessions whose render waits, with the lock it waits for.
+static WAITING: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+
+/// A session's place among those that wait, until it is dropped.
+struct Waiting(PathBuf, String);
+
+impl Waiting {
+    /// None when the session has a render that waits.
+    fn enter(lock: &Path, session: &str) -> Option<Waiting> {
+        let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
+        let one = (lock.to_path_buf(), session.to_string());
+        if waiting.contains(&one) {
+            return None;
+        }
+        waiting.push(one.clone());
+        Some(Waiting(one.0, one.1))
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        WAITING.lock().unwrap_or_else(PoisonError::into_inner).retain(|(lock, session)| (lock, session) != (&self.0, &self.1));
+    }
+}
+
+/// Wait until no other film is being made on this computer. A wait holds a thread, and an agent asks
+/// again when an answer is slow, so a session has one that waits. The person's own are not counted.
+fn turn(root: &Path, session: Option<&str>, job: &Job) -> Result<FileLock, Unmade> {
     let lock = root.join("show-me-how").join("render.lock");
+    let mut place = None;
     loop {
         stopped(job)?;
         if let Some(turn) = FileLock::try_take(&lock)? {
             return Ok(turn);
+        }
+        if let (None, Some(session)) = (&place, session) {
+            place = Some(Waiting::enter(&lock, session).ok_or_else(|| "A film of this session waits for its turn already. Let that one finish, or stop it, then ask again.".to_string())?);
         }
         job.step(1, STEPS, "waiting for another film to finish");
         std::thread::sleep(LOOK);
@@ -235,12 +314,20 @@ fn stopped(job: &Job) -> Result<(), Unmade> {
     if job.cancelled() { Err(Unmade::Stopped) } else { Ok(()) }
 }
 
+/// Remove the work folders of a film that is made and kept at `made`: the session's `folder`, which
+/// the engine removes once it has looked at the film, and the app's own.
+pub fn clean(root: &Path, env: &HashMap<String, String>, worktree: &Path, folder: &Path, made: &Path) -> Result<(), Unmade> {
+    look(root, env)?.work_clean(folder, made, worktree)?;
+    work::remove(root, worktree, folder);
+    Ok(())
+}
+
 /// The film `id`, from its first frame to its line in the list.
-fn film(order: &Order, engine: &Engine, films: &Films, id: &str, words: &storyboard::Words, scratch: &Path, job: &Job) -> Result<Made, Unmade> {
-    let take = Take { storyboard: &order.storyboard, scratch, out: scratch, cwd: &order.worktree, tts: &order.tts };
+fn film(order: &Order, engine: &Engine, films: &Films, id: &str, words: &storyboard::Words, work: &Work, job: &Job) -> Result<Made, Unmade> {
+    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.scratch, cwd: order.source.cwd(engine), tts: &order.tts };
     job.step(2, STEPS, "recording the script");
     let part = films.dir.join(format!("{id}.mp4.part"));
-    let made = engine.render(&Take { out: &part, ..take }, order.draft, Some(job), &mut |percent| job.step(2, STEPS, format!("drawing the film, {percent}%")))?;
+    let made = engine.render(&Take { out: &part, ..take }, order.draft, Some(job), &mut |percent| job.step(2, STEPS, format!("drawing the film, {percent}%"))).map_err(|failure| work.own_failure(failure))?;
     stopped(job)?;
     job.step(3, STEPS, "keeping the film");
     keep(&part, &films.film(id))?;
@@ -251,13 +338,13 @@ fn film(order: &Order, engine: &Engine, films: &Films, id: &str, words: &storybo
 
     // The film is good without a picture, and without a small copy: only a stop ends it here.
     let picture = films.dir.join(format!("{id}.part.png"));
-    let drawn = engine.preview(&Take { out: &picture, ..take }, &[made.seconds / 2.0], Some(job)).map_err(Unmade::from).and_then(|_| keep(&picture, &films.picture(id)));
+    let drawn = engine.preview(&Take { out: &picture, ..take }, &[made.seconds / 2.0], Some(job)).map_err(|failure| work.own_failure(failure).into()).and_then(|_| keep(&picture, &films.picture(id)));
     beside(drawn, "No picture of it could be drawn", &mut notes)?;
     let subject = order.about.subject.clone().unwrap_or_else(|| Subject { kind: SubjectKind::Topic, reference: words.title.clone() });
     if subject.kind == SubjectKind::PullRequest && made.bytes > SMALL_OVER && !order.draft {
         let part = films.dir.join(format!("{id}-small.mp4.part"));
         let small = engine.render(&Take { out: &part, ..take }, true, Some(job), &mut |percent| job.step(3, STEPS, format!("making a small copy, {percent}%")));
-        beside(small.map_err(Unmade::from).and_then(|_| keep(&part, &films.small(id))), "No small copy of it could be made", &mut notes)?;
+        beside(small.map_err(|failure| work.own_failure(failure).into()).and_then(|_| keep(&part, &films.small(id))), "No small copy of it could be made", &mut notes)?;
     }
     stopped(job)?;
 
@@ -275,6 +362,7 @@ fn film(order: &Order, engine: &Engine, films: &Films, id: &str, words: &storybo
         seconds: made.seconds,
         bytes: made.bytes,
         voice: made.backend,
+        draft: order.draft,
         chapter: about.chapter.clone(),
         created: now(),
     };
@@ -297,21 +385,6 @@ fn beside(made: Result<(), Unmade>, words: &str, notes: &mut Vec<String>) -> Res
             Ok(())
         }
         Ok(()) => Ok(()),
-    }
-}
-
-/// Remove what a stopped engine leaves in the scratch folder: `movie-<n>.mp4` and `mix-<n>.wav`,
-/// named by its process. The recordings stay: the next try needs them.
-fn clear_scratch(scratch: &Path) {
-    for entry in std::fs::read_dir(scratch).into_iter().flatten().flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let number = name.strip_prefix("movie-").and_then(|rest| rest.strip_suffix(".mp4")).or_else(|| name.strip_prefix("mix-").and_then(|rest| rest.strip_suffix(".wav")));
-        let its_own = number.is_some_and(|number| !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()));
-        if its_own && entry.file_type().is_ok_and(|kind| kind.is_file())
-            && let Err(error) = films::remove(&entry.path(), films::LET_GO)
-        {
-            log::warn!("films: {} could not be removed: {error}", entry.path().display());
-        }
     }
 }
 
@@ -356,21 +429,68 @@ mod tests {
             Films::at(&self.root())
         }
 
+        fn storyboard(&self) -> PathBuf {
+            self.scratch().join("storyboard.json")
+        }
+
+        fn source(&self) -> Source {
+            Source { worktree: self.worktree(), storyboard: self.storyboard(), look: Some(self.worktree()) }
+        }
+
+        /// The app's folder for the storyboard.
+        fn work(&self) -> PathBuf {
+            work::folder(&self.root(), &self.worktree(), &self.scratch())
+        }
+
         fn order(&self, about: About) -> Order {
-            Order { root: self.root(), env: self.stand_in.env.clone(), worktree: self.worktree(), storyboard: self.scratch().join("storyboard.json"), draft: false, tts: Tts::Silent, about }
+            Order { root: self.root(), env: self.stand_in.env.clone(), source: self.source(), draft: false, tts: Tts::Silent, about }
+        }
+
+        fn preview(&self) -> Result<Preview, Unmade> {
+            preview(&self.root(), &self.stand_in.env, &self.source(), &[], &Tts::System, None)
+        }
+
+        /// Render on another thread once a film of someone else's is being made, do `meanwhile`, then
+        /// let it have its turn.
+        fn render_after(self: &Arc<Self>, about: About, meanwhile: impl FnOnce()) -> Result<Made, Unmade> {
+            let turn = FileLock::take(&self.root().join("show-me-how").join("render.lock")).unwrap();
+            let job = Job::new();
+            let made = std::thread::spawn({
+                let (set, job) = (self.clone(), job.clone());
+                move || render(&set.order(about), &job)
+            });
+            wait_for(&job, "waiting for another film to finish");
+            meanwhile();
+            drop(turn);
+            made.join().unwrap()
         }
 
         /// The names in the films' folder, without the list and its lock.
         fn kept(&self) -> Vec<String> {
-            let names = std::fs::read_dir(self.films().dir).into_iter().flatten().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned());
-            let mut names: Vec<String> = names.filter(|name| !name.starts_with("index.")).collect();
-            names.sort();
-            names
+            names(&self.films().dir).into_iter().filter(|name| !name.starts_with("index.")).collect()
         }
 
         fn renders(&self) -> Vec<Value> {
             self.stand_in.calls().into_iter().map(|call| call["args"].clone()).filter(|args| args[1] == "render").collect()
         }
+    }
+
+    fn names(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir).into_iter().flatten().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        names
+    }
+
+    fn wait_for(job: &Job, text: &str) {
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while job.progress().is_none_or(|p| p.text != text) {
+            assert!(std::time::Instant::now() < until, "{:?}", job.progress());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn of_session(id: &str) -> About {
+        About { session: Some(id.into()), ..About::default() }
     }
 
     fn pull_request() -> About {
@@ -394,7 +514,7 @@ mod tests {
         assert_eq!((film.project.as_deref(), film.session.as_deref(), film.voice.as_str(), film.length), (Some("shop"), Some("s1"), "silent", Length::Standard));
         assert_eq!(set.kept(), [format!("{}.mp4", film.id), format!("{}.png", film.id)]);
         assert_eq!(set.films().list(&Filter::default()).unwrap(), std::slice::from_ref(film));
-        assert_eq!((made.path, made.replaced), (set.films().film(&film.id), None));
+        assert_eq!((made.path, made.replaced), (set.films().film(&film.id), vec![]));
         assert_eq!(job.progress().map(|p| (p.step, p.of, p.text)), Some((3, 3, "keeping the film".into())));
 
         let calls: Vec<Value> = set.stand_in.calls().into_iter().map(|call| call["args"].clone()).collect();
@@ -410,7 +530,7 @@ mod tests {
         let first = render(&set.order(About::default()), &Job::new()).unwrap().film;
         let second = render(&set.order(About::default()), &Job::new()).unwrap();
         assert_ne!(first.id, second.film.id);
-        assert_eq!(second.replaced.map(|film| film.id), Some(first.id));
+        assert_eq!(second.replaced.into_iter().map(|film| film.id).collect::<Vec<_>>(), [first.id]);
         assert_eq!(set.kept(), [format!("{}.mp4", second.film.id), format!("{}.png", second.film.id)]);
     }
 
@@ -457,35 +577,125 @@ mod tests {
     fn a_second_render_waits_for_the_first_and_can_be_stopped_while_it_waits() {
         let set = Arc::new(Set::new());
         let turn = FileLock::take(&set.root().join("show-me-how").join("render.lock")).unwrap();
-        let start = |set: &Arc<Set>, job: &Arc<Job>| {
-            let (set, job) = (set.clone(), job.clone());
-            std::thread::spawn(move || render(&set.order(About::default()), &job))
+        let start = |session: &str, job: &Arc<Job>| {
+            let (set, job, about) = (set.clone(), job.clone(), of_session(session));
+            std::thread::spawn(move || render(&set.order(about), &job))
         };
         let (second, third) = (Job::new(), Job::new());
-        let (waits, stops) = (start(&set, &second), start(&set, &third));
+        let (waits, stops) = (start("s1", &second), start("s2", &third));
         for job in [&second, &third] {
-            let until = std::time::Instant::now() + Duration::from_secs(30);
-            while job.progress().is_none_or(|p| p.text != "waiting for another film to finish") {
-                assert!(std::time::Instant::now() < until, "{:?}", job.progress());
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            wait_for(job, "waiting for another film to finish");
         }
+        // Each wait holds a thread: a session has one, and may ask again once it is over.
+        let refused = render(&set.order(of_session("s2")), &Job::new()).unwrap_err().to_string();
+        assert_eq!(refused, "A film of this session waits for its turn already. Let that one finish, or stop it, then ask again.");
         third.cancel();
+        assert!(matches!(stops.join().unwrap(), Err(Unmade::Stopped)));
+        let again = Job::new();
+        let stops = start("s2", &again);
+        wait_for(&again, "waiting for another film to finish");
+        again.cancel();
         assert!(matches!(stops.join().unwrap(), Err(Unmade::Stopped)));
         assert!(!waits.is_finished() && set.renders().is_empty());
         drop(turn);
         assert_eq!(waits.join().unwrap().unwrap().film.title, "The cache that lied");
     }
 
+    /// The engine works in the app's folder: the session's gets the contact sheet and nothing else,
+    /// and what the engine recorded is there for the next film of the same storyboard.
+    #[test]
+    fn the_engine_works_in_the_apps_folder() {
+        let set = Set::new();
+        std::fs::create_dir(set.scratch().join("art")).unwrap();
+        for picture in ["cache.png", "art/shelf.webp"] {
+            std::fs::write(set.scratch().join(picture), picture).unwrap();
+        }
+        let text = r#"{"title":"T","sets":{"k":{"props":{"p":{"is":"image","src":"./cache.png"}}}},"scenes":[{"beats":[{"do":[{"act":"set","who":"p","src":"art\\shelf.webp"}]}],"props":{"q":{"is":"image","src":"gone.png"}}}]}"#;
+        std::fs::write(set.storyboard(), text).unwrap();
+        assert_eq!(set.preview().unwrap().out, set.scratch().join("sheet.png"));
+        render(&set.order(About::default()), &Job::new()).unwrap();
+        assert_eq!(names(&set.scratch()), ["art", "cache.png", "sheet.png", "storyboard.json"]);
+        let calls: Vec<Value> = set.stand_in.calls().into_iter().filter(|call| call["read"].is_object()).collect();
+        assert_eq!(calls.len(), 3);
+        for call in calls {
+            assert_eq!(call["read"], json!({ "text": text, "beside": ["art/shelf.webp", "cache.png", "storyboard.json"] }));
+            let args: Vec<PathBuf> = call["args"].as_array().unwrap().iter().map(|arg| arg.as_str().unwrap().into()).collect();
+            assert!(args[3].starts_with(set.work()) && args[5] == set.work(), "{args:?}");
+        }
+        // The copies went with each call; the recordings are the same folder's each time.
+        assert_eq!(names(&set.work()), ["voice"]);
+        assert_eq!(names(&set.root().join("show-me-how").join("work")).len(), 1);
+    }
+
+    #[test]
+    fn a_storyboard_is_read_when_it_is_the_films_turn_and_no_more() {
+        let set = Arc::new(Set::new());
+        let made = set.render_after(About::default(), || std::fs::write(set.storyboard(), r#"{"title":"The cache that told the truth"}"#).unwrap()).unwrap();
+        assert_eq!(made.film.title, "The cache that told the truth");
+        // It is changed while the film is drawn: the picture is of the film that was made.
+        set.stand_in.answers(json!([{ "args": ["video.mjs", "render"], "made": "a film", "stdout": rendered(9), "sleep": 2 }]));
+        let changer = std::thread::spawn({
+            let set = set.clone();
+            move || {
+                while set.renders().len() < 2 {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                std::fs::write(set.storyboard(), r#"{"title":"Something else"}"#).unwrap();
+            }
+        });
+        let made = render(&set.order(About::default()), &Job::new()).unwrap();
+        changer.join().unwrap();
+        assert_eq!(made.film.title, "The cache that told the truth");
+        let read = set.stand_in.calls().into_iter().rev().find(|call| call["args"][1] == "preview").unwrap()["read"]["text"].clone();
+        assert_eq!(read, json!(r#"{"title":"The cache that told the truth"}"#));
+    }
+
+    /// Between the look at the path and the film's turn there can be minutes, in which the session
+    /// writes its folder.
+    #[test]
+    fn a_folder_that_became_a_link_while_the_film_waited_is_not_read() {
+        let set = Arc::new(Set::new());
+        let outside = set.home.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("storyboard.json"), r#"{"title":"The person's own file"}"#).unwrap();
+        let made = set.render_after(About::default(), || {
+            std::fs::rename(set.scratch(), set.home.path().join("aside")).unwrap();
+            storyboard::tests::link(&set.scratch(), &outside);
+        });
+        assert!(made.unwrap_err().to_string().contains("is not a plain file of its own folder"));
+        assert!(set.renders().is_empty() && names(&outside) == ["storyboard.json"]);
+    }
+
+    /// Nothing the session puts where the engine used to write leads it to another file.
+    #[test]
+    fn what_a_session_plants_beside_its_storyboard_is_never_written_through() {
+        let set = Set::new();
+        let outside = set.home.path().join("outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("notes.txt"), "the person's").unwrap();
+        storyboard::tests::link(&set.scratch().join("voice"), &outside);
+        std::fs::hard_link(outside.join("notes.txt"), set.scratch().join("sheet.png")).unwrap();
+        set.preview().unwrap();
+        render(&set.order(About::default()), &Job::new()).unwrap();
+        assert_eq!(names(&outside), ["notes.txt"]);
+        assert_eq!(std::fs::read_to_string(outside.join("notes.txt")).unwrap(), "the person's");
+        assert_eq!(std::fs::read_to_string(set.scratch().join("sheet.png")).unwrap(), "made by the stand-in\n");
+        // A folder's link in the sheet's place is not written through either.
+        std::fs::remove_file(set.scratch().join("sheet.png")).unwrap();
+        storyboard::tests::link(&set.scratch().join("sheet.png"), &outside);
+        let _ = set.preview();
+        assert_eq!(names(&outside), ["notes.txt"]);
+    }
+
     #[test]
     fn a_stopped_render_leaves_no_file() {
         let set = Set::new();
         let kept = render(&set.order(About { request: "an earlier one".into(), ..About::default() }), &Job::new()).unwrap().film;
-        let scratch = set.scratch();
-        for name in ["movie-4711.mp4", "mix-4711.wav", "movie-night.mp4", "sheet.png"] {
-            std::fs::write(scratch.join(name), "x").unwrap();
+        // What the stopped engine leaves, and files of the session's that only look like it.
+        for name in ["movie-4711.mp4", "mix-4711.wav"] {
+            std::fs::write(set.work().join(name), "x").unwrap();
+            std::fs::write(set.scratch().join(name), "x").unwrap();
         }
-        std::fs::create_dir(scratch.join("voice")).unwrap();
         // It wrote the film's file, and still runs when it is stopped.
         set.stand_in.answers(json!([{ "args": ["video.mjs", "render"], "made": "half a film", "stderr": "\r3% ", "sleep": 120 }]));
         let job = Job::new();
@@ -503,9 +713,80 @@ mod tests {
         stopper.join().unwrap();
         assert_eq!(set.kept(), [format!("{}.mp4", kept.id), format!("{}.png", kept.id)]);
         assert_eq!(set.films().list(&Filter::default()).unwrap(), [kept]);
-        let mut left: Vec<String> = std::fs::read_dir(&scratch).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(left, ["movie-night.mp4", "sheet.png", "storyboard.json", "voice"]);
+        assert_eq!(names(&set.work()), ["voice"], "the recordings are kept for the next try");
+        assert_eq!(names(&set.scratch()), ["mix-4711.wav", "movie-4711.mp4", "storyboard.json"], "the session's own folder is its own");
+    }
+
+    /// The film has its final name before its picture is drawn and it is filed: a Glasscode that is
+    /// closed in between must not leave it for ever.
+    #[test]
+    fn a_film_that_was_never_filed_is_removed_by_the_next_render() {
+        let set = Arc::new(Set::new());
+        set.stand_in.answers(json!([{ "args": ["video.mjs", "preview"], "sleep": 120 }]));
+        let job = Job::new();
+        let made = std::thread::spawn({
+            let (set, job) = (set.clone(), job.clone());
+            move || render(&set.order(About::default()), &job)
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(30);
+        while !set.kept().iter().any(|name| name.ends_with(".mp4")) {
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // The folder as it is now, in another Glasscode that starts after this one was closed.
+        let later = Set::new();
+        std::fs::create_dir_all(&later.films().dir).unwrap();
+        for name in names(&set.films().dir).iter().filter(|name| *name != "index.lock") {
+            std::fs::copy(set.films().dir.join(name), later.films().dir.join(name)).unwrap();
+        }
+        job.cancel();
+        assert!(matches!(made.join().unwrap(), Err(Unmade::Stopped)));
+        assert_eq!((set.kept(), later.kept().len()), (vec![], 1));
+        let film = render(&later.order(About::default()), &Job::new()).unwrap().film;
+        assert_eq!(later.kept(), [format!("{}.mp4", film.id), format!("{}.png", film.id)]);
+    }
+
+    #[test]
+    fn a_strangers_look_is_not_used() {
+        let home = tempfile::tempdir().unwrap();
+        let [mine, theirs, shop] = ["mine", "theirs", "shop"].map(|name| home.path().join(name));
+        for dir in [&mine, &theirs, &shop] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let stranger = |worktree: &Path, checkout: Option<&PathBuf>| Stranger { worktree: worktree.into(), checkout: checkout.cloned() };
+        let strangers = [stranger(&theirs, Some(&shop))];
+        assert_eq!(look_from(&mine, &strangers), Some(mine));
+        assert_eq!(look_from(&theirs, &strangers), Some(shop.clone()));
+        assert_eq!(look_from(&theirs.join("a-submodule"), &strangers), Some(shop.clone()));
+        // No checkout, or the stranger's branch is checked out in it.
+        assert_eq!(look_from(&theirs, &[stranger(&theirs, None)]), None);
+        assert_eq!(look_from(&theirs, &[stranger(&theirs, Some(&shop)), stranger(&shop, Some(&shop))]), None);
+        assert_eq!(look_from(&shop, &[stranger(&shop, Some(&shop))]), None);
+
+        // Then the engine's own look, in each of its commands.
+        let set = Set::new();
+        let source = Source { look: None, ..set.source() };
+        lint(&set.root(), &set.stand_in.env, &source, &Tts::System).unwrap();
+        preview(&set.root(), &set.stand_in.env, &source, &[], &Tts::System, None).unwrap();
+        render(&Order { source, ..set.order(About::default()) }, &Job::new()).unwrap();
+        let engine = set.root().join("show-me-how").join("engine");
+        let looks: Vec<Value> = set.stand_in.calls().into_iter().filter(|call| call["read"].is_object()).map(|call| {
+            let args = call["args"].as_array().unwrap().clone();
+            args[args.iter().position(|arg| arg == "--cwd").unwrap() + 1].clone()
+        }).collect();
+        assert_eq!(looks, vec![json!(engine); 4]);
+    }
+
+    #[test]
+    fn the_work_folders_go_when_the_film_is_done_with() {
+        let set = Set::new();
+        let made = render(&set.order(About::default()), &Job::new()).unwrap();
+        assert!(set.work().is_dir());
+        // The engine looks at the film first, and refuses while there is none.
+        assert!(clean(&set.root(), &set.stand_in.env, &set.worktree(), &set.scratch(), &set.home.path().join("none.mp4")).is_err());
+        assert!(set.work().is_dir());
+        clean(&set.root(), &set.stand_in.env, &set.worktree(), &set.scratch(), &made.path).unwrap();
+        assert!(!set.work().exists());
     }
 
     #[test]
@@ -545,10 +826,16 @@ mod tests {
     #[test]
     fn a_sheet_is_drawn_beside_its_storyboard() {
         let set = Set::new();
-        let storyboard = set.scratch().join("storyboard.json");
-        let drawn = preview(&set.root(), &set.stand_in.env, &set.worktree(), &storyboard, &[3.2, 7.0], &Tts::System, None).unwrap();
+        let drawn = preview(&set.root(), &set.stand_in.env, &set.source(), &[3.2, 7.0], &Tts::System, None).unwrap();
         assert_eq!((drawn.out, drawn.times), (set.scratch().join("sheet.png"), vec![3.2, 7.0]));
         assert!(set.scratch().join("sheet.png").is_file());
+        // The engine names the copy it was given; its words are about the session's folder.
+        let refused = json!({ "ok": false, "errors": ["x"], "warnings": [] }).to_string();
+        set.stand_in.answers(json!([{ "args": ["video.mjs", "preview"], "stdout": refused }]));
+        assert!(matches!(set.preview(), Err(Unmade::Engine(Failure::Storyboard { errors, .. })) if errors == ["x"]));
+        let work = Work::begin(&set.root(), &set.worktree(), &set.storyboard(), true).unwrap();
+        let said = format!("image \"gone.png\" not found (looked in {})", work.storyboard.parent().unwrap().display());
+        assert_eq!(work.own_failure(Failure::Refused(said)), Failure::Refused(format!("image \"gone.png\" not found (looked in {})", set.scratch().display())));
     }
 
     #[test]
@@ -588,24 +875,21 @@ mod tests {
         say(&answers::check(&root, &env));
         assert!(!went_well(&answers::guide(&root, &env)), "nothing is fetched to look");
         // The first sheet fetches the engine. An empty storyboard is refused, in the engine's words.
-        let refused = preview(&root, &env, &worktree, &storyboard, &[], &Tts::System, None);
+        let source = Source { worktree: worktree.clone(), storyboard: storyboard.clone(), look: Some(worktree.clone()) };
+        let refused = preview(&root, &env, &source, &[], &Tts::System, None);
         assert!(matches!(refused, Err(Unmade::Engine(Failure::Storyboard { .. }))), "{refused:?}");
-        say(&answers::lint(&root, &env, &worktree, &storyboard, &Tts::System));
+        say(&answers::lint(&root, &env, &source, &Tts::System));
         let example = root.join("show-me-how/engine/skills/video/references/example.storyboard.json");
         std::fs::copy(&example, &storyboard).unwrap();
-        say(&answers::lint(&root, &env, &worktree, &storyboard, &Tts::System));
+        say(&answers::lint(&root, &env, &source, &Tts::System));
         assert!(went_well(&answers::guide(&root, &env)));
-        let sheet = preview(&root, &env, &worktree, &storyboard, &[], &Tts::System, None);
+        let sheet = preview(&root, &env, &source, &[], &Tts::System, None);
         assert!(scratch.join(storyboard::SHEET).is_file());
         say(&answers::preview(sheet, None));
 
         let films = Films::at(&root);
-        let names = |dir: &Path| {
-            let mut names: Vec<String> = std::fs::read_dir(dir).unwrap().map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned()).collect();
-            names.sort();
-            names
-        };
-        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), worktree: worktree.clone(), storyboard: storyboard.clone(), draft: true, tts: Tts::Silent, about: About { project: Some("shop".into()), ..About::default() } };
+        let work = work::folder(&root, &worktree, &scratch);
+        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, tts: Tts::Silent, about: About { project: Some("shop".into()), ..About::default() } };
 
         // Stopped while it draws: no film, no line, and nothing of it in either folder.
         let job = Job::new();
@@ -619,10 +903,12 @@ mod tests {
             made.join().unwrap()
         });
         say(&answers::render(&films, stopped, None, &job));
-        eprintln!("after the stop: {:?} and {:?}", names(&films.dir), names(&scratch));
+        eprintln!("after the stop: {:?}, {:?} and {:?}", names(&films.dir), names(&work), names(&scratch));
         assert!(films.list(&Filter::default()).unwrap().is_empty());
         assert!(!names(&films.dir).iter().any(|name| name.contains(".mp4") || name.contains(".png")));
-        assert!(!names(&scratch).iter().any(|name| name.starts_with("movie-") || name.starts_with("mix-")));
+        assert_eq!(names(&work), ["voice"]);
+        let recordings = names(&work.join("voice"));
+        assert!(!recordings.is_empty());
 
         // Made, then made again: the second takes the place of the first.
         let first = render(&order(&env), &Job::new()).unwrap();
@@ -636,6 +922,22 @@ mod tests {
         assert_eq!(std::fs::metadata(films.film(&film.id)).unwrap().len(), film.bytes);
         assert!(std::fs::read(films.picture(&film.id)).unwrap().starts_with(b"\x89PNG"));
         assert!(!names(&films.dir).iter().any(|name| name.contains("part") || name.contains(&first.film.id)));
+        // The engine left the session's folder alone, and used what it had recorded before.
+        assert_eq!(names(&scratch), [storyboard::SHEET, "storyboard.json"]);
+        assert_eq!((names(&work), names(&work.join("voice"))), (vec!["voice".to_string()], recordings));
+        assert_eq!(names(&worktree), [storyboard::FOLDER]);
+
+        // A picture beside the storyboard is in the film; one that is missing is named where it belongs.
+        std::fs::copy(films.picture(&film.id), scratch.join("shelf.png")).unwrap();
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&storyboard).unwrap()).unwrap();
+        value["scenes"][0]["props"]["shelf"] = json!({ "is": "image", "src": "./shelf.png", "x": 0.5 });
+        std::fs::write(&storyboard, value.to_string()).unwrap();
+        let drawn = preview(&root, &env, &source, &[1.0], &Tts::System, None);
+        say(&answers::preview(drawn, None));
+        std::fs::remove_file(scratch.join("shelf.png")).unwrap();
+        let missing = preview(&root, &env, &source, &[1.0], &Tts::System, None).unwrap_err().to_string();
+        eprintln!("without its picture: {missing}");
+        assert!(missing.contains(&*scratch.to_string_lossy()) && !missing.contains("take-"), "{missing}");
         say(&answers::check(&root, &env));
     }
 }

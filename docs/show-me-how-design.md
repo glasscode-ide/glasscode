@@ -97,6 +97,7 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 
 - `check`, `lint`, `preview` and `render` take `--tts gemini-api|system|silent`. The app passes it on every call.
 - The engine looks for ffmpeg in `FFMPEG_PATH` first. The app always sets it (6.3).
+- `--storyboard`, `--scratch` and the contact sheet's `--out` are in a folder of the app's own (6.10), never in a worktree. `--cwd` is only where the engine reads `show-me-how.md` (6.5).
 - `scripts/work.mjs start|clean`, `scripts/slug.mjs`, and the files `skills/video/references/comedy.md`, `storyboard.md` and `example.storyboard.json` belong to the contract as well.
 - A storyboard's `length` is 10 to 300 seconds.
 
@@ -184,7 +185,7 @@ Glasscode starts an ordinary interactive session, marked as a film session (a ne
 - Claude also gets a second skill in Glasscode's plugin, `skills/show-me-how/SKILL.md`, and Codex a line in its instructions. Both say: to make a film, or when the person asks for a video of something, run `glasscode video make`; inside a film session, follow `glasscode video guide`.
 - The agent defaults to the source session's agent and account, and the person can change it in the tab.
 - **Trust.** A film session about a quarantined session is quarantined before it starts (`control_mark_quarantined`), and a film about a stranger's pull request is quarantined as a review of it is (`control_quarantine_for`).
-- The film session stays until the person closes it. Its scratch folder is cleaned (`work.mjs clean`) when the film is deleted, when its session is closed, or when its worktree is removed, whichever comes first.
+- The film session stays until the person closes it. Its scratch folder is cleaned (`work.mjs clean`) when the film is deleted, when its session is closed, or when its worktree is removed, whichever comes first. The app's work folder for that storyboard (6.10) goes with it, recordings and all.
 
 `glasscode video guide` prints Glasscode's own steps, then the engine's `comedy.md`, `storyboard.md` and example, then its catalog. The steps:
 
@@ -205,7 +206,7 @@ Glasscode starts an ordinary interactive session, marked as a film session (a ne
 - Voices offered: Gemini (greyed out without a key), this computer's voice, none (text and music). Without a key the default is this computer's voice.
 - **What leaves the machine.** With the Gemini voice, the narration lines of the storyboard go to Google. Nothing else does. A project marked `local_only` never uses Gemini: its films use this computer's voice, and the tab says why.
 - When the narrator cannot record (no network, the day's free requests used up), no film is written; the tab says why and offers "Make it with this computer's voice".
-- The repo's own `show-me-how.md` (mascot, font, colours) is honoured through `--cwd`; its `tts` line is not. For a quarantined film session `--cwd` is the project's own checkout, because a stranger's copy could name any font file on the computer.
+- The repo's own `show-me-how.md` (mascot, font, colours) is honoured through `--cwd`; its `tts` line is not. In a worktree a quarantined session works in, `--cwd` is the project's own checkout, or the engine's own folder when there is no other checkout, because a stranger's copy could name any font file on the computer. This holds for `lint`, `preview` and `render`, and also when the person asks for the film.
 
 ### 6.6 The ops and the films
 
@@ -224,12 +225,14 @@ A new op group, `video`, with its own gate row.
 | `video delete <film>` | removes a film | Destructive; the person only |
 
 - `glasscode show` is taken (`app.open`), so the noun is `video`, with `videos` and `film` as aliases.
-- A storyboard path must lie under `.show-me-how/` in the calling session's worktree. Any other path is refused before the engine starts.
+- A storyboard path must lie under `.show-me-how/` in the calling session's worktree. Any other path is refused before the engine starts, and one on another drive or another computer before the disk is touched. A link or a junction on the way is refused. So is a path that leads into a project by another name, because the gate read the rules of the project the path names.
+- The storyboard is read once, when it is the film's turn, and the pictures it names with it, through an open that follows no link and takes no file with a second name. The engine gets copies (6.10). What the session changes later changes nothing.
 - The engine runs through a process helper modelled on `runtime::driver::Proc`: no shell, a cleared and rebuilt environment, stderr read as it comes so that `NN%` becomes the job's progress, and `sys::end_tree` on cancel.
-- One render at a time on the machine; a second waits and says so.
-- **Permissions.** The `video` group is allowed for every kind of session at every level, with two exceptions: `video make` follows the rules for starting a session, and `video delete` is the person's. Reason: the person asked for this film, a render writes only into Glasscode's own folder, and what it can spend is a few of the person's daily Gemini requests, one render at a time. This also covers a film session that an agent or the CLI started, which is marked Automation for life and would otherwise meet a card at every render.
+- One render at a time on the machine; a second waits and says so. A session has one render that waits at most; another is refused.
+- **What an agent is told.** A storyboard is an agent's text, perhaps written after reading a stranger's. Its title is kept to 80 letters and the sentence it teaches to 160, both without control characters. A reply to anyone but the person is marked as data, as the reads of git and of pull requests are, except `check` and `guide`. `video list`, `open` and `delete` name only films of projects the caller may read by name.
+- **Permissions.** The `video` group, and the reads `check`, `guide`, `lint` and `list`, are allowed for every kind of session at every level, with two exceptions: `video make` follows the rules for starting a session, and `video delete` is the person's. Reason: the person asked for this film, a render writes only into Glasscode's own folder, and what it can spend is a few of the person's daily Gemini requests, one render at a time. This also covers a film session that an agent or the CLI started, which is marked Automation for life and would otherwise meet a card at every render.
 - **The CLI and long jobs.** A typed `glasscode` command for an op in `LONG` runs detached and then waits, printing the job's changed progress on stderr and its result at the end; `--detach` prints the id and returns, for agents whose shell tool has a time limit. An op that passed an approval card gets a job as well, so it has progress and cancel.
-- **Storage.** A film is `~/.glasscode/videos/<id>.mp4` with `<id>.png`, and one line in `~/.glasscode/videos/index.json`: id, title, the sentence it teaches, subject kind and reference, project, session, film session, length preset, seconds, bytes, voice, chapter, created. A film of the same subject and the same request replaces the earlier one; a different request makes a new film. The folder is the app's: sessions never read or write it. Removing Glasscode's data removes the films, so the card offers "Save a copy…".
+- **Storage.** A film is `~/.glasscode/videos/<id>.mp4` with `<id>.png`, and one line in `~/.glasscode/videos/index.json`: id, title, the sentence it teaches, subject kind and reference, project, session, film session, length preset, seconds, bytes, voice, whether it is a draft, chapter, created. A film of the same subject and the same request replaces every earlier one; a different request makes a new film. A topic nobody put in words is known by its title alone, so there it must also be the same session's. A draft never replaces a whole film. The id of a film is in the index before its file is written, so a film that was never filed is removed by the next render. The folder is the app's: sessions never read or write it. Removing Glasscode's data removes the films, so the card offers "Save a copy…".
 - The picture is the middle tile's frame, drawn with the engine's `preview --at`.
 
 ### 6.7 When a film is ready
@@ -267,8 +270,11 @@ The transcript is paged whole with `transcript::read` cursors, not read from its
 |---|---|---|
 | `~/.glasscode/show-me-how/engine/`, `ffmpeg/` | the fetched engine, its packages, ffmpeg | Authority |
 | `~/.glasscode/videos/` | films, pictures, `index.json` | the app's; sessions denied |
-| `<worktree>/.show-me-how/` | brief, storyboard, contact sheets, recordings in progress | scratch, out of git |
-| `~/.show-me-how/voice/` | the engine's week of recordings | the engine's |
+| `~/.glasscode/show-me-how/work/<hash>/` | where the engine works: `voice/` with the recordings, and for each call a `take-<id>/` with a copy of the storyboard and its pictures | Authority |
+| `<worktree>/.show-me-how/` | brief, storyboard, its pictures, the contact sheet | scratch, out of git |
+| `~/.show-me-how/voice/` | a week of recordings of the plugin's own films, where the engine looks too | the engine's |
+
+A session writes its worktree at any time, and the engine has the person's rights, so the engine never reads or writes there. Each folder of storyboards has one work folder, named by a hash of its path. Copied in are the storyboard and the PNG, JPEG and WebP files its `src` fields name, at most 20 MB each and 100 MB together. Copied out is the contact sheet, beside the session's storyboard. A `take-` folder goes when the call ends. The recordings stay, so a film made again after a small change records only what is new. They go when the film is done with (6.4), or after a week without use.
 
 ## 7. Windows and macOS
 
@@ -281,7 +287,8 @@ The transcript is paged whole with `transcript::read` cursors, not read from its
 ## 8. Risks
 
 - **A film can be wrong.** The guide's facts-with-proof step and the sources in the final message are the guard. A film of a session also depends on the digest; item 7 of 6.8 says what it could not know.
-- **A storyboard written after reading a stranger's text is untrusted.** The engine treats it as data and refuses picture paths outside the storyboard's folder (`make.mjs` 147-155); the stranger's `show-me-how.md` is not read.
+- **A storyboard written after reading a stranger's text is untrusted.** The engine treats it as data, works on copies in the app's folder, and refuses picture paths outside the storyboard's folder (`make.mjs` 147-155). The stranger's `show-me-how.md` is not read. A picture itself is still decoded by the engine's image library, which is fetched at the version the engine pins.
+- **Any worktree's `show-me-how.md` can name a font file.** The engine reads it from the worktree of a session that is not quarantined, and an agent can write it there. It can make the engine open a file as a font, not show its text.
 - **The tarball's checksum.** GitHub makes tag tarballs on request and has changed their bytes before. If the checksum fails, the message says so and nothing is run; the fix is an asset attached to the engine's release.
 - **Node.js is missing for some people.** This is the known cost of the Node engine, and how often first use stops there is the signal for a Rust engine.
 - **GPL ffmpeg and LGPL libvips are fetched onto the person's machine**, never into the bundle. The tab names what is fetched and from where.

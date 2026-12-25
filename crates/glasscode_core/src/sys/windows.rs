@@ -876,6 +876,88 @@ pub(crate) fn sound_alias(sound: super::Sound) -> windows::core::PCWSTR {
     }
 }
 
+// ----- a file of a folder that others write ------------------------------------------------------
+
+/// Open the file `below` the folder `root` to read it. No link is followed on the way down from
+/// `root`, and the file has no second name: whoever writes below `root` cannot make it another
+/// file, not even while this looks.
+pub fn open_inside(root: &Path, below: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (_held, path) = hold_inside(root, below)?;
+    let file = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&path)?;
+    let meta = file.metadata()?;
+    if is_link(&meta) || !meta.is_file() || names_of(&file)? != 1 { Err(super::not_its_own(&path)) } else { Ok(file) }
+}
+
+/// Write the file `below` the folder `root` whole, in a folder that is there. No link is followed on
+/// the way; one that has the file's name, and a file with a second name, is replaced and what it
+/// leads to stays as it is.
+pub fn write_inside(root: &Path, below: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    let (_held, path) = hold_inside(root, below)?;
+    let mut number = [0; 8];
+    super::random_bytes(&mut number);
+    let part = path.with_file_name(format!("{:016x}.part", u64::from_ne_bytes(number)));
+    let write = || {
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&part)?;
+        file.write_all(bytes)?;
+        drop(file);
+        std::fs::rename(&part, &path)
+    };
+    write().inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
+    })
+}
+
+/// Look at what has the name itself, not at what it leads to.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+/// The path of `below` in `root`, and each folder on the way to it, held open: Windows moves and
+/// deletes no folder that is open like this, so none can become a link while the file is used.
+/// `root` itself may be reached through a link, which is the person's.
+fn hold_inside(root: &Path, below: &Path) -> std::io::Result<(Vec<std::fs::File>, std::path::PathBuf)> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::path::Component;
+    const FILE_LIST_DIRECTORY: u32 = 0x1;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let hold = |folder: &Path, more: u32| std::fs::OpenOptions::new().access_mode(FILE_LIST_DIRECTORY).share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | more).open(folder);
+    let mut held = vec![hold(root, 0)?];
+    let mut at = root.to_path_buf();
+    let mut names = below.components().peekable();
+    while let Some(name) = names.next() {
+        // A `:` names another stream of a file.
+        let Component::Normal(name) = name else { break };
+        if name.to_string_lossy().contains(':') {
+            break;
+        }
+        at.push(name);
+        if names.peek().is_none() {
+            return Ok((held, at));
+        }
+        let folder = hold(&at, FILE_FLAG_OPEN_REPARSE_POINT)?;
+        let meta = folder.metadata()?;
+        if is_link(&meta) || !meta.is_dir() {
+            return Err(super::not_its_own(&at));
+        }
+        held.push(folder);
+    }
+    Err(super::not_its_own(&root.join(below)))
+}
+
+/// How many names an open file has: more than one is a hard link.
+fn names_of(file: &std::fs::File) -> std::io::Result<u32> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for as long as `file`, and `about` is a struct of ours to fill.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.map_err(control::io_error)?;
+    Ok(about.nNumberOfLinks)
+}
+
 // ----- agent browser (S17) ---------------------------------------------------------------------
 
 /// Start `command` as a program of its own, as `open` starts one on the Mac: without a console,

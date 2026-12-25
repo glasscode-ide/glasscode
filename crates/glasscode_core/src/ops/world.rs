@@ -121,11 +121,28 @@ impl World {
     }
 
     /// The project whose folder or worktree `path` lies in: a worktree is rarely below its
-    /// project's own folder, and the nearest one counts.
+    /// project's own folder, and the nearest one counts. By the texts, as the disk would read them
+    /// (`paths::below`): this is asked on the main thread, where nothing looks at the disk. So a
+    /// folder that is reached by another name is not known here, and who opens the file asks again
+    /// for the worktree it found.
     pub fn project_at(&self, path: &Path) -> Option<String> {
         let worktrees = self.worktrees.iter().map(|w| (&w.path, &w.project)).chain(self.sessions.iter().map(|s| (&s.worktree, &s.project)));
         let folders = worktrees.chain(self.projects.iter().map(|p| (&p.root, &p.id)));
-        folders.filter(|(dir, _)| path.starts_with(dir)).max_by_key(|(dir, _)| dir.as_os_str().len()).map(|(_, project)| project.clone())
+        folders.filter(|(dir, _)| crate::paths::below(dir, path).is_some()).max_by_key(|(dir, _)| dir.components().count()).map(|(_, project)| project.clone())
+    }
+
+    /// Whether the folder `found` on the disk is in the project that `named`, a path, is in by its
+    /// text: the one whose rules the gate read. A link or a junction can lead from one to another.
+    /// It looks at the disk.
+    pub fn is_in_the_project_of(&self, found: &Path, named: &Path) -> bool {
+        let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let on_disk = World {
+            projects: self.projects.iter().map(|p| ProjectView { root: real(&p.root), ..p.clone() }).collect(),
+            worktrees: self.worktrees.iter().map(|w| WorktreeView { path: real(&w.path), ..w.clone() }).collect(),
+            sessions: self.sessions.iter().map(|s| SessionPlace { worktree: real(&s.worktree), ..s.clone() }).collect(),
+            ..World::default()
+        };
+        on_disk.project_at(&real(found)) == self.project_at(named)
     }
 }
 
@@ -597,6 +614,38 @@ mod tests {
             let film = typed(name, serde_json::json!({ "storyboard": storyboard }));
             assert_eq!((film.projects, film.paths, film.leaves_machine), (vec![key("shop-3f9a1c").unwrap()], vec![PathBuf::from("/code/shop"), PathBuf::from(storyboard)], false), "{name}");
         }
+    }
+
+    /// The gate reads the rules of the project a storyboard's path is in, so what the disk takes for
+    /// that folder counts as it.
+    #[test]
+    fn a_storyboard_is_in_its_project_however_the_path_is_written() {
+        let w = world(false);
+        let below = ".show-me-how/a-video/storyboard.json";
+        assert_eq!(w.project_at(&Path::new("/wt/shop/feat-checkout").join(below)).as_deref(), Some("p-shop"));
+        assert_eq!(w.project_at(Path::new("/wt/shop/feat-checkout-2/x")), None);
+        if cfg!(any(target_os = "macos", windows)) {
+            assert_eq!(w.project_at(&Path::new("/WT/Shop/FEAT-checkout").join(below)).as_deref(), Some("p-shop"));
+        }
+
+        // Another name of the folder: the text does not say so, and the disk does.
+        let home = tempfile::tempdir().unwrap();
+        let [shop, app] = ["shop", "app"].map(|name| home.path().join(name));
+        for dir in [&shop, &app] {
+            std::fs::create_dir(dir).unwrap();
+        }
+        let w = World {
+            worktrees: vec![WorktreeView { project: "p-shop".into(), path: shop.clone(), branch: "x".into() }, WorktreeView { project: "p-app".into(), path: app.clone(), branch: "x".into() }],
+            ..world(false)
+        };
+        let (named, inside) = (home.path().join("named"), app.join("named"));
+        for link in [&named, &inside] {
+            crate::video::storyboard::tests::link(link, &shop);
+        }
+        assert!(w.is_in_the_project_of(&shop, &shop.join(below)) && w.is_in_the_project_of(home.path(), &home.path().join(below)));
+        assert_eq!((w.project_at(&named.join(below)), w.project_at(&inside.join(below)).as_deref()), (None, Some("p-app")));
+        assert!(!w.is_in_the_project_of(&named, &named.join(below)));
+        assert!(!w.is_in_the_project_of(&inside, &inside.join(below)));
     }
 
     /// A value of each kind of argument, for an op built in a test.

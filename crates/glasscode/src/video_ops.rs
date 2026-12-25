@@ -2,20 +2,21 @@
 //! then the core makes, lists and shows them (`glasscode_core::video`), off the main thread. What
 //! the window shows of a film while it is made is kept here too ([`VideoState`]).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use glasscode_core::caller::Caller as Channel;
 use glasscode_core::control::{Kind, Reply};
-use glasscode_core::ops::Op;
 use glasscode_core::ops::job::{Job, Progress};
-use glasscode_core::paths;
-use glasscode_core::video::films::{Films, Filter};
-use glasscode_core::video::make::{self, About, Order};
+use glasscode_core::ops::{self, Op, World};
+use glasscode_core::video::answers::told;
+use glasscode_core::video::films::{Film, Films, Filter};
+use glasscode_core::video::make::{self, About, Order, Source, Stranger};
 use glasscode_core::video::storyboard::Place;
 use glasscode_core::video::{Tts, answers};
+use glasscode_core::{gate, paths};
 use gpui::{AppContext as _, Context};
 use serde_json::json;
 
@@ -92,14 +93,16 @@ impl VideoState {
         self.asked
     }
 
-    /// The film `number` ended with `reply`; `made` is its id, and the id of the film it replaced.
-    fn end(&mut self, number: u64, made: Option<&(String, Option<String>)>, reply: &Reply) {
+    /// The film `number` ended with `reply`; `made` is its id, and the ids of those it replaced.
+    fn end(&mut self, number: u64, made: Option<&(String, Vec<String>)>, reply: &Reply) {
         let Some(at) = self.making.iter().position(|making| making.number == number) else { return };
         let making = self.making.remove(at);
         match (made, reply) {
             (Some((id, replaced)), _) => {
-                self.ready.retain(|ready| Some(ready) != replaced.as_ref());
+                self.ready.retain(|ready| !replaced.contains(ready));
                 self.ready.push(id.clone());
+                // One that was asked for meanwhile, and refused.
+                self.failed.remove(&making.storyboard);
             }
             // The person, or whoever asked for it, stopped it: nothing went wrong.
             (None, Reply::Done { data, .. }) if data["status"] == "cancelled" => {}
@@ -126,10 +129,37 @@ impl VideoState {
     }
 }
 
-/// Where the storyboard a caller names must lie, and the whole path it named.
-fn place(ws: &Workspace, caller: &Caller, op: &Op) -> Result<(Place, PathBuf), Reply> {
+/// The storyboard a caller names, before the disk is looked at.
+#[derive(Clone)]
+struct Asked {
+    /// Where it must lie.
+    place: Place,
+    /// The whole path it named.
+    path: PathBuf,
+    /// The projects and worktrees when it was asked: which project the gate decided on.
+    world: Arc<World>,
+    strangers: Arc<Vec<Stranger>>,
+}
+
+impl Asked {
+    /// Find it: on a background task, before anyone is asked and again when it is used.
+    fn find(&self) -> Result<Source, String> {
+        let (worktree, storyboard) = self.place.find(&self.path)?;
+        // The gate read the rules of the project the path names. One that gets into a worktree by
+        // another name of it would go by the wrong ones. A session is held to its own worktree,
+        // whose project's rules the gate always reads.
+        if matches!(self.place, Place::Folder(_)) && !self.world.is_in_the_project_of(&worktree, &self.path) {
+            return Err(format!("{} leads into a project by another name: run this in the project's own folder.", self.path.display()));
+        }
+        let look = make::look_from(&worktree, &self.strangers);
+        Ok(Source { worktree, storyboard, look })
+    }
+}
+
+fn asked(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Asked, Reply> {
     let given = op.text("storyboard").unwrap_or_default().trim().to_string();
-    let whole = |base: Option<&Path>| ws.world(caller).expand(&given, base);
+    let world = ws.world(caller);
+    let whole = |base: Option<&Path>| world.expand(&given, base);
     let place = match &caller.channel {
         // The app's own record: a session names no other worktree by standing in it.
         Channel::Session { id, .. } => match ws.state.session(id) {
@@ -143,11 +173,34 @@ fn place(ws: &Workspace, caller: &Caller, op: &Op) -> Result<(Place, PathBuf), R
             None => return Err(failed("Run this in the worktree the storyboard is in.")),
         },
     };
-    let path = whole(caller.cwd.as_deref().or(match &place {
+    let path = glasscode_core::sys::clean_path(&whole(caller.cwd.as_deref().or(match &place {
         Place::Worktree(worktree) => Some(worktree.as_path()),
         Place::Folder(_) => None,
-    }));
-    Ok((place, path))
+    })));
+    Ok(Asked { place, path, world: Arc::new(world), strangers: Arc::new(strangers(ws)) })
+}
+
+/// Where the quarantined sessions work. It is asked of the worktree and not of who calls: the
+/// person's own click films such a session's storyboard with the same worktree around it.
+fn strangers(ws: &Workspace) -> Vec<Stranger> {
+    let quarantined = ws.state.sessions.iter().filter(|session| ws.control.authority.origin(&session.id) == gate::SessionOrigin::Quarantine);
+    quarantined.map(|session| Stranger { worktree: session.worktree.clone(), checkout: ws.state.project(&session.project_id).map(|project| project.root.clone()) }).collect()
+}
+
+/// The films `caller` may be told of: none of a project that is switched off, which is as hidden as
+/// its sessions, and none of one whose list the gate would keep from this caller.
+fn shown(ws: &Workspace, caller: &Caller) -> impl Fn(&Film) -> bool + Send + 'static {
+    let person = ws.caller_is_person(caller);
+    let (list, policy) = (ops::typed("video.list", json!({})).ok(), ws.control_policy_set());
+    let may_tell = |id: &str| match (ws.control.project_keys.get(id), &list) {
+        (Some(key), Some(list)) => gate::may_tell(&caller.channel, list, key, &policy),
+        // No rule names a project without a key.
+        (None, _) => true,
+        (_, None) => false,
+    };
+    let told: HashSet<String> = ws.state.projects.iter().map(|project| project.id.clone()).filter(|id| person || may_tell(id)).collect();
+    let hidden = ws.state.hidden_projects.clone();
+    move |film| film.project.as_ref().is_none_or(|project| !hidden.contains(project) && (person || told.contains(project)))
 }
 
 /// What the list says of a film this caller makes, beside what its storyboard says. The one place
@@ -180,30 +233,30 @@ fn video_guide(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
 }
 
 fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
-    let (place, path) = place(ws, caller, op)?;
-    let env = ws.env.clone();
-    read_later(move || match place.find(&path) {
-        Ok((worktree, storyboard)) => answers::lint(&paths::root(), &env, &worktree, &storyboard, &Tts::System),
+    let asked = asked(ws, caller, op)?;
+    let (env, person) = (ws.env.clone(), ws.caller_is_person(caller));
+    read_later(move || match asked.find() {
+        Ok(source) => told(person, answers::lint(&paths::root(), &env, &source, &Tts::System)),
         Err(why) => failed(why),
     })
 }
 
 fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
-    let (place, path) = place(ws, caller, op)?;
+    let asked = asked(ws, caller, op)?;
     let at = make::seconds(op.text("at")).map_err(usage)?;
-    let (env, session) = (ws.env.clone(), caller.session.clone());
-    let planned = plan(Kind::Board, format!("draw the contact sheet of {}", short(&path)), {
-        let (place, path) = (place.clone(), path.clone());
+    let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
+    let planned = plan(Kind::Board, format!("draw the contact sheet of {}", short(&asked.path)), {
+        let asked = asked.clone();
         move |_, r, _, cx| {
             let job = r.job();
             let task = cx.background_spawn(async move {
-                let drawn = place.find(&path).map_err(make::Unmade::from).and_then(|(worktree, storyboard)| {
+                let drawn = asked.find().map_err(make::Unmade::from).and_then(|source| {
                     // It hears nothing: the voice only settles how long the lines take.
-                    let sheet = make::preview(&paths::root(), &env, &worktree, &storyboard, &at, &Tts::System, job.as_deref())?;
-                    Ok((storyboard, sheet))
+                    let sheet = make::preview(&paths::root(), &env, &source, &at, &Tts::System, job.as_deref())?;
+                    Ok((source.storyboard, sheet))
                 });
                 let sheet = drawn.as_ref().ok().map(|(storyboard, sheet)| Sheet { storyboard: storyboard.clone(), path: sheet.out.clone(), seconds: sheet.seconds });
-                (sheet, answers::preview(drawn.map(|(_, sheet)| sheet), job.as_deref()))
+                (sheet, told(person, answers::preview(drawn.map(|(_, sheet)| sheet), job.as_deref())))
             });
             cx.spawn(async move |this, cx| {
                 let (sheet, reply) = task.await;
@@ -218,29 +271,27 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             .detach();
         }
     });
-    checked(planned, move || place.find(&path).map(drop).map_err(failed))
+    checked(planned, move || asked.find().map(drop).map_err(failed))
 }
 
 fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
-    let (place, path) = place(ws, caller, op)?;
+    let asked = asked(ws, caller, op)?;
     let voice = make::voice_for(op.text("voice")).map_err(usage)?;
     let draft = op.on("draft");
-    let about = about(ws, caller, &path);
-    let (env, session) = (ws.env.clone(), caller.session.clone());
-    let planned = plan(Kind::Board, format!("make a film from {}", short(&path)), {
-        let (place, path) = (place.clone(), path.clone());
+    let about = about(ws, caller, &asked.path);
+    let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
+    let planned = plan(Kind::Board, format!("make a film from {}", short(&asked.path)), {
+        let asked = asked.clone();
         move |ws, r, _, cx| {
             // `glasscode wait` and `glasscode cancel` reach the caller's job. One that only waits for
             // the answer has none: the window still shows how far it is, and stops it.
             let job = r.job().unwrap_or_else(Job::new);
-            let number = ws.video.begin(path.clone(), session, job.clone());
+            let number = ws.video.begin(asked.path.clone(), session, job.clone());
             ws.watch_film(number, cx);
             let task = cx.background_spawn(async move {
                 let root = paths::root();
-                let made = place.find(&path).map_err(make::Unmade::from).and_then(|(worktree, storyboard)| {
-                    make::render(&Order { root: root.clone(), env: (*env).clone(), worktree, storyboard, draft, tts: voice.tts, about }, &job)
-                });
-                let film = made.as_ref().ok().map(|made| (made.film.id.clone(), made.replaced.as_ref().map(|film| film.id.clone())));
+                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts, about }, &job));
+                let film = made.as_ref().ok().map(|made| (made.film.id.clone(), made.replaced.iter().map(|film| film.id.clone()).collect()));
                 let title = made.as_ref().ok().map(|made| made.film.title.clone());
                 (film, title, answers::render(&Films::at(&root), made, voice.note.as_deref(), &job))
             });
@@ -252,13 +303,14 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                         Some(title) => ws.show_toast(format!("Film ready: {title}"), cx),
                         None => cx.notify(),
                     }
-                    ws.reply(r, reply);
+                    // The window keeps the plain words: they are for the person.
+                    ws.reply(r, told(person, reply));
                 });
             })
             .detach();
         }
     });
-    checked(planned, move || place.find(&path).map(drop).map_err(failed))
+    checked(planned, move || asked.find().map(drop).map_err(failed))
 }
 
 fn video_list(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
@@ -267,21 +319,18 @@ fn video_list(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
         session: op.text("session").map(|word| ws.find_session(word, caller)).transpose()?,
         pr: op.number("pr"),
     };
-    // A film of a project that is switched off is as hidden as its sessions.
-    let hidden = ws.state.hidden_projects.clone();
+    let (shown, person) = (shown(ws, caller), ws.caller_is_person(caller));
     let names: HashMap<String, String> = ws.state.projects.iter().map(|project| (project.id.clone(), project.name.clone())).collect();
-    read_later(move || {
-        let shown = |project: Option<&String>| project.is_none_or(|project| !hidden.contains(project));
-        answers::list(&Films::at(&paths::root()), &filter, |film| shown(film.project.as_ref()), |project| names.get(project).cloned())
-    })
+    read_later(move || told(person, answers::list(&Films::at(&paths::root()), &filter, shown, |project| names.get(project).cloned())))
 }
 
-fn video_open(_: &mut Workspace, _: &Caller, op: &Op) -> Planned {
+fn video_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let (word, folder) = (op.text("film").unwrap_or_default().to_string(), op.on("folder"));
+    let (shown, person) = (shown(ws, caller), ws.caller_is_person(caller));
     plan(Kind::Show, format!("open the film {word}"), move |_, r, _, cx| {
         let task = cx.background_spawn(async move {
             let films = Films::at(&paths::root());
-            let film = films.find(&word).map_err(|error| format!("{error:#}"))?;
+            let film = films.find(&word, shown).map_err(|error| format!("{error:#}"))?;
             let file = films.film(&film.id);
             if file.is_file() { Ok((film, file)) } else { Err(format!("The film “{}” is in the list, but its file is gone: {}.", film.title, file.display())) }
         });
@@ -290,17 +339,18 @@ fn video_open(_: &mut Workspace, _: &Caller, op: &Op) -> Planned {
             let _ = this.update(cx, |ws, cx| {
                 let (film, file) = match found {
                     Ok(found) => found,
-                    Err(why) => return ws.reply(r, failed(why)),
+                    Err(why) => return ws.reply(r, told(person, failed(why))),
                 };
                 let path = file.clone();
                 crate::center::start_outside(
                     move || if folder { glasscode_core::sys::reveal_path(&path) } else { glasscode_core::sys::open_path(&path) },
                     move |ws, result, _| {
                         let place = if folder { " in its folder" } else { "" };
-                        ws.reply(r, match result {
+                        let reply = match result {
                             Ok(()) => Reply::ok(format!("Opened “{}”{place}.", film.title), json!({ "id": film.id, "path": file })),
                             Err(error) => failed(format!("Could not open “{}”{place}: {error}", film.title)),
-                        });
+                        };
+                        ws.reply(r, told(person, reply));
                     },
                     cx,
                 );
@@ -310,10 +360,11 @@ fn video_open(_: &mut Workspace, _: &Caller, op: &Op) -> Planned {
     })
 }
 
-fn video_delete(_: &mut Workspace, _: &Caller, op: &Op) -> Planned {
+fn video_delete(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let word = op.text("film").unwrap_or_default().to_string();
+    let (shown, person) = (shown(ws, caller), ws.caller_is_person(caller));
     plan(Kind::Remove, format!("delete the film {word}"), move |_, r, _, cx| {
-        let task = cx.background_spawn(async move { answers::delete(&Films::at(&paths::root()), &word) });
+        let task = cx.background_spawn(async move { answers::delete(&Films::at(&paths::root()), &word, shown) });
         cx.spawn(async move |this, cx| {
             let reply = task.await;
             let _ = this.update(cx, |ws, cx| {
@@ -321,7 +372,7 @@ fn video_delete(_: &mut Workspace, _: &Caller, op: &Op) -> Planned {
                     ws.video.ready.retain(|id| data["id"] != id.as_str());
                     cx.notify();
                 }
-                ws.reply(r, reply);
+                ws.reply(r, told(person, reply));
             });
         })
         .detach();
@@ -353,8 +404,8 @@ impl Workspace {
 mod tests {
     use super::*;
 
-    fn made(id: &str, replaced: Option<&str>) -> (String, Option<String>) {
-        (id.into(), replaced.map(str::to_string))
+    fn made(id: &str, replaced: &[&str]) -> (String, Vec<String>) {
+        (id.into(), replaced.iter().map(|id| id.to_string()).collect())
     }
 
     #[test]
@@ -380,11 +431,18 @@ mod tests {
         assert!(state.failed.is_empty() && state.making.is_empty() && state.ready.is_empty());
 
         // A film made again takes the place of the earlier one.
-        for film in [made("a", None), made("b", None), made("c", Some("a"))] {
+        for film in [made("a", &[]), made("b", &[]), made("c", &["a"])] {
             let number = state.begin(storyboard.clone(), None, Job::new());
             state.end(number, Some(&film), &Reply::ok("Film ready.", json!({})));
         }
         assert_eq!(state.ready, ["b", "c"]);
+
+        // One that was refused while another of the same storyboard waited: that one came out.
+        let (waits, refused) = (state.begin(storyboard.clone(), None, Job::new()), state.begin(storyboard.clone(), None, Job::new()));
+        state.end(refused, None, &Reply::fail(1, "A film of this session waits for its turn already."));
+        assert_eq!(state.failed.len(), 1);
+        state.end(waits, Some(&made("d", &["b", "c"])), &Reply::ok("Film ready.", json!({})));
+        assert!(state.failed.is_empty() && state.ready == ["d"]);
     }
 
     #[test]

@@ -8,6 +8,8 @@
 //!   they are: nothing here removes a file that no line names.
 //! - **A film that is made again gets a new id.** Its new file then never has to replace one that a
 //!   player holds open, which Windows refuses.
+//! - **A file that no film has is named in the list too**, before it is written or while a program
+//!   holds it (`leftovers`), so that a Glasscode that was closed in between removes it later.
 //!
 //! Every function reads or writes the disk: call them from a background task.
 
@@ -127,6 +129,9 @@ pub struct Film {
     /// Who read it: `system`, `silent` or `gemini-api`.
     #[serde(default)]
     pub voice: String,
+    /// Half the size, to look at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub draft: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chapter: Option<Chapter>,
     /// Seconds since 1970.
@@ -134,12 +139,16 @@ pub struct Film {
 }
 
 impl Film {
-    /// Whether this is `other` made again: about the same thing, for the same request. A topic is
-    /// words, so it is the same one only in the same project; the parts of a longer story are
-    /// films of their own.
+    /// Whether this is `other` made again, so that it takes its place: about the same thing, for the
+    /// same request. A topic is words, so it is the same one only in the same project, and one
+    /// nobody asked for in words of their own only from the same session: another agent may choose
+    /// the same title. The parts of a longer story are films of their own, and a draft never takes
+    /// the place of a whole film.
     fn again(&self, other: &Film) -> bool {
         let part = |film: &Film| film.chapter.as_ref().map(|chapter| chapter.number);
-        self.subject == other.subject && self.request == other.request && self.project == other.project && part(self) == part(other)
+        let same = self.subject == other.subject && self.request == other.request && self.project == other.project && part(self) == part(other);
+        let by_title_alone = self.subject.kind == SubjectKind::Topic && self.request.is_empty();
+        same && (!by_title_alone || self.session == other.session) && (!self.draft || other.draft)
     }
 }
 
@@ -168,7 +177,8 @@ struct Index {
     version: u32,
     /// Oldest first.
     films: Vec<Film>,
-    /// Films that were replaced while a program had them open: their files are removed later.
+    /// The ids whose files are removed later: of a film that is still being made, and of one that
+    /// was replaced or deleted while a program had a file of it open.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     leftovers: Vec<String>,
 }
@@ -220,10 +230,11 @@ impl Films {
         Ok(self.read()?.films.into_iter().rev().filter(|film| filter.takes(film)).collect())
     }
 
-    /// A film by its id, or by the start of it when only one starts so.
-    pub fn find(&self, word: &str) -> anyhow::Result<Film> {
+    /// A film by its id, or by the start of it when only one starts so, among those `shown`: who asks
+    /// hears nothing of another.
+    pub fn find(&self, word: &str, shown: impl Fn(&Film) -> bool) -> anyhow::Result<Film> {
         let word = word.trim().to_lowercase();
-        let films = self.list(&Filter::default())?;
+        let films: Vec<Film> = self.list(&Filter::default())?.into_iter().filter(shown).collect();
         if let Some(film) = films.iter().find(|film| film.id == word) {
             return Ok(film.clone());
         }
@@ -235,39 +246,61 @@ impl Films {
         }
     }
 
-    /// File a film whose files are in place. The earlier film it replaces, when there is one, goes
-    /// with its files.
-    pub fn add(&self, film: Film) -> anyhow::Result<Option<Film>> {
+    /// Name a film that is about to be made. Until [`Films::add`] files it, what has its name is a
+    /// leftover: if Glasscode is closed meanwhile, the next render removes it.
+    pub(super) fn expect(&self, id: &str) -> anyhow::Result<()> {
         let _lock = self.lock()?;
         let mut index = self.read()?;
-        let replaced = index.films.iter().position(|other| film.again(other)).map(|at| index.films.remove(at));
+        index.leftovers.push(id.to_string());
+        self.write(&index)
+    }
+
+    /// File a film whose files are in place. The earlier films it replaces go with their files.
+    pub fn add(&self, film: Film) -> anyhow::Result<Vec<Film>> {
+        let _lock = self.lock()?;
+        let mut index = self.read()?;
+        let (replaced, kept): (Vec<Film>, Vec<Film>) = std::mem::take(&mut index.films).into_iter().partition(|other| film.again(other));
+        index.films = kept;
+        index.leftovers.retain(|id| *id != film.id);
         index.films.push(film);
         // Named before they are removed: a stop in between leaves files that are still known.
         index.leftovers.extend(replaced.iter().map(|film| film.id.clone()));
         self.write(&index)?;
-        if !index.leftovers.is_empty() {
-            index.leftovers.retain(|id| self.remove_files(id, Duration::ZERO).is_err());
-            // The film is filed: what is left over is only looked at again next time.
-            if let Err(error) = self.write(&index) {
-                log::warn!("films: {error:#}");
-            }
-        }
+        // The film is filed: what is left over is only looked at again next time.
+        self.clear_leftovers(&mut index, |_| true, Duration::ZERO);
         Ok(replaced)
     }
 
-    /// Remove a film, its files and its line. One that a program holds open stays as it is.
+    /// Remove a film, its files and its line. One whose film a program holds open stays as it is; a
+    /// picture that is held goes later.
     pub fn delete(&self, id: &str) -> anyhow::Result<Film> {
         let _lock = self.lock()?;
         let mut index = self.read()?;
         let at = index.films.iter().position(|film| film.id == id).with_context(|| format!("No film {id}: `glasscode video list` shows the films and their ids."))?;
-        self.remove_files(id, HELD).with_context(|| format!("“{}” could not be removed; close it where it is open, then delete it again", index.films[at].title))?;
+        remove(&self.film(id), HELD).with_context(|| format!("“{}” could not be removed; close it where it is open, then delete it again", index.films[at].title))?;
+        // Its line goes with it, whatever holds the files beside it.
         let film = index.films.remove(at);
+        index.leftovers.push(film.id.clone());
         self.write(&index)?;
+        self.clear_leftovers(&mut index, |left| left == id, HELD);
         Ok(film)
     }
 
+    /// Remove the files of the leftovers that `which` takes, with the lock held. What is still open
+    /// stays named.
+    fn clear_leftovers(&self, index: &mut Index, which: impl Fn(&str) -> bool, wait: Duration) {
+        let before = index.leftovers.len();
+        index.leftovers.retain(|id| !which(id) || self.remove_files(id, wait).is_err());
+        if index.leftovers.len() < before
+            && let Err(error) = self.write(index)
+        {
+            log::warn!("films: {error:#}");
+        }
+    }
+
     /// Remove what a render that never ended left here (Glasscode was closed, or the computer
-    /// was). Only for the one render that runs: another's files look the same.
+    /// was), and what was held when its film went. Only for the one render that runs, before and
+    /// after its film: another's files look the same.
     pub(super) fn sweep(&self, wait: Duration) {
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
@@ -277,12 +310,19 @@ impl Films {
                 log::warn!("films: {} could not be removed: {error}", entry.path().display());
             }
         }
+        if self.index().exists() {
+            match self.lock().and_then(|lock| Ok((lock, self.read()?))) {
+                Ok((_lock, mut index)) => self.clear_leftovers(&mut index, |_| true, Duration::ZERO),
+                Err(error) => log::warn!("films: {error:#}"),
+            }
+        }
     }
 
     /// Remove the files of a film that was not filed.
     pub(super) fn undo(&self, id: &str) {
-        if let Err(error) = self.remove_files(id, HELD) {
-            log::warn!("films: the files of {id}, which was not made, could not be removed: {error}");
+        match self.lock().and_then(|lock| Ok((lock, self.read()?))) {
+            Ok((_lock, mut index)) => self.clear_leftovers(&mut index, |left| left == id, HELD),
+            Err(error) => log::warn!("films: the files of {id}, which was not made, are still there: {error:#}"),
         }
     }
 
@@ -375,6 +415,7 @@ mod tests {
             seconds: 65.04,
             bytes: 4_185_118,
             voice: "system".into(),
+            draft: false,
             chapter: None,
             created: 1_790_000_000,
         }
@@ -411,10 +452,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let films = Films::at(root.path());
         for (id, reference) in [("aa1", "one"), ("aa2", "two"), ("bb3", "three")] {
-            assert_eq!(films.add(film(id, SubjectKind::Topic, reference)).unwrap(), None);
+            assert_eq!(films.add(film(id, SubjectKind::Topic, reference)).unwrap(), []);
         }
         assert_eq!(ids(&Films::at(root.path()), &Filter::default()), ["bb3", "aa2", "aa1"]);
-        assert_eq!(Films::at(root.path()).find("aa2").unwrap(), film("aa2", SubjectKind::Topic, "two"));
+        assert_eq!(Films::at(root.path()).find("aa2", |_| true).unwrap(), film("aa2", SubjectKind::Topic, "two"));
         assert_eq!(names(&films), ["index.json", "index.lock"], "no part file stays");
     }
 
@@ -425,10 +466,14 @@ mod tests {
         for (id, reference) in [("aa1", "one"), ("aa2", "two"), ("bb3", "three")] {
             films.add(film(id, SubjectKind::Topic, reference)).unwrap();
         }
-        assert_eq!(films.find(" BB ").unwrap().id, "bb3");
-        assert_eq!(films.find("aa").unwrap_err().to_string(), "2 films start with aa: aa2, aa1. Give more of the id.");
+        let find = |word: &str| films.find(word, |_| true);
+        assert_eq!(find(" BB ").unwrap().id, "bb3");
+        // Who may not be told of one hears nothing of it, and it makes no other harder to name.
+        assert_eq!(films.find("aa", |film| film.id != "aa1").unwrap().id, "aa2");
+        assert!(films.find("aa1", |film| film.id != "aa1").unwrap_err().to_string().starts_with("No film aa1:"));
+        assert_eq!(find("aa").unwrap_err().to_string(), "2 films start with aa: aa2, aa1. Give more of the id.");
         for none in ["cc", ""] {
-            assert!(films.find(none).unwrap_err().to_string().starts_with(&format!("No film {none}:")), "{none}");
+            assert!(find(none).unwrap_err().to_string().starts_with(&format!("No film {none}:")), "{none}");
         }
     }
 
@@ -458,16 +503,48 @@ mod tests {
         // The same subject, asked for in other words.
         made(&films, "two");
         let other = Film { id: "two".into(), request: "only the tests".into(), ..first.clone() };
-        assert_eq!(films.add(other).unwrap(), None);
+        assert_eq!(films.add(other).unwrap(), []);
         // The same words in another project, and another part of the same story.
-        assert_eq!(films.add(Film { id: "three".into(), project: Some("web".into()), ..first.clone() }).unwrap(), None);
-        assert_eq!(films.add(Film { id: "four".into(), chapter: Some(Chapter { group: "g".into(), number: 2 }), ..first.clone() }).unwrap(), None);
+        assert_eq!(films.add(Film { id: "three".into(), project: Some("web".into()), ..first.clone() }).unwrap(), []);
+        assert_eq!(films.add(Film { id: "four".into(), chapter: Some(Chapter { group: "g".into(), number: 2 }), ..first.clone() }).unwrap(), []);
         // The same again.
         made(&films, "five");
-        assert_eq!(films.add(Film { id: "five".into(), ..first.clone() }).unwrap(), Some(first));
+        assert_eq!(films.add(Film { id: "five".into(), ..first.clone() }).unwrap(), [first]);
         assert_eq!(ids(&films, &Filter::default()), ["five", "four", "three", "two"]);
         assert!(!names(&films).iter().any(|name| name.starts_with("one")), "{:?}", names(&films));
         assert!(films.film("five").exists() && films.film("two").exists());
+    }
+
+    /// Two agents may well choose the same title. One's film is not the other's made again.
+    #[test]
+    fn a_film_of_another_session_with_the_same_title_stays() {
+        let root = tempfile::tempdir().unwrap();
+        let films = Films::at(root.path());
+        let of = |id: &str, session: Option<&str>| Film { session: session.map(str::to_string), ..film(id, SubjectKind::Topic, "The cache that lied") };
+        for (id, session) in [("one", Some("s1")), ("two", Some("s2")), ("three", None)] {
+            assert_eq!(films.add(of(id, session)).unwrap(), [], "{id}");
+        }
+        assert_eq!(films.add(of("four", Some("s1"))).unwrap(), [of("one", Some("s1"))]);
+        // The person's own words name the same film, whichever session makes it.
+        let asked = |id: &str, session: &str| Film { request: "how the cache works".into(), ..of(id, Some(session)) };
+        films.add(asked("five", "s1")).unwrap();
+        assert_eq!(films.add(asked("six", "s2")).unwrap(), [asked("five", "s1")]);
+        assert_eq!(ids(&films, &Filter::default()), ["six", "four", "three", "two"]);
+    }
+
+    #[test]
+    fn a_draft_never_takes_the_place_of_a_whole_film() {
+        let root = tempfile::tempdir().unwrap();
+        let films = Films::at(root.path());
+        let of = |id: &str, draft: bool| Film { draft, ..film(id, SubjectKind::Session, "s1") };
+        films.add(of("whole", false)).unwrap();
+        assert_eq!(films.add(of("draft", true)).unwrap(), []);
+        assert_eq!(films.add(of("draft-2", true)).unwrap(), [of("draft", true)]);
+        assert_eq!(ids(&Films::at(root.path()), &Filter::default()), ["draft-2", "whole"]);
+        // The whole one takes the place of both.
+        assert_eq!(films.add(of("whole-2", false)).unwrap(), [of("whole", false), of("draft-2", true)]);
+        assert_eq!(ids(&films, &Filter::default()), ["whole-2"]);
+        assert!(!std::fs::read_to_string(films.index()).unwrap().contains("draft"));
     }
 
     #[test]
@@ -503,6 +580,20 @@ mod tests {
         assert_eq!(films.delete("two").unwrap_err().to_string(), "“The film two” could not be removed; close it where it is open, then delete it again");
         assert!(films.picture("two").exists());
         assert_eq!(ids(&films, &Filter::default()), ["two"]);
+        // The film goes, and its picture is held: its line goes too, and the picture later.
+        std::fs::remove_dir(films.film("two")).unwrap();
+        for file in [films.small("two"), films.picture("two")] {
+            std::fs::remove_file(&file).unwrap();
+            std::fs::create_dir(&file).unwrap();
+        }
+        assert_eq!(films.delete("two").unwrap().id, "two");
+        assert_eq!(ids(&films, &Filter::default()), Vec::<String>::new());
+        for file in [films.small("two"), films.picture("two")] {
+            std::fs::remove_dir(&file).unwrap();
+            std::fs::write(&file, "x").unwrap();
+        }
+        films.sweep(Duration::ZERO);
+        assert_eq!(names(&films), ["index.json", "index.lock"]);
     }
 
     #[test]

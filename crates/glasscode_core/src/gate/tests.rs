@@ -1034,8 +1034,11 @@ fn films_ask_nothing_of_a_session() {
         for project in [careful(), autopilot()] {
             set.policy.projects.get_mut(&project).unwrap().level = level;
         }
-        for call in [video("video.guide", json!({})), video("video.lint", storyboard.clone())] {
-            assert_eq!(rule(&session("s-stranger"), &call, &on(&[careful()]), &set), Rule::Allow, "{} {level:?}", call.name());
+        // The looks that belong to it: a session that may film may read how, and check what it wrote.
+        for call in [video("video.check", json!({})), video("video.guide", json!({})), video("video.list", json!({})), video("video.lint", storyboard.clone())] {
+            for (caller, own) in [("s-side", autopilot()), ("s-work", careful()), ("s-auto", autopilot()), ("s-work-auto", careful()), ("s-stranger", careful())] {
+                assert_eq!(rule(&session(caller), &call, &on(&[own]), &set), Rule::Allow, "{} {level:?} {caller}", call.name());
+            }
         }
         for call in [video("video.preview", storyboard.clone()), video("video.render", storyboard.clone()), video("video.open", film.clone())] {
             for caller in [session("s-side"), session("s-work"), session("s-auto"), session("s-work-auto"), session("s-stranger"), manager(Lane::Chat), manager(Lane::Wake), Caller::Ui] {
@@ -1057,6 +1060,41 @@ fn films_ask_nothing_of_a_session() {
     assert_eq!(rule(&session("s-work-auto"), &make, &on(&[careful()]), &set), Rule::Never);
     assert_eq!(rule(&manager(Lane::Chat), &make, &on(&[careful()]), &set), Rule::Ask);
     assert_eq!(rule(&manager(Lane::Chat), &make, &on(&[autopilot()]), &set), Rule::Allow);
+}
+
+/// A session's film goes by its own project's rules, whatever its path is read as: a path the app
+/// cannot place names no project.
+#[test]
+fn a_film_of_no_known_project_still_goes_by_the_sessions_own() {
+    let mut set = set();
+    let render = op(crate::ops::find("video.render").unwrap(), json!({ "storyboard": "/else/.show-me-how/a/storyboard.json" }));
+    assert_eq!(rule(&session("s-auto"), &render, &Targets::default(), &set), Rule::Allow);
+    let own = set.sessions.get("s-auto").unwrap().project.clone().unwrap();
+    set.policy.projects.get_mut(&own).unwrap().never = vec!["video.render".into()];
+    assert_eq!(rule(&session("s-auto"), &render, &Targets::default(), &set), Rule::Never);
+}
+
+/// The list of films is of every project at once, so it holds those the caller could ask for by the
+/// project's name, and no others.
+#[test]
+fn a_caller_is_told_of_the_films_it_could_ask_for_by_project() {
+    let list = op(crate::ops::find("video.list").unwrap(), json!({}));
+    let told = |caller: &Caller, set: &PolicySet| [careful(), autopilot()].map(|project| may_tell(caller, &list, &project, set));
+    let mut set = set();
+    for caller in [session("s-auto"), session("s-side"), manager(Lane::Chat), Caller::Ui] {
+        assert_eq!(told(&caller, &set), [true, true], "{caller:?}");
+    }
+    // Kept to its own sessions: another project's session does not hear of it, the person does.
+    set.policy.projects.get_mut(&careful()).unwrap().local_only = true;
+    assert_eq!(told(&session("s-auto"), &set), [false, true]);
+    assert_eq!(told(&Caller::Ui, &set), [true, true]);
+    set.policy.projects.get_mut(&careful()).unwrap().local_only = false;
+    set.policy.projects.get_mut(&careful()).unwrap().never = vec!["video.list".into()];
+    assert_eq!(told(&session("s-auto"), &set), [false, true]);
+    // Kept to one account: a model on another does not read it.
+    set.policy.projects.get_mut(&careful()).unwrap().never.clear();
+    set.policy.projects.get_mut(&careful()).unwrap().model_account = Some("claude-other".into());
+    assert_eq!(told(&session("s-auto"), &set), [false, true]);
 }
 
 /// M57: pending actions sync both ways and carry no authority. One asked on the server shows on the

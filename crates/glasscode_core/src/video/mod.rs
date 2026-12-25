@@ -1,9 +1,9 @@
 //! Films: a narrated cartoon of a session, a pull request or a topic, made by the show-me-how
 //! engine (docs/show-me-how-design.md). This file is the contract with the engine (section 5):
 //! one call per command, and what each answers. [`engine`] gets it onto this computer, [`proc`]
-//! runs it. [`storyboard`] says which file a command may name, [`make`] draws and films it,
-//! [`films`] keeps the films, [`guide`] is what the agent that writes one follows, and [`digest`]
-//! is what that agent is told about a session.
+//! runs it. [`storyboard`] says which file a command may name, [`work`] is the folder the engine
+//! gets it in, [`make`] draws and films it, [`films`] keeps the films, [`guide`] is what the agent
+//! that writes one follows, and [`digest`] is what that agent is told about a session.
 //!
 //! The engine is a Node.js program that prints one JSON line per command. Nothing outside this
 //! module knows its flags or its fields, so that it can be replaced.
@@ -18,6 +18,7 @@ pub mod guide;
 pub mod make;
 pub mod proc;
 pub mod storyboard;
+pub mod work;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -341,8 +342,8 @@ impl Engine {
         success::<Started>(&self.quick("work.mjs", args, None)?).map(|started| started.dir)
     }
 
-    /// Remove a work folder. The engine does it only when the film `made` is there and lies
-    /// outside it, and keeps the recordings for a week.
+    /// Remove a work folder of a repo. The engine does it only when the film `made` is there and
+    /// lies outside it. The app's own folder for it goes with it: ask [`make::clean`].
     pub fn work_clean(&self, dir: &Path, made: &Path, repo: &Path) -> Result<(), Failure> {
         let args = vec!["clean".into(), "--dir".into(), dir.into(), "--made".into(), made.into(), "--cwd".into(), repo.into()];
         success::<Value>(&self.quick("work.mjs", args, None)?).map(drop)

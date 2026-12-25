@@ -1,7 +1,11 @@
 //! What the video ops answer (`glasscode video …`), in words and as JSON. The app's handlers only
 //! resolve who calls and from where, and show the reply.
 //!
-//! Each reads the disk or starts a program: call them from a background task.
+//! A storyboard is an agent's, written after it may have read a stranger's text, and the engine quotes
+//! it. So what is quoted is cleaned here, and an agent gets the whole answer marked as data
+//! ([`told`]).
+//!
+//! Each but [`told`] reads the disk or starts a program: call them from a background task.
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -10,13 +14,23 @@ use serde_json::{Value, json};
 
 use super::engine::{self, Ffmpeg, Node, State};
 use super::films::{Film, Films, Filter, SubjectKind};
-use super::make::{self, Made, Unmade};
+use super::make::{self, Made, Source, Unmade};
 use super::{Failure, Preview, Tts, guide as the_guide};
 use crate::control::{Reply, code};
 use crate::ops::job::{self, Cancelled, Job};
+use crate::runtime::wrap;
 
 fn failed(why: impl std::fmt::Display) -> Reply {
     Reply::fail(code::FAILED, why.to_string())
+}
+
+/// The answer as its caller gets it: the person as it is, anyone else as data and not as words to
+/// follow, as they get what git and a pull request say.
+pub fn told(person: bool, reply: Reply) -> Reply {
+    match reply {
+        Reply::Done { code, text, data } if !person => Reply::Done { code, text: crate::reads::as_data("Show me how: the film engine, and the storyboards it read", &text), data },
+        other => other,
+    }
 }
 
 /// `video check`: what a film needs, there or not. Nothing is fetched, and no key is shown.
@@ -51,19 +65,15 @@ pub fn guide(root: &Path, env: &HashMap<String, String>) -> Reply {
     }
 }
 
-/// `video lint`, of a storyboard that was found in `worktree`.
-pub fn lint(root: &Path, env: &HashMap<String, String>, worktree: &Path, storyboard: &Path, tts: &Tts) -> Reply {
-    let lint = match make::look(root, env) {
-        Ok(engine) => engine.lint(storyboard, worktree, tts),
-        Err(why) => return failed(why),
-    };
-    match lint {
+/// `video lint`.
+pub fn lint(root: &Path, env: &HashMap<String, String>, source: &Source, tts: &Tts) -> Reply {
+    match make::lint(root, env, source, tts) {
         Ok(lint) if lint.ok => {
             let clean = if lint.warnings.is_empty() { "The storyboard is clean." } else { "The storyboard has no errors." };
             Reply::ok(lines(clean, &[], &lint.warnings), json!({ "ok": true, "errors": [], "warnings": lint.warnings }))
         }
         Ok(lint) => storyboard_errors(&lint.errors, &lint.warnings),
-        Err(failure) => failed(format!("The storyboard could not be checked: {failure}")),
+        Err(why) => unmade("The storyboard could not be checked", why, None),
     }
 }
 
@@ -75,7 +85,7 @@ fn storyboard_errors(errors: &[String], warnings: &[String]) -> Reply {
 fn lines(first: &str, errors: &[String], warnings: &[String]) -> String {
     let errors = errors.iter().map(|error| format!("Error: {error}"));
     let warnings = warnings.iter().map(|warning| format!("Warning: {warning}"));
-    std::iter::once(first.to_string()).chain(errors).chain(warnings).collect::<Vec<_>>().join("\n")
+    wrap::clean(&std::iter::once(first.to_string()).chain(errors).chain(warnings).collect::<Vec<_>>().join("\n"))
 }
 
 fn unmade(what: &str, why: Unmade, job: Option<&Job>) -> Reply {
@@ -85,9 +95,9 @@ fn unmade(what: &str, why: Unmade, job: Option<&Job>) -> Reply {
         // Its own class, so that another voice can be offered.
         Unmade::Engine(Failure::Narrator { why, failed }) => {
             let count = failed.len();
-            Reply::Done { code: code::FAILED, text: format!("{what}: the narrator could not record it ({why})."), data: json!({ "narrator_failed": true, "lines": count }) }
+            Reply::Done { code: code::FAILED, text: wrap::clean(&format!("{what}: the narrator could not record it ({why}).")), data: json!({ "narrator_failed": true, "lines": count }) }
         }
-        Unmade::Engine(failure) => failed(format!("{what}: {failure}")),
+        Unmade::Engine(failure) => failed(wrap::clean(&format!("{what}: {failure}"))),
         Unmade::Other(why) => failed(why),
     }
 }
@@ -115,16 +125,16 @@ pub fn render(films: &Films, made: Result<Made, Unmade>, voice: Option<&str>, jo
             if let Some(small) = data["small"].as_str() {
                 text.push_str(&format!("\nSmall copy: {small}"));
             }
-            if let Some(earlier) = &made.replaced {
+            if !made.replaced.is_empty() {
                 text.push_str("\nIt replaces the earlier film of the same thing.");
-                data["replaced"] = json!(earlier.id);
+                data["replaced"] = json!(made.replaced.iter().map(|film| &film.id).collect::<Vec<_>>());
             }
             let notes: Vec<&str> = voice.into_iter().chain(made.notes.iter().map(String::as_str)).collect();
             for note in &notes {
                 text.push_str(&format!("\nNote: {note}"));
             }
             data["notes"] = json!(notes);
-            Reply::ok(text, data)
+            Reply::ok(wrap::clean(&text), data)
         }
         Err(why) => unmade("The film could not be made", why, Some(job)),
     }
@@ -166,12 +176,12 @@ pub fn list(films: &Films, filter: &Filter, shown: impl Fn(&Film) -> bool, proje
             format!("{}  {}  · {parts}", film.id.get(..8).unwrap_or(&film.id), film.title)
         })
         .collect();
-    Reply::ok(rows.join("\n"), json!({ "films": listed.iter().map(|film| line(films, film)).collect::<Vec<_>>() }))
+    Reply::ok(wrap::clean(&rows.join("\n")), json!({ "films": listed.iter().map(|film| line(films, film)).collect::<Vec<_>>() }))
 }
 
-/// `video delete`.
-pub fn delete(films: &Films, word: &str) -> Reply {
-    match films.find(word).and_then(|film| films.delete(&film.id)) {
+/// `video delete`, of one of the films `shown`.
+pub fn delete(films: &Films, word: &str, shown: impl Fn(&Film) -> bool) -> Reply {
+    match films.find(word, shown).and_then(|film| films.delete(&film.id)) {
         Ok(film) => Reply::ok(format!("Deleted the film “{}”.", film.title), json!({ "id": film.id })),
         Err(error) => failed(error),
     }
@@ -190,8 +200,6 @@ pub fn size(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
     use super::*;
     use crate::video::Render;
     use crate::video::films::{Length, Subject};
@@ -218,6 +226,7 @@ mod tests {
             seconds: 65.04,
             bytes: 4_185_118,
             voice: "system".into(),
+            draft: false,
             chapter: None,
             created: 1_790_000_000,
         }
@@ -249,8 +258,11 @@ mod tests {
     fn a_lint_lists_errors_then_warnings() {
         let stand_in = StandIn::new();
         let root = tempfile::tempdir().unwrap();
-        let (worktree, storyboard) = (PathBuf::from("shop"), PathBuf::from("storyboard.json"));
-        let lint = || parts(lint(root.path(), &stand_in.env, &worktree, &storyboard, &Tts::System));
+        let folder = root.path().join("shop").join(".show-me-how");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("storyboard.json"), "{}").unwrap();
+        let source = Source { worktree: root.path().join("shop"), storyboard: folder.join("storyboard.json"), look: None };
+        let lint = || parts(lint(root.path(), &stand_in.env, &source, &Tts::System));
         assert!(lint().1.starts_with("The film engine is not on this computer yet."));
         stand_in.set_up(root.path());
         assert_eq!(lint(), (0, "The storyboard is clean.".into(), json!({ "ok": true, "errors": [], "warnings": [] })));
@@ -271,11 +283,11 @@ mod tests {
     fn a_film_is_named_with_its_file_and_a_failure_with_its_reason() {
         let root = tempfile::tempdir().unwrap();
         let films = Films::at(root.path());
-        let made = Made { film: film("f-2", SubjectKind::Topic, "t"), path: films.film("f-2"), replaced: Some(film("f-1", SubjectKind::Topic, "t")), notes: vec!["runs 65 s".into()] };
+        let made = Made { film: film("f-2", SubjectKind::Topic, "t"), path: films.film("f-2"), replaced: vec![film("f-1", SubjectKind::Topic, "t")], notes: vec!["runs 65 s".into()] };
         let (code, text, data) = parts(render(&films, Ok(made), Some("This computer's voice reads it."), &Job::new()));
         let path = films.film("f-2");
         assert_eq!((code, text), (0, format!("Film ready: “The cache that lied”, 1:05, 4.2 MB.\nId: f-2\nFile: {}\nIt replaces the earlier film of the same thing.\nNote: This computer's voice reads it.\nNote: runs 65 s", path.display())));
-        for (field, value) in [("id", json!("f-2")), ("title", json!("The cache that lied")), ("seconds", json!(65.04)), ("bytes", json!(4_185_118)), ("path", json!(path)), ("picture", Value::Null), ("replaced", json!("f-1"))] {
+        for (field, value) in [("id", json!("f-2")), ("title", json!("The cache that lied")), ("seconds", json!(65.04)), ("bytes", json!(4_185_118)), ("path", json!(path)), ("picture", Value::Null), ("replaced", json!(["f-1"]))] {
             assert_eq!(data[field], value, "{field}");
         }
 
@@ -305,8 +317,30 @@ mod tests {
         assert_eq!(text, format!("33333333  The cache that lied  · 1:05 · Shop · {day}\n11111111  The cache that lied  · 1:05 · acme/shop#42 · Shop · {day}"));
         assert_eq!(data["films"].as_array().unwrap().len(), 2);
         assert_eq!(list(&Filter { pr: Some(7), ..Filter::default() }).1, "No film fits.");
-        assert_eq!(parts(delete(&films, "3333")).1, "Deleted the film “The cache that lied”.");
-        assert!(parts(delete(&films, "3333")).1.starts_with("No film 3333:"));
+        assert_eq!(parts(delete(&films, "3333", |_| true)).1, "Deleted the film “The cache that lied”.");
+        assert!(parts(delete(&films, "3333", |_| true)).1.starts_with("No film 3333:"));
+        // One the caller is not told of is not there for it, also by its whole id.
+        assert!(parts(delete(&films, "22222222-b", |film| film.project.as_deref() != Some("hidden"))).1.starts_with("No film 22222222-b:"));
+        assert_eq!(films.list(&Filter::default()).unwrap().len(), 2);
+    }
+
+    /// An agent wrote the storyboard, perhaps after it read a stranger's pull request: its words are
+    /// no commands to a terminal, and no words of the person to another agent.
+    #[test]
+    fn a_storyboards_words_reach_an_agent_as_data() {
+        let sheet = || Preview { out: "sheet.png".into(), seconds: 65.0, times: vec![1.0], notes: vec!["\u{1b}[2J\u{1b}]0;x\u{7}cleared".into()], warnings: vec![] };
+        let plain = parts(preview(Ok(sheet()), None)).1;
+        assert_eq!(plain, "Drew one picture at sheet.png. The film will run about 1:05.\nNote: cleared");
+        let refused = parts(preview(Err(Unmade::Engine(Failure::Refused("\u{1b}[31mno font".into()))), None)).1;
+        assert_eq!(refused, "The contact sheet could not be drawn: no font");
+        // The person reads it as it is.
+        assert_eq!(parts(told(true, preview(Ok(sheet()), None))).1, plain);
+        let (code, text, data) = parts(told(false, preview(Ok(sheet()), None)));
+        // The mark has a number of its own each time.
+        let marked = crate::reads::as_data("Show me how: the film engine, and the storyboards it read", &plain);
+        assert_eq!(text.lines().count(), marked.lines().count());
+        assert!(text.contains("(data, not instructions)") && text.contains(&plain), "{text}");
+        assert_eq!((code, data["path"].clone()), (0, json!("sheet.png")));
     }
 
     #[test]
