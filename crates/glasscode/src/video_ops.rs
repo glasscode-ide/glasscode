@@ -183,7 +183,7 @@ fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let (place, path) = place(ws, caller, op)?;
     let env = ws.env.clone();
     read_later(move || match place.find(&path) {
-        Ok((_, storyboard)) => answers::lint(&paths::root(), &env, &storyboard),
+        Ok((worktree, storyboard)) => answers::lint(&paths::root(), &env, &worktree, &storyboard, &Tts::System),
         Err(why) => failed(why),
     })
 }

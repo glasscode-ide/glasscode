@@ -393,6 +393,37 @@ pub fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u3
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|child| child.id())
 }
 
+// ----- a program and what it starts --------------------------------------------------------------
+
+/// All that one program starts ([`start_family`]), to be ended together: a process group, which
+/// also has a program whose own parent has ended, where the process list no longer says whose it is.
+pub struct Family(u32);
+
+/// Start `command`, with all that it will start in one [`Family`]: it leads a group of its own, so
+/// its id is the group's.
+pub fn start_family(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, Family)> {
+    use std::os::unix::process::CommandExt as _;
+    let child = command.process_group(0).spawn()?;
+    let group = child.id();
+    Ok((child, Family(group)))
+}
+
+impl Family {
+    /// End every program in it, at once. Only while the first one has not been waited for: from
+    /// then on the group's number may be another's.
+    pub fn end(&self) -> std::io::Result<()> {
+        // killpg(0) reaches the group of Glasscode, and 1 is the system's.
+        let Some(group) = libc::pid_t::try_from(self.0).ok().filter(|&group| group > 1) else { return Ok(()) };
+        // SAFETY: killpg only sends the signal, to the group `group` (above 1), made by `start_family`.
+        if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // None is left. macOS says EPERM of a group whose programs have all ended.
+        if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) { Ok(()) } else { Err(error) }
+    }
+}
+
 /// `std::fs::remove_dir_all`: Unix removes the files of a program at once, also while it has them
 /// open.
 pub fn remove_dir_all(dir: &Path) -> std::io::Result<()> {

@@ -58,9 +58,10 @@ impl Tts {
         }
     }
 
+    /// Without the white space around it, as the engine sends it.
     fn key(&self) -> Option<&str> {
         match self {
-            Tts::Gemini { key } if !key.is_empty() => Some(key),
+            Tts::Gemini { key } => Some(key.trim()).filter(|key| !key.is_empty()),
             _ => None,
         }
     }
@@ -293,8 +294,11 @@ impl Engine {
         self.text("video.mjs", vec!["catalog".into()])
     }
 
-    pub fn lint(&self, storyboard: &Path) -> Result<Lint, Failure> {
-        verdict(&self.quick("video.mjs", vec!["lint".into(), "--storyboard".into(), storyboard.into()], None)?)
+    /// Look for errors, as a film for the repo at `cwd` would find them: its `show-me-how.md` may
+    /// name a font, which settles the letters that can be drawn. It records nothing, so it gets no
+    /// key.
+    pub fn lint(&self, storyboard: &Path, cwd: &Path, tts: &Tts) -> Result<Lint, Failure> {
+        verdict(&self.quick("video.mjs", vec!["lint".into(), "--storyboard".into(), storyboard.into(), "--cwd".into(), cwd.into(), "--tts".into(), tts.name().into()], None)?)
     }
 
     /// Draw the contact sheet, or the pictures at the seconds `at` when there are some.
@@ -360,13 +364,7 @@ impl Engine {
         let mut all = vec![self.dir.join("scripts").join(script).into_os_string()];
         all.extend(args);
         let spec = Spec { program: self.node.clone(), args: all, cwd: self.dir.clone(), env: proc::environment(&self.env, self.ffmpeg.as_deref(), key), limit };
-        let mut done = proc::run(&spec, job, on_line)?;
-        if let Some(key) = key {
-            // A refused request may quote it, and what the engine says is shown and logged.
-            done.stdout = done.stdout.replace(key, "(the key)");
-            done.tail = done.tail.replace(key, "(the key)");
-        }
-        Ok(done)
+        Ok(proc::run(&spec, job, on_line)?)
     }
 }
 
@@ -387,7 +385,8 @@ pub(crate) mod stand_in {
     pub(crate) struct StandIn {
         dir: tempfile::TempDir,
         /// The login environment of the test: the stand-in's folder first on the PATH, then the
-        /// system's. Its ffmpeg cannot write H.264, whatever this computer has.
+        /// system's. Its ffmpeg cannot write H.264, whatever this computer has; the one that npm
+        /// fetches can.
         pub env: HashMap<String, String>,
     }
 
@@ -413,6 +412,10 @@ pub(crate) mod stand_in {
             env.insert("GLASSCODE_TEST_ENGINE".into(), stand_in.dir().join("answers.json").to_string_lossy().into_owned());
             env.insert("GLASSCODE_TEST_ENGINE_LOG".into(), stand_in.dir().join("calls.jsonl").to_string_lossy().into_owned());
             env.insert(proc::GEMINI_KEY.into(), "from-the-shell".into());
+            env.insert("GLASSCODE_TEST_FFMPEG".into(), stand_in.ffmpeg(&stand_in.dir().join("fetched")).to_string_lossy().into_owned());
+            if cfg!(windows) {
+                env.insert("PROMPT".into(), "V....D libx264".into());
+            }
             stand_in.env = env;
             stand_in
         }
@@ -431,6 +434,20 @@ pub(crate) mod stand_in {
                 std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
             }
             path
+        }
+
+        /// An ffmpeg in `folder` that says it writes H.264, as a program Node.js can start. On
+        /// Windows that is an `.exe`: a copy of cmd.exe, which with no input shows its prompt and
+        /// ends well, whatever its arguments; `PROMPT` in `env` is what it says.
+        pub fn ffmpeg(&self, folder: &Path) -> PathBuf {
+            std::fs::create_dir_all(folder).unwrap();
+            if cfg!(windows) {
+                let program = folder.join("ffmpeg.exe");
+                std::fs::copy(Path::new(&std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe"), &program).unwrap();
+                return program;
+            }
+            std::fs::rename(self.program("ffmpeg-h264", "echo V....D libx264"), folder.join("ffmpeg")).unwrap();
+            folder.join("ffmpeg")
         }
 
         /// What it answers from now on, before its own answers (the script says how).
@@ -458,7 +475,7 @@ pub(crate) mod stand_in {
         /// Make the Glasscode folder `root` one where everything a film needs is there already.
         pub fn set_up(&self, root: &Path) {
             self.stamp(root);
-            self.program("ffmpeg", "echo V....D libx264");
+            self.ffmpeg(self.dir());
         }
 
         /// The engine alone, as the pinned one that was fetched.
@@ -558,7 +575,7 @@ mod tests {
 
         assert!(engine.check(&cwd, &Tts::System).unwrap().ok);
         assert!(engine.catalog().unwrap().starts_with("## Characters"));
-        assert!(engine.lint(&storyboard).unwrap().ok);
+        assert!(engine.lint(&storyboard, &cwd, &Tts::System).unwrap().ok);
         let sheet = dir.join("sheet.png");
         assert_eq!(engine.preview(&Take { out: &sheet, ..take }, &[3.2, 7.0], None).unwrap().times, [3.2, 7.0]);
         let mut seen = Vec::new();
@@ -572,7 +589,7 @@ mod tests {
 
         let calls: Vec<Value> = stand_in.calls().iter().map(|call| call["args"].clone()).collect();
         assert_eq!(calls[0], json!(["video.mjs", "check", "--cwd", text(&cwd), "--tts", "system"]));
-        assert_eq!(calls[2], json!(["video.mjs", "lint", "--storyboard", text(&storyboard)]));
+        assert_eq!(calls[2], json!(["video.mjs", "lint", "--storyboard", text(&storyboard), "--cwd", text(&cwd), "--tts", "system"]));
         assert_eq!(calls[3], json!(["video.mjs", "preview", "--storyboard", text(&storyboard), "--scratch", text(&scratch), "--out", text(&sheet), "--cwd", text(&cwd), "--tts", "silent", "--at", "3.2,7"]));
         assert_eq!(calls[4], json!(["video.mjs", "render", "--storyboard", text(&storyboard), "--scratch", text(&scratch), "--out", text(&out), "--cwd", text(&cwd), "--tts", "silent", "--draft"]));
         assert_eq!(calls[6], json!(["work.mjs", "start", "--dir", text(&work), "--cwd", text(&cwd)]));
@@ -583,22 +600,34 @@ mod tests {
         let stand_in = StandIn::new();
         let engine = stand_in.engine();
         let ffmpeg = stand_in.dir().join("the-ffmpeg").to_string_lossy().into_owned();
-        let gemini = Tts::Gemini { key: "the-saved-key".into() };
+        // As it was pasted. The engine trims it, so what it quotes is the key alone.
+        let gemini = Tts::Gemini { key: " the-saved-key\n".into() };
         engine.check(stand_in.dir(), &Tts::System).unwrap();
         engine.check(stand_in.dir(), &gemini).unwrap();
-        engine.lint(&stand_in.dir().join("s.json")).unwrap();
+        engine.lint(&stand_in.dir().join("s.json"), stand_in.dir(), &gemini).unwrap();
         let env: Vec<Value> = stand_in.calls().iter().map(|call| call["env"].clone()).collect();
         assert_eq!(env, [json!({ "FFMPEG_PATH": ffmpeg }), json!({ "FFMPEG_PATH": ffmpeg, "GEMINI_API_KEY": "the-saved-key" }), json!({ "FFMPEG_PATH": ffmpeg })]);
 
         stand_in.answers(json!([{ "args": ["video.mjs", "check"], "stdout": "{\"ok\":false,\"stderr\":\"400: the-saved-key is not valid\"}\n" }]));
         assert_eq!(engine.check(stand_in.dir(), &gemini), Err(Failure::Refused("400: (the key) is not valid".into())));
         assert_eq!(format!("{gemini:?}"), "gemini-api");
+        assert_eq!(Tts::Gemini { key: " \n".into() }.key(), None);
+    }
+
+    #[test]
+    fn a_long_stderr_is_not_cut_through_the_key() {
+        let stand_in = StandIn::new();
+        // What is kept of it begins five letters before the key's end, were the key still in it.
+        let said = format!("{} the-saved-key{}\n", "x".repeat(3000), "y".repeat(1994));
+        stand_in.answers(json!([{ "args": ["video.mjs", "check"], "stderr": said, "exit": 1 }]));
+        let why = stand_in.engine().check(stand_in.dir(), &Tts::Gemini { key: "the-saved-key".into() }).unwrap_err().to_string();
+        assert!(why.contains("yyy") && !why.contains("d-key"), "{}", &why[..80]);
     }
 
     #[test]
     fn a_stopped_render_is_not_a_failed_one() {
         let stand_in = StandIn::new();
-        stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stderr": "\r3% \r", "sleep": 120 }]));
+        stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stderr": "\r3% ", "sleep": 120 }]));
         let dir = stand_in.dir();
         let take = Take { storyboard: &dir.join("s.json"), scratch: dir, out: &dir.join("film.mp4"), cwd: dir, tts: &Tts::Silent };
         let job = Job::new();
@@ -652,7 +681,7 @@ mod tests {
         let work = engine.work_start(&repo.join(".show-me-how").join(format!("{slug}-video")), &repo).unwrap();
         let storyboard = work.join("storyboard.json");
         std::fs::copy(dir.join("skills").join("video").join("references").join("example.storyboard.json"), &storyboard).unwrap();
-        let lint = engine.lint(&storyboard).unwrap();
+        let lint = engine.lint(&storyboard, &repo, &Tts::System).unwrap();
         eprintln!("lint: {lint:?}");
         assert!(lint.ok);
 

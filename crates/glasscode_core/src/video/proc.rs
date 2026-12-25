@@ -2,9 +2,13 @@
 //! background task. Shaped like the brain's process (`runtime::driver`), with what differs here:
 //!
 //! - **Its progress has no line ends.** The engine writes `\r12% \r15% `, so its stderr is split
-//!   at carriage returns as well, and each piece is given on while the program still runs.
-//! - **It is stopped with everything it started.** A render has an ffmpeg under it, which a kill of
-//!   Node.js alone would leave running.
+//!   at carriage returns as well, and a percentage is given on as soon as it is whole: nothing
+//!   comes after it until the next one.
+//! - **It is stopped with everything it started** (`sys::Family`). A render has an ffmpeg under it,
+//!   and starts a program for each line this computer's voice reads; a kill of Node.js alone would
+//!   leave them running.
+//! - **What it says never has the key in it.** A refused request may quote it, and what a program
+//!   says is shown and logged.
 //! - **Its environment is made for it** ([`environment`]): the person's own, without the keys of
 //!   their shell. The one key a film may use is handed over on purpose or not at all.
 
@@ -17,6 +21,7 @@ use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use crate::ops::job::Job;
+use crate::sys::Family;
 
 /// The variable the engine reads the Gemini key from.
 pub const GEMINI_KEY: &str = "GEMINI_API_KEY";
@@ -32,6 +37,8 @@ const LOOK: Duration = Duration::from_millis(50);
 const LAST_WORDS: Duration = Duration::from_secs(2);
 /// How much of the end of its stderr is kept.
 const TAIL: usize = 2000;
+/// What stands where a program said the key.
+const HIDDEN: &str = "(the key)";
 
 /// What a program is started with. It has no `Debug`: its environment can hold the key.
 pub struct Spec {
@@ -87,6 +94,12 @@ pub fn run(spec: &Spec, job: Option<&Job>, on_line: &mut dyn FnMut(&str)) -> Res
     if job.is_some_and(Job::cancelled) {
         return Err(Unfinished::Stopped);
     }
+    // Before a line is kept or handed on: the end that is kept may begin in the middle of it.
+    let key = spec.env.get(GEMINI_KEY).map(|key| key.trim()).filter(|key| !key.is_empty());
+    let hide = |text: String| match key {
+        Some(key) => text.replace(key, HIDDEN),
+        None => text,
+    };
     let started = Instant::now();
     let mut proc = Proc::start(spec)?;
     let mut stdout = Vec::new();
@@ -94,11 +107,13 @@ pub fn run(spec: &Spec, job: Option<&Job>, on_line: &mut dyn FnMut(&str)) -> Res
     let mut ended: Option<(ExitStatus, Instant)> = None;
     loop {
         let said = proc.said.recv_timeout(LOOK);
-        match &said {
-            Ok(Said::Out(bytes)) => stdout.extend_from_slice(bytes),
+        let closed = matches!(said, Err(RecvTimeoutError::Disconnected));
+        match said {
+            Ok(Said::Out(bytes)) => stdout.extend_from_slice(&bytes),
             Ok(Said::Line(line)) => {
-                on_line(line);
-                keep_tail(&mut tail, line);
+                let line = hide(line);
+                on_line(&line);
+                keep_tail(&mut tail, &line);
             }
             Err(RecvTimeoutError::Timeout) => {}
             // Both pipes are closed and it still runs: the wait is on its end alone.
@@ -106,8 +121,8 @@ pub fn run(spec: &Spec, job: Option<&Job>, on_line: &mut dyn FnMut(&str)) -> Res
             Err(RecvTimeoutError::Disconnected) => {}
         }
         if let Some((status, at)) = ended {
-            if matches!(said, Err(RecvTimeoutError::Disconnected)) || at.elapsed() > LAST_WORDS {
-                return Ok(Done { code: status.code(), stdout: String::from_utf8_lossy(&stdout).into_owned(), tail });
+            if closed || at.elapsed() > LAST_WORDS {
+                return Ok(Done { code: status.code(), stdout: hide(String::from_utf8_lossy(&stdout).into_owned()), tail });
             }
             continue;
         }
@@ -119,9 +134,7 @@ pub fn run(spec: &Spec, job: Option<&Job>, on_line: &mut dyn FnMut(&str)) -> Res
             proc.end();
             return Err(Unfinished::TooLong { program: name(&spec.program), seconds: limit.as_secs() });
         }
-        if let Ok(Some(status)) = proc.child.try_wait() {
-            ended = Some((status, Instant::now()));
-        }
+        ended = proc.ended().map(|status| (status, Instant::now()));
     }
 }
 
@@ -134,7 +147,10 @@ enum Said {
 /// A running program and what it says. It is ended when dropped.
 struct Proc {
     child: Child,
+    family: Family,
     said: mpsc::Receiver<Said>,
+    /// It has been waited for: its number may be another program's now.
+    over: bool,
 }
 
 impl Proc {
@@ -143,10 +159,10 @@ impl Proc {
         let mut cmd = crate::sys::command(&spec.program);
         cmd.args(&spec.args).current_dir(&spec.cwd).env_clear().envs(&spec.env);
         cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| not_started(e.to_string()))?;
+        let (mut child, family) = crate::sys::start_family(&mut cmd).map_err(|e| not_started(e.to_string()))?;
         let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
         let (tx, said) = mpsc::channel();
-        let proc = Proc { child, said };
+        let proc = Proc { child, family, said, over: false };
         let (Some(stdout), Some(stderr)) = (stdout, stderr) else { return Err(not_started("it has no output to read".into())) };
         let out = tx.clone();
         let reader = |name: &str| std::thread::Builder::new().name(name.into());
@@ -163,19 +179,31 @@ impl Proc {
         Ok(proc)
     }
 
-    /// End it and all it started. Its number is its own until it is waited for here, so this never
+    /// How it ended, once it has.
+    fn ended(&mut self) -> Option<ExitStatus> {
+        let status = self.child.try_wait().ok().flatten();
+        self.over |= status.is_some();
+        status
+    }
+
+    /// End it and all it started. Its number is its own until it is waited for, so this never
     /// reaches another program.
     fn end(&mut self) {
-        if matches!(self.child.try_wait(), Ok(Some(_))) {
+        if self.over {
             return;
         }
+        // Its children before it, each waited for: a file one of them writes is closed then. After
+        // that whatever the list did not have: what was started meanwhile, or whose parent ended.
         if let Err(error) = crate::sys::end_tree(self.child.id())
             && error.kind() != std::io::ErrorKind::NotFound
         {
             log::warn!("films: {error}");
         }
+        if let Err(error) = self.family.end() {
+            log::warn!("films: {error}");
+        }
         let _ = self.child.kill();
-        let _ = self.child.wait();
+        self.over = self.child.wait().is_ok();
     }
 }
 
@@ -199,7 +227,8 @@ fn pieces(mut pipe: impl Read, mut take: impl FnMut(&[u8]) -> bool) {
     }
 }
 
-/// Bytes cut into lines at `\n` and at `\r`; blank ones are left out.
+/// Bytes cut into lines at `\n` and at `\r`, and after a percentage (`12% `); blank ones are left
+/// out.
 #[derive(Default)]
 struct Lines(Vec<u8>);
 
@@ -212,6 +241,9 @@ impl Lines {
             } else {
                 self.0.push(byte);
             }
+        }
+        if self.0.strip_suffix(b"% ").is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit)) {
+            whole.extend(self.rest());
         }
         whole
     }
@@ -265,6 +297,11 @@ mod tests {
         assert_eq!(lines.add("caf\u{e9}".as_bytes()), Vec::<String>::new());
         assert_eq!(lines.rest().as_deref(), Some("not caf\u{e9}"));
         assert_eq!(lines.rest(), None);
+        // The engine writes nothing after a percentage until the next one.
+        assert_eq!(lines.add(b"\r3% "), ["3% "]);
+        assert_eq!((lines.add(b"\r1"), lines.add(b"00%"), lines.add(b" ")), (vec![], vec![], vec!["100% ".to_string()]));
+        assert_eq!((lines.add(b"about 40% "), lines.add(b"% ")), (vec![], vec![]), "a sentence is not cut at its percentage");
+        assert_eq!(lines.add(b"done\n"), ["about 40% % done"]);
     }
 
     #[test]
@@ -294,7 +331,7 @@ mod tests {
     #[test]
     fn a_running_program_is_stopped_with_what_it_started() {
         let stand_in = StandIn::new();
-        stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stderr": "\r3% \r6% \r", "sleep": 120 }]));
+        stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stderr": "\r3% \r6% ", "sleep": 120 }]));
         let spec = stand_in.spec(&["video.mjs", "render"], None);
         let job = Job::new();
         let mut seen = Vec::new();
@@ -317,6 +354,25 @@ mod tests {
         }
         assert_eq!(run(&spec, Some(&job), &mut |_| {}), Err(Unfinished::Stopped), "a job that was stopped starts nothing");
         assert_eq!(stand_in.calls().len(), 1);
+    }
+
+    /// Node.js starts the Windows voice once a line, and one of its programs may have ended while
+    /// what it started runs on: no read of the process list knows whose that is.
+    #[test]
+    fn a_stopped_program_leaves_nothing_that_starts_another_later() {
+        let stand_in = StandIn::new();
+        stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stderr": "\r3% ", "sleep": 120, "late": 3 }]));
+        let job = Job::new();
+        assert_eq!(run(&stand_in.spec(&["video.mjs", "render"], None), Some(&job), &mut |_| job.cancel()), Err(Unfinished::Stopped));
+        let stopped = Instant::now();
+        let pids = stand_in.pids();
+        assert_eq!(pids.len(), 3);
+        let late = stand_in.dir().join("late");
+        while stopped.elapsed() < Duration::from_secs(5) {
+            assert!(!late.exists(), "a program was started after the stop");
+            std::thread::sleep(LOOK);
+        }
+        assert_eq!(pids.into_iter().filter(|pid| runs(*pid)).collect::<Vec<_>>(), Vec::<u32>::new());
     }
 
     #[test]

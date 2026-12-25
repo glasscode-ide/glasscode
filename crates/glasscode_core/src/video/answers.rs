@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::engine::{self, Ffmpeg, Node, State};
 use super::films::{Film, Films, Filter, SubjectKind};
 use super::make::{self, Made, Unmade};
-use super::{Failure, Preview, guide as the_guide};
+use super::{Failure, Preview, Tts, guide as the_guide};
 use crate::control::{Reply, code};
 use crate::ops::job::{self, Cancelled, Job};
 
@@ -51,10 +51,10 @@ pub fn guide(root: &Path, env: &HashMap<String, String>) -> Reply {
     }
 }
 
-/// `video lint`, of a storyboard that was found.
-pub fn lint(root: &Path, env: &HashMap<String, String>, storyboard: &Path) -> Reply {
+/// `video lint`, of a storyboard that was found in `worktree`.
+pub fn lint(root: &Path, env: &HashMap<String, String>, worktree: &Path, storyboard: &Path, tts: &Tts) -> Reply {
     let lint = match make::look(root, env) {
-        Ok(engine) => engine.lint(storyboard),
+        Ok(engine) => engine.lint(storyboard, worktree, tts),
         Err(why) => return failed(why),
     };
     match lint {
@@ -249,12 +249,13 @@ mod tests {
     fn a_lint_lists_errors_then_warnings() {
         let stand_in = StandIn::new();
         let root = tempfile::tempdir().unwrap();
-        let storyboard = PathBuf::from("storyboard.json");
-        assert!(parts(lint(root.path(), &stand_in.env, &storyboard)).1.starts_with("The film engine is not on this computer yet."));
+        let (worktree, storyboard) = (PathBuf::from("shop"), PathBuf::from("storyboard.json"));
+        let lint = || parts(lint(root.path(), &stand_in.env, &worktree, &storyboard, &Tts::System));
+        assert!(lint().1.starts_with("The film engine is not on this computer yet."));
         stand_in.set_up(root.path());
-        assert_eq!(parts(lint(root.path(), &stand_in.env, &storyboard)), (0, "The storyboard is clean.".into(), json!({ "ok": true, "errors": [], "warnings": [] })));
+        assert_eq!(lint(), (0, "The storyboard is clean.".into(), json!({ "ok": true, "errors": [], "warnings": [] })));
         stand_in.answers(json!([{ "args": ["video.mjs", "lint"], "stdout": "{\"ok\":false,\"errors\":[\"title: missing\"],\"warnings\":[\"scenes[0]: long\"]}" }]));
-        assert_eq!(parts(lint(root.path(), &stand_in.env, &storyboard)), (1, "The storyboard has 1 error.\nError: title: missing\nWarning: scenes[0]: long".into(), json!({ "ok": false, "errors": ["title: missing"], "warnings": ["scenes[0]: long"] })));
+        assert_eq!(lint(), (1, "The storyboard has 1 error.\nError: title: missing\nWarning: scenes[0]: long".into(), json!({ "ok": false, "errors": ["title: missing"], "warnings": ["scenes[0]: long"] })));
     }
 
     #[test]

@@ -1005,6 +1005,99 @@ fn environment_block(command: &std::process::Command) -> Option<Vec<u16>> {
     Some(block)
 }
 
+// ----- a program and what it starts --------------------------------------------------------------
+
+/// All that one program starts ([`start_family`]), to be ended together: a job object, which also
+/// has a program whose own parent has ended, where the process list no longer says whose it is.
+/// The system ends what is left in it when its last handle closes: when this is dropped, and when
+/// Glasscode itself dies.
+pub struct Family(Option<std::os::windows::io::OwnedHandle>);
+
+/// Start `command`, with all that it will start in one [`Family`]. Without a job (the system
+/// refused one) it runs all the same, and `end_tree` alone stops it.
+pub fn start_family(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, Family)> {
+    let child = command.spawn()?;
+    // What it starts before it is in the job is not in it: a few microseconds, in which a program
+    // is still being loaded.
+    let job = job::with(&child).inspect_err(|error| log::info!("{} runs in no job: {error}", command.get_program().to_string_lossy())).ok();
+    Ok((child, Family(job)))
+}
+
+impl Family {
+    /// End every program in it, at once.
+    pub fn end(&self) -> std::io::Result<()> {
+        self.0.as_ref().map_or(Ok(()), job::end)
+    }
+}
+
+/// Job objects. The windows crate has these calls behind a feature that Glasscode's crates do not
+/// turn on, so the four are declared here.
+mod job {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
+
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`, of which only the flags are set.
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)] // The system reads them.
+    pub(super) struct Limits {
+        process_time: i64,
+        job_time: i64,
+        flags: u32,
+        working_set: [usize; 2],
+        processes: u32,
+        affinity: usize,
+        priority: u32,
+        scheduling: u32,
+        io: [u64; 6],
+        memory: [usize; 4],
+    }
+
+    /// The size the system's own header gives it.
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(size_of::<Limits>() == 144);
+
+    /// `JobObjectExtendedLimitInformation`.
+    const EXTENDED_LIMITS: i32 = 9;
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    const END_WHEN_CLOSED: u32 = 0x2000;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> RawHandle;
+        fn SetInformationJobObject(job: RawHandle, class: i32, information: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
+    }
+
+    fn check(ok: i32) -> io::Result<()> {
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// A job of its own for `child`.
+    pub(super) fn with(child: &std::process::Child) -> io::Result<OwnedHandle> {
+        // SAFETY: no attributes (so no program inherits the handle) and no name; the new handle is
+        // the OwnedHandle's to close.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        let limits = Limits { flags: END_WHEN_CLOSED, ..Limits::default() };
+        // SAFETY: both handles are open, and `limits` has the layout and the length of its class.
+        check(unsafe { SetInformationJobObject(job.as_raw_handle(), EXTENDED_LIMITS, (&raw const limits).cast(), size_of::<Limits>() as u32) })?;
+        check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) })?;
+        Ok(job)
+    }
+
+    pub(super) fn end(job: &OwnedHandle) -> io::Result<()> {
+        // SAFETY: the handle is open and may end its programs, as this process made it. The exit
+        // code is that of Task Manager's "End task".
+        check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })
+    }
+}
+
 /// `std::fs::remove_dir_all`, for a folder that a program had open until a moment ago: Windows
 /// lets a file go only when each process that had it has ended (a browser's profile; once Edge
 /// took more than ten seconds to end after it closed), so it tries again for half a minute.

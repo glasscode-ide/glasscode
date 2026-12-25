@@ -487,7 +487,7 @@ mod tests {
         }
         std::fs::create_dir(scratch.join("voice")).unwrap();
         // It wrote the film's file, and still runs when it is stopped.
-        set.stand_in.answers(json!([{ "args": ["video.mjs", "render"], "made": "half a film", "stderr": "\r3% \r", "sleep": 120 }]));
+        set.stand_in.answers(json!([{ "args": ["video.mjs", "render"], "made": "half a film", "stderr": "\r3% ", "sleep": 120 }]));
         let job = Job::new();
         let order = set.order(About::default());
         let stopper = {
@@ -590,10 +590,10 @@ mod tests {
         // The first sheet fetches the engine. An empty storyboard is refused, in the engine's words.
         let refused = preview(&root, &env, &worktree, &storyboard, &[], &Tts::System, None);
         assert!(matches!(refused, Err(Unmade::Engine(Failure::Storyboard { .. }))), "{refused:?}");
-        say(&answers::lint(&root, &env, &storyboard));
+        say(&answers::lint(&root, &env, &worktree, &storyboard, &Tts::System));
         let example = root.join("show-me-how/engine/skills/video/references/example.storyboard.json");
         std::fs::copy(&example, &storyboard).unwrap();
-        say(&answers::lint(&root, &env, &storyboard));
+        say(&answers::lint(&root, &env, &worktree, &storyboard, &Tts::System));
         assert!(went_well(&answers::guide(&root, &env)));
         let sheet = preview(&root, &env, &worktree, &storyboard, &[], &Tts::System, None);
         assert!(scratch.join(storyboard::SHEET).is_file());

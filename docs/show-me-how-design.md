@@ -91,11 +91,11 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 |---|---|
 | `check --cwd DIR` | `ok`, `ffmpeg`, `install`, `voice`, `backend`, `needsKey` |
 | `catalog` | text: every act, prop, mood and sound |
-| `lint --storyboard S` | `ok`, `errors`, `warnings` |
+| `lint --storyboard S --cwd DIR` | `ok`, `errors`, `warnings` (a letter the repo's font does not have is one) |
 | `preview --storyboard S --scratch DIR --out sheet.png [--at t,t] --cwd DIR` | the contact sheet, `seconds`, `times`, `notes` |
 | `render --storyboard S --scratch DIR --out film.mp4 [--draft] --cwd DIR` | `ok`, `out`, `seconds`, `bytes`, `notes`, `warnings`, `failed`, `estimatedUsd`; progress as `NN% ` on stderr, separated by carriage returns |
 
-- `check`, `preview` and `render` take `--tts gemini-api|system|silent`. The app passes it on every call.
+- `check`, `lint`, `preview` and `render` take `--tts gemini-api|system|silent`. The app passes it on every call.
 - The engine looks for ffmpeg in `FFMPEG_PATH` first. The app always sets it (6.3).
 - `scripts/work.mjs start|clean`, `scripts/slug.mjs`, and the files `skills/video/references/comedy.md`, `storyboard.md` and `example.storyboard.json` belong to the contract as well.
 - A storyboard's `length` is 10 to 300 seconds.
@@ -163,7 +163,7 @@ Before the first film, on a background task, with its state shown in the tab:
 
 1. **Node.js.** Find `node` in the login environment (`agents::resolve_program`) and read its version. Missing or older than 20.9: "Films need Node.js 20.9 or newer" with a link to nodejs.org, and stop.
 2. **Engine.** If `~/.glasscode/show-me-how/engine/` does not hold the pinned version: download the tag's tarball, check its SHA-256, unpack it with the system's `tar`, and run `npm ci --omit=dev` as `node <npm-cli.js>`. Work in a `.part` folder and rename at the end; a stamp file names the version. The pin is a constant in `glasscode_core`.
-3. **ffmpeg.** Use the `ffmpeg` on the person's PATH when it can write H.264; otherwise `npm install ffmpeg-static` into `~/.glasscode/show-me-how/ffmpeg/` after saying "Fetching ffmpeg, once, about 80 MB". The app passes the one it chose as `FFMPEG_PATH` on every call, so the engine never looks in `~/.show-me-how/`, which a session could write.
+3. **ffmpeg.** Use the `ffmpeg` on the person's PATH when it can write H.264 (on Windows only an `.exe`: the engine starts it without a shell, and Node.js refuses a `.cmd` then); otherwise `npm install ffmpeg-static`, at a pinned version, into `~/.glasscode/show-me-how/ffmpeg/` after saying "Fetching ffmpeg, once, about 80 MB". The app passes the one it chose as `FFMPEG_PATH` on every call, so the engine never looks in `~/.show-me-how/`, which a session could write.
 4. **Voice.** If no Gemini key is saved, the tab shows the key card of 6.5 with a "Skip, use this computer's voice" button.
 
 `~/.glasscode/show-me-how/` is classed Authority, as `voice` is: the code in it runs with the key in its environment, so no session may change it.
@@ -285,6 +285,7 @@ The transcript is paged whole with `transcript::read` cursors, not read from its
 - **The tarball's checksum.** GitHub makes tag tarballs on request and has changed their bytes before. If the checksum fails, the message says so and nothing is run; the fix is an asset attached to the engine's release.
 - **Node.js is missing for some people.** This is the known cost of the Node engine, and how often first use stops there is the signal for a Rust engine.
 - **GPL ffmpeg and LGPL libvips are fetched onto the person's machine**, never into the bundle. The tab names what is fetched and from where.
+- **ffmpeg can read the Gemini key.** The engine starts it with its own environment, which holds `GEMINI_API_KEY` during a render with that voice; only a change in the engine can take it out.
 - **"Show me" is already a label in the manager's chat.** The feature's name in the interface is always the full "Show me how", and its page is "Films".
 
 ## 9. Decisions

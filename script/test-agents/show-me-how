@@ -6,17 +6,21 @@
 # folder of their own (crates/glasscode_core/src/video/mod.rs, `stand_in`).
 #
 # $GLASSCODE_TEST_ENGINE: a JSON file, a list of {"args": [...], "stdout": "", "stderr": "",
-#   "exit": 0, "sleep": 0, "made": ""}. A call answers when its `args` are the first arguments of the command
-#   line (a script by its file name); the first match answers. With `sleep`, it says its stderr,
-#   starts a program of its own (as a render starts ffmpeg) and both wait that many seconds. With
-#   `made`, it first writes that text to the file that --out names.
+#   "exit": 0, "sleep": 0, "made": "", "late": 0}. A call answers when its `args` are the first
+#   arguments of the command line (a script by its file name); the first match answers. With
+#   `sleep`, it says its stderr, starts a program of its own (as a render starts ffmpeg) and both
+#   wait that many seconds. With `made`, it first writes that text to the file that --out names.
+#   With `late`, one more program runs whose own parent has ended, and starts another after that
+#   many seconds, whose process id goes to the file `late` beside the log.
 # $GLASSCODE_TEST_ENGINE_LOG: a file that gets one JSON line per call: its arguments, its folder,
 #   its process ids, and the variables an engine reads a key or ffmpeg from.
+# $GLASSCODE_TEST_FFMPEG: the program that ffmpeg-static downloads.
 #
 # Without a matching call it answers as v0.8.0 of the engine did (recorded on 2026-12-25), and
-# writes the file that --out names. `npm ci` makes node_modules; `npm install --prefix <folder>
-# ffmpeg-static` makes a program that says it writes H.264.
-import json, os, subprocess, sys, time
+# writes the file that --out names; its progress ends in a space, with no line end after it. `npm
+# ci` makes node_modules; `npm install --prefix <folder> ffmpeg-static` makes that package, whose
+# install script gets the program: npm runs the script, unless it is told to ignore scripts.
+import json, os, shutil, subprocess, sys, time
 
 args = sys.argv[1:]
 if args and args[0].endswith((".mjs", ".js")):
@@ -55,6 +59,29 @@ def made(path, data=b"made by the stand-in\n"):
     return path
 
 
+def fetched_ffmpeg(package):
+    shutil.copy(os.environ["GLASSCODE_TEST_FFMPEG"], os.path.join(package, "ffmpeg.exe" if os.name == "nt" else "ffmpeg"))
+
+
+# Waits, then starts a program and writes its process id down.
+LATE = """import subprocess, sys, time
+time.sleep(float(sys.argv[1]))
+child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+open(sys.argv[2], "w").write(str(child.pid))
+child.wait()
+"""
+# Starts it, says its process id, and ends.
+ORPHAN = """import subprocess, sys
+no = subprocess.DEVNULL
+print(subprocess.Popen([sys.executable, "-c", *sys.argv[1:]], stdin=no, stdout=no, stderr=no).pid)
+"""
+
+
+def orphan(seconds):
+    late = os.path.join(os.path.dirname(os.environ["GLASSCODE_TEST_ENGINE_LOG"]), "late")
+    return int(subprocess.check_output([sys.executable, "-c", ORPHAN, LATE, str(seconds), late]))
+
+
 answers = os.environ.get("GLASSCODE_TEST_ENGINE")
 if answers and os.path.exists(answers):
     with open(answers, encoding="utf-8") as f:
@@ -65,7 +92,8 @@ if answers and os.path.exists(answers):
                 made(option("--out"), call["made"].encode("utf-8"))
             if call.get("sleep"):
                 child = subprocess.Popen([sys.executable, "-c", f"import time; time.sleep({call['sleep']})"])
-                log(pids=[os.getpid(), child.pid])
+                more = [orphan(call["late"])] if call.get("late") else []
+                log(pids=[os.getpid(), child.pid, *more])
                 sys.stderr.write(call.get("stderr", ""))
                 sys.stderr.flush()
                 time.sleep(call["sleep"])
@@ -82,9 +110,14 @@ if args[:2] == ["npm-cli.js", "ci"]:
     os.makedirs("node_modules", exist_ok=True)
     say("added 9 packages in 2s\n")
 if args[:2] == ["npm-cli.js", "install"]:
-    program = os.path.join(option("--prefix"), "node_modules", "ffmpeg-static", "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
-    os.chmod(made(program, b"#!/bin/sh\necho ' V....D libx264'\n"), 0o755)
+    package = os.path.join(option("--prefix"), "node_modules", "ffmpeg-static")
+    made(os.path.join(package, "install.js"))
+    if os.environ.get("npm_config_ignore_scripts") != "true":
+        fetched_ffmpeg(package)
     say("added 1 package in 9s\n")
+if args[:1] == ["install.js"]:
+    fetched_ffmpeg(os.getcwd())
+    say()
 if args[:1] == ["slug.mjs"]:
     say("-".join("".join(c if c.isalnum() else " " for c in args[1].lower()).split())[:60] + "\n")
 if args[:2] == ["work.mjs", "start"]:

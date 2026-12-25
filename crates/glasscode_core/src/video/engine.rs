@@ -43,6 +43,9 @@ pub const PIN: Pin = Pin {
     folder: "show-me-how-0.8.0",
 };
 
+/// The version of `ffmpeg-static`, the npm package that [`fetch_ffmpeg`] gets an ffmpeg from.
+const FFMPEG_STATIC: &str = "5.3.0";
+
 /// The oldest Node.js the engine runs on.
 pub const OLDEST_NODE: Version = Version(20, 9, 0);
 
@@ -52,6 +55,8 @@ const STAMP: &str = "glasscode-engine.txt";
 const QUESTION: Duration = Duration::from_secs(15);
 /// How long npm may take: ffmpeg is about 80 MB, on any connection.
 const NPM: Duration = Duration::from_secs(30 * 60);
+/// How often a fetch that waits for another looks whether it is its turn.
+const LOOK: Duration = Duration::from_millis(250);
 
 // ----- Node.js ---------------------------------------------------------------------------------
 
@@ -179,8 +184,8 @@ pub enum Fetching {
     Packages,
 }
 
-/// Fetch the pinned engine into the Glasscode folder `root`, unless it is there; its folder. Two
-/// callers at once wait for one fetch.
+/// Fetch the pinned engine into the Glasscode folder `root`, unless it is there; its folder. Of two
+/// callers at once, one fetches and the other waits.
 pub fn fetch(root: &Path, env: &HashMap<String, String>, job: Option<&Job>, progress: &mut dyn FnMut(Fetching)) -> Result<PathBuf, Failed> {
     fetch_pinned(&PIN, root, env, job, progress)
 }
@@ -188,7 +193,7 @@ pub fn fetch(root: &Path, env: &HashMap<String, String>, job: Option<&Job>, prog
 fn fetch_pinned(pin: &Pin, root: &Path, env: &HashMap<String, String>, job: Option<&Job>, progress: &mut dyn FnMut(Fetching)) -> Result<PathBuf, Failed> {
     let (node, npm) = node_and_npm(env)?;
     let home = home(root);
-    let _one = sys::FileLock::take(&home.join("fetch.lock"))?;
+    let _turn = turn(&home, job)?;
     if let State::Ready(folder) = state_of(pin, root) {
         return Ok(folder);
     }
@@ -205,6 +210,19 @@ fn fetch_pinned(pin: &Pin, root: &Path, env: &HashMap<String, String>, job: Opti
         std::fs::write(folder.join(STAMP), stamp_of(pin)).context("could not write the engine's version")?;
         Ok(folder)
     })
+}
+
+/// Wait until nothing else is fetched into `home`, unless the job is asked to stop: the other fetch
+/// may take as long as npm may.
+fn turn(home: &Path, job: Option<&Job>) -> Result<sys::FileLock, Failed> {
+    let lock = home.join("fetch.lock");
+    loop {
+        job::check(job)?;
+        if let Some(turn) = sys::FileLock::try_take(&lock)? {
+            return Ok(turn);
+        }
+        std::thread::sleep(LOOK);
+    }
 }
 
 /// Make `place` in a `.part` folder beside it: `make` fills that and says which folder in it takes
@@ -311,9 +329,16 @@ pub enum Ffmpeg {
 
 /// The person's own ffmpeg when it can write H.264, else the one Glasscode fetched.
 pub fn ffmpeg(root: &Path, env: &HashMap<String, String>) -> Ffmpeg {
-    let own = resolve_program("ffmpeg", env);
     let fetched = ffmpeg_in(&home(root).join("ffmpeg"));
-    own.into_iter().chain([fetched]).find(|program| writes_h264(program, env)).map_or(Ffmpeg::Needs, Ffmpeg::Ready)
+    on_path(env).into_iter().chain([fetched]).find(|program| writes_h264(program, env)).map_or(Ffmpeg::Needs, Ffmpeg::Ready)
+}
+
+/// The ffmpeg on the person's PATH; on Windows only an `.exe`. The engine starts it without a
+/// shell, and Node.js refuses a `.cmd` or a `.bat` then: the engine would look for another one in
+/// `~/.show-me-how`, where any session can write.
+fn on_path(env: &HashMap<String, String>) -> Option<PathBuf> {
+    let program = resolve_program(&format!("ffmpeg{}", std::env::consts::EXE_SUFFIX), env)?;
+    (!cfg!(windows) || program.extension().is_some_and(|extension| extension.eq_ignore_ascii_case("exe"))).then_some(program)
 }
 
 fn ffmpeg_in(folder: &Path) -> PathBuf {
@@ -328,13 +353,19 @@ fn writes_h264(program: &Path, env: &HashMap<String, String>) -> bool {
 pub fn fetch_ffmpeg(root: &Path, env: &HashMap<String, String>, job: Option<&Job>) -> Result<PathBuf, Failed> {
     let (node, npm) = node_and_npm(env)?;
     let home = home(root);
-    let _one = sys::FileLock::take(&home.join("fetch.lock"))?;
+    let _turn = turn(&home, job)?;
     if let Ffmpeg::Ready(program) = ffmpeg(root, env) {
         return Ok(program);
     }
     let folder = in_part(&home.join("ffmpeg"), |part| {
-        let install = vec![npm.into(), "install".into(), "--prefix".into(), part.into(), "ffmpeg-static".into()];
+        let install = vec![npm.into(), "install".into(), "--prefix".into(), part.into(), format!("ffmpeg-static@{FFMPEG_STATIC}").into()];
         step("fetch ffmpeg", &node, install, part, env, job)?;
+        // The package downloads the program in its install script, which npm 12 does not run by
+        // itself, nor any npm that is told to ignore scripts (`ignore-scripts=true` in an .npmrc).
+        if !ffmpeg_in(part).is_file() {
+            let package = part.join("node_modules").join("ffmpeg-static");
+            step("download ffmpeg", &node, vec![package.join("install.js").into()], &package, env, job)?;
+        }
         if !writes_h264(&ffmpeg_in(part), env) {
             return Err(anyhow!("the ffmpeg that npm fetched does not run here, or cannot write H.264").into());
         }
@@ -408,6 +439,21 @@ mod tests {
         stand_in.answers(json!([{ "args": ["--version"], "stderr": "no version is set for node", "exit": 126 }]));
         assert_eq!(node(&stand_in.env), Node::Missing);
         assert_eq!(node(&HashMap::from([("PATH".to_string(), String::new())])), Node::Missing);
+    }
+
+    /// A version manager's `node` on the PATH only picks the real one.
+    #[test]
+    fn node_is_the_program_it_says_it_is() {
+        let stand_in = StandIn::new();
+        let on_path = resolve_program("node", &stand_in.env).unwrap();
+        let own = stand_in.dir().join("versions").join("22.20.0").join("node.exe");
+        let answer = |path: &Path| stand_in.answers(json!([{ "args": ["-p", "process.execPath"], "stdout": format!("{}\n", path.display()) }]));
+        let ready = |path: &Path| Node::Ready { path: path.into(), version: Version(22, 20, 0) };
+        answer(&own);
+        assert_eq!(node(&stand_in.env), ready(&on_path), "one that is not there is not used");
+        std::fs::create_dir_all(own.parent().unwrap()).unwrap();
+        std::fs::write(&own, "").unwrap();
+        assert_eq!(node(&stand_in.env), ready(&own));
     }
 
     #[test]
@@ -500,30 +546,102 @@ mod tests {
     }
 
     #[test]
+    fn two_callers_at_once_wait_for_one_fetch() {
+        let (stand_in, release, root) = (StandIn::new(), Release::new("v1"), tempfile::tempdir().unwrap());
+        // Long enough that the second caller comes while the first one's npm runs.
+        stand_in.answers(json!([{ "args": ["npm-cli.js", "ci"], "sleep": 3 }]));
+        let fetch = || fetch_pinned(&release.pin, root.path(), &stand_in.env, None, &mut |_| {}).unwrap();
+        let (first, second) = std::thread::scope(|scope| {
+            let (first, second) = (scope.spawn(fetch), scope.spawn(fetch));
+            (first.join().unwrap(), second.join().unwrap())
+        });
+        assert_eq!((&first, state_of(&release.pin, root.path())), (&second, State::Ready(second.clone())));
+        assert_eq!(stand_in.calls().iter().filter(|call| call["args"][0] == "npm-cli.js").count(), 1);
+    }
+
+    #[test]
+    fn a_fetch_that_waits_for_another_can_be_stopped() {
+        let (stand_in, release, root) = (StandIn::new(), Release::new("v1"), tempfile::tempdir().unwrap());
+        let other = sys::FileLock::take(&home(root.path()).join("fetch.lock")).unwrap();
+        let (engines, ffmpegs) = (Job::new(), Job::new());
+        std::thread::scope(|scope| {
+            let engine = scope.spawn(|| fetch_pinned(&release.pin, root.path(), &stand_in.env, Some(&engines), &mut |_| {}));
+            let ffmpeg = scope.spawn(|| fetch_ffmpeg(root.path(), &stand_in.env, Some(&ffmpegs)));
+            // Both have asked Node.js for its version and its path, and wait.
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while stand_in.calls().len() < 4 && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            engines.cancel();
+            ffmpegs.cancel();
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while !(engine.is_finished() && ffmpeg.is_finished()) && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let stopped = (engine.is_finished(), ffmpeg.is_finished());
+            // Let go before anything is asserted: one that still waits would keep the test from ending.
+            drop(other);
+            let ended = (engine.join().unwrap(), ffmpeg.join().unwrap());
+            assert_eq!(stopped, (true, true), "still waiting ten seconds after the stop");
+            assert!(matches!(ended, (Err(Failed::Cancelled(_)), Err(Failed::Cancelled(_)))), "{ended:?}");
+        });
+        assert!(left(root.path()).is_empty(), "{:?}", left(root.path()));
+    }
+
+    #[test]
     fn the_persons_ffmpeg_is_used_only_when_it_writes_h264() {
         let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
         assert_eq!(ffmpeg(root.path(), &HashMap::from([("PATH".to_string(), String::new())])), Ffmpeg::Needs, "none");
         assert_eq!(ffmpeg(root.path(), &stand_in.env), Ffmpeg::Needs, "one without H.264");
-        let program = stand_in.program("ffmpeg", "echo V....D libx264");
+        let program = stand_in.ffmpeg(stand_in.dir());
         assert_eq!(ffmpeg(root.path(), &stand_in.env), Ffmpeg::Ready(program.clone()));
         assert_eq!(fetch_ffmpeg(root.path(), &stand_in.env, None).unwrap(), program, "one is there: none is fetched");
+        assert!(stand_in.calls().iter().all(|call| call["args"][0] != "npm-cli.js"));
     }
 
-    /// Windows starts only a real program as `ffmpeg.exe`, so there the stand-in's is refused;
-    /// `the_real_ffmpeg_is_fetched` keeps a real one.
+    /// The engine starts ffmpeg without a shell, and Node.js refuses a batch file then.
+    #[cfg(windows)]
+    #[test]
+    fn a_batch_file_is_not_the_persons_ffmpeg() {
+        let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        stand_in.program("ffmpeg", "echo V....D libx264");
+        assert_eq!(ffmpeg(root.path(), &stand_in.env), Ffmpeg::Needs);
+        // Nor does it hide a program further along the PATH; one that cannot write H.264 is none.
+        let program = stand_in.ffmpeg(&stand_in.dir().join("later"));
+        let mut env = stand_in.env.clone();
+        env.insert("PATH".into(), format!("{};{}", env["PATH"], program.parent().unwrap().display()));
+        assert_eq!(ffmpeg(root.path(), &env), Ffmpeg::Ready(program));
+        env.insert("PROMPT".into(), "V....D libvpx".into());
+        assert_eq!(ffmpeg(root.path(), &env), Ffmpeg::Needs);
+    }
+
     #[test]
     fn a_fetched_ffmpeg_is_kept_only_when_it_runs() {
-        let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
-        let fetched = fetch_ffmpeg(root.path(), &stand_in.env, None);
-        let npm = stand_in.calls().into_iter().find(|call| call["args"][0] == "npm-cli.js").unwrap();
-        assert_eq!((&npm["args"][1], &npm["args"][2], &npm["args"][4]), (&json!("install"), &json!("--prefix"), &json!("ffmpeg-static")));
-        if cfg!(windows) {
-            assert!(message(fetched).contains("does not run here"));
-            assert!(left(root.path()).is_empty(), "{:?}", left(root.path()));
-        } else {
-            assert_eq!(ffmpeg(root.path(), &stand_in.env), Ffmpeg::Ready(fetched.unwrap()));
-            assert_eq!(left(root.path()), ["ffmpeg"]);
-        }
+        let (mut stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        let works = stand_in.env["GLASSCODE_TEST_FFMPEG"].clone();
+        let broken = stand_in.dir().join("broken");
+        std::fs::write(&broken, "<html>Not found</html>").unwrap();
+        stand_in.env.insert("GLASSCODE_TEST_FFMPEG".into(), broken.to_string_lossy().into_owned());
+        assert!(message(fetch_ffmpeg(root.path(), &stand_in.env, None)).contains("does not run here"));
+        assert!(left(root.path()).is_empty(), "{:?}", left(root.path()));
+
+        stand_in.env.insert("GLASSCODE_TEST_FFMPEG".into(), works);
+        let fetched = fetch_ffmpeg(root.path(), &stand_in.env, None).unwrap();
+        assert_eq!((ffmpeg(root.path(), &stand_in.env), left(root.path())), (Ffmpeg::Ready(fetched), vec!["ffmpeg".to_string()]));
+        let npm: Vec<_> = stand_in.calls().into_iter().filter(|call| call["args"][0] == "npm-cli.js").collect();
+        assert_eq!(npm.len(), 2);
+        assert_eq!((&npm[1]["args"][1], &npm[1]["args"][2], &npm[1]["args"][4]), (&json!("install"), &json!("--prefix"), &json!(format!("ffmpeg-static@{FFMPEG_STATIC}"))));
+        assert!(stand_in.calls().iter().all(|call| call["args"][0] != "install.js"), "npm ran its script already");
+    }
+
+    #[test]
+    fn an_npm_that_runs_no_install_scripts_gets_an_ffmpeg_too() {
+        let (mut stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        stand_in.env.insert("npm_config_ignore_scripts".into(), "true".into());
+        let fetched = fetch_ffmpeg(root.path(), &stand_in.env, None).unwrap();
+        assert_eq!((ffmpeg(root.path(), &stand_in.env), left(root.path())), (Ffmpeg::Ready(fetched), vec!["ffmpeg".to_string()]));
+        let script = stand_in.calls().into_iter().find(|call| call["args"][0] == "install.js").unwrap();
+        assert_eq!((&script["args"], &script["env"]), (&json!(["install.js"]), &json!({})), "it gets no key");
     }
 
     /// `cargo test -p glasscode_core -- --ignored --test-threads=1 --nocapture the_real_ffmpeg`
