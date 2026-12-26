@@ -209,7 +209,7 @@ pub fn session_of(film: &Film, there: impl Fn(&str) -> bool) -> Option<&str> {
 }
 
 /// The film session that has no other film than `id`: with that one goes the storyboard it was
-/// made from (`start::deleted`). The chapters of a walkthrough lie in one folder, so their
+/// made from (`start::delete`). The chapters of a walkthrough lie in one folder, so their
 /// storyboards go with the last chapter that is deleted.
 pub fn only_film_of<'a>(films: &'a [Shelved], id: &str) -> Option<&'a str> {
     let maker = films.iter().find(|shelved| shelved.film.id == id)?.film.film_session.as_deref()?;

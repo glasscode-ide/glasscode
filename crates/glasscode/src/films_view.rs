@@ -819,6 +819,7 @@ mod hook {
     use super::*;
     use glasscode_core::model::FilmRef;
     use glasscode_core::video::films::{Chapter, Films, Length, Subject, SubjectKind};
+    use glasscode_core::video::first_look::Shown;
 
     const MAKER: &str = "film-of-the-films-hook";
 
@@ -856,7 +857,7 @@ mod hook {
             if matches!(state, "rendering" | "waiting" | "last")
                 && let Some(about) = self.active_session().cloned()
             {
-                let film = FilmRef { folder: "the-stale-price".into(), subject: newest.subject.clone(), request: String::new(), session: Some(about.id.clone()), length: Length::Standard, voice: None, storyboard_first: false };
+                let film = FilmRef { folder: "the-stale-price".into(), subject: newest.subject.clone(), request: String::new(), session: Some(about.id.clone()), length: Length::Standard, voice: None, storyboard_first: false, storyboard_waived: false };
                 self.state.sessions.push(Session { id: MAKER.into(), title: "Show me how: Why the shop showed the old price".into(), agent_session_id: None, film: Some(film), ..about.clone() });
                 if state != "last" {
                     let folder = about.worktree.join(glasscode_core::video::storyboard::FOLDER);
@@ -867,7 +868,7 @@ mod hook {
                     }
                     self.video.making.iter_mut().for_each(|making| making.progress = making.job.progress());
                     if state == "waiting" {
-                        (self.video.making[0].waits, self.video.making[0].chapter) = (Some(67.), Some(Part { number: 2, of: 3 }));
+                        (self.video.making[0].waits, self.video.making[0].chapter) = (Some(Shown { seconds: 67., sheet: "sheet.png".into() }), Some(Part { number: 2, of: 3 }));
                     }
                 }
             }

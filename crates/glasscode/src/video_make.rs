@@ -47,6 +47,8 @@ pub(crate) struct Ask {
     voice: Option<Reader>,
     /// The person sees the storyboard before the film is recorded.
     storyboard_first: bool,
+    /// The person said no to that for this film, though their settings say yes.
+    storyboard_waived: bool,
     /// Show the session, not only start it.
     open: bool,
 }
@@ -128,6 +130,7 @@ pub(crate) fn ask(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Ask, Reply
         (Some(_), _) => return Err(usage("--since is for a film about a session.")),
     };
     let defaults = &ws.state.film_defaults;
+    let storyboard_first = shown_first(op.args["storyboard_first"].as_bool(), defaults.storyboard_first, ws.caller_is_person(caller));
     let ask = Ask {
         what,
         project,
@@ -147,7 +150,8 @@ pub(crate) fn ask(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Ask, Reply
             None => defaults.narrator,
         },
         voice: Reader::asked(op.text("voice")).map_err(usage)?,
-        storyboard_first: shown_first(op.args["storyboard_first"].as_bool(), defaults.storyboard_first, ws.caller_is_person(caller)),
+        storyboard_first,
+        storyboard_waived: defaults.storyboard_first && !storyboard_first,
         open: op.on("open"),
     };
     // Said now, and not after the engine was fetched.
@@ -271,6 +275,7 @@ fn begin(ws: &mut Workspace, ask: Ask, ready: Ready, before: Vec<(String, Sessio
             length: ask.length,
             voice: ask.voice,
             storyboard_first: ask.storyboard_first,
+            storyboard_waived: ask.storyboard_waived,
         }),
         model: None,
         mode: None,
@@ -334,7 +339,7 @@ impl Gone {
 
 impl Workspace {
     /// The film sessions there are, but those a film is being made from: what a film that is deleted
-    /// leaves (`start::deleted`).
+    /// leaves (`start::delete`).
     pub(crate) fn film_folders(&self) -> Vec<Left> {
         self.state.sessions.iter().filter_map(Left::of).filter(|left| !self.video.is_from(&left.session, &left.folder)).collect()
     }

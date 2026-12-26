@@ -5,6 +5,7 @@
 //! agree and it is filmed, they ask for a change and the render ends with their words, or somebody
 //! stops the job. The wait has no time limit: only a person ends it, or whoever asked for the film.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -24,13 +25,24 @@ pub enum Said {
     Change(String),
 }
 
+/// What the person decides on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    /// How long the film will run.
+    pub seconds: f64,
+    /// Its contact sheet, drawn from the very storyboard the film is made of. It lies in the app's own
+    /// folder, each time under another name: the one in the worktree is the session's, which can write
+    /// another picture there while the person looks.
+    pub sheet: PathBuf,
+}
+
 #[derive(Debug, Default)]
 enum State {
     /// Its pictures are being drawn.
     #[default]
     Drawing,
-    /// The person has it before them; how long the film will run, in seconds.
-    Waits(f64),
+    /// The person has it before them.
+    Waits(Shown),
     Said(Said),
     /// The render goes on, or ended.
     Over,
@@ -49,10 +61,10 @@ impl FirstLook {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether it waits for the person now, and how long the film will run, in seconds.
-    pub fn waits(&self) -> Option<f64> {
-        match *self.state() {
-            State::Waits(seconds) => Some(seconds),
+    /// What waits for the person now.
+    pub fn waits(&self) -> Option<Shown> {
+        match &*self.state() {
+            State::Waits(shown) => Some(shown.clone()),
             _ => None,
         }
     }
@@ -68,10 +80,10 @@ impl FirstLook {
         waits
     }
 
-    /// Wait for the person's word on a film of `seconds`; None when the job was stopped. `keep` is
-    /// called now and then: the files the film is made of must still be there after a night.
-    pub(super) fn wait(&self, seconds: f64, job: &Job, keep: impl Fn()) -> Option<Said> {
-        *self.state() = State::Waits(seconds);
+    /// Wait for the person's word on what is `shown`; None when the job was stopped. `keep` is called now
+    /// and then: the files the film is made of must still be there after a night.
+    pub(super) fn wait(&self, shown: Shown, job: &Job, keep: impl Fn()) -> Option<Said> {
+        *self.state() = State::Waits(shown);
         let mut kept = Instant::now();
         loop {
             {
@@ -102,14 +114,15 @@ mod tests {
     fn a_word_counts_only_while_it_is_waited_for() {
         let (look, job) = (FirstLook::new(), Job::new());
         assert!(!look.say(Said::Render) && look.waits().is_none(), "the pictures are not there yet");
+        let shown = Shown { seconds: 61., sheet: "take-1/sheet.png".into() };
         let waiter = std::thread::spawn({
-            let (look, job) = (look.clone(), job.clone());
-            move || look.wait(61., &job, || {})
+            let (look, job, shown) = (look.clone(), job.clone(), shown.clone());
+            move || look.wait(shown, &job, || {})
         });
         while look.waits().is_none() {
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert_eq!(look.waits(), Some(61.));
+        assert_eq!(look.waits(), Some(shown));
         assert!(look.say(Said::Change("shorter".into())));
         assert!(!look.say(Said::Render), "the first word counts");
         assert_eq!(waiter.join().unwrap(), Some(Said::Change("shorter".into())));

@@ -13,7 +13,7 @@ use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::ops::{self, Op, World};
 use glasscode_core::video::answers::{self, told};
 use glasscode_core::video::films::{self, Chapter, Film, Films, Filter, Part};
-use glasscode_core::video::first_look::{FirstLook, Said};
+use glasscode_core::video::first_look::{FirstLook, Said, Shown};
 use glasscode_core::video::make::{self, About, Order, Source, Strangers};
 use glasscode_core::video::shelf;
 use glasscode_core::video::start::{self, Left};
@@ -76,8 +76,8 @@ pub struct Making {
     pub chapter: Option<Part>,
     /// The person sees its storyboard before it is recorded; their word goes in here.
     first_look: Option<Arc<FirstLook>>,
-    /// It waited for that word when the window last looked: how long the film will run, in seconds.
-    pub waits: Option<f64>,
+    /// What waited for that word when the window last looked.
+    pub waits: Option<Shown>,
     /// The person was told that it waits.
     pub(crate) told: bool,
     /// Who asked holds the line until there is an answer.
@@ -176,8 +176,8 @@ impl VideoState {
             if progress != making.progress || waits != making.waits {
                 news = news.max(News::Words);
             }
-            if let Some(seconds) = waits.filter(|_| making.waits.is_none()) {
-                self.sheets.insert(making.session.clone().unwrap_or_default(), Sheet { storyboard: making.storyboard.clone(), seconds });
+            if let Some(shown) = waits.as_ref().filter(|_| making.waits.is_none()) {
+                self.sheets.insert(making.session.clone().unwrap_or_default(), Sheet { storyboard: making.storyboard.clone(), seconds: shown.seconds });
                 news = News::Storyboard;
             }
             (making.progress, making.waits) = (progress, waits);
@@ -188,6 +188,23 @@ impl VideoState {
     /// The film of `folder` or `session` whose storyboard waits for the person.
     pub(crate) fn waiting<'a>(&'a mut self, session: &str, folder: &Path) -> Option<&'a mut Making> {
         self.making.iter_mut().find(|making| making.waits.is_some() && making.is_from(session, folder))
+    }
+
+    /// What waits for the person of the film of `folder` or `session`.
+    pub(crate) fn waits(&self, session: &str, folder: &Path) -> Option<&Shown> {
+        self.making.iter().filter(|making| making.is_from(session, folder)).find_map(|making| making.waits.as_ref())
+    }
+
+    /// The person agrees with the storyboard whose sheet is `on_screen`, and with no other: each render
+    /// has its own. False when none waits for them with that one.
+    pub(crate) fn agree(&mut self, on_screen: Option<&Path>) -> bool {
+        let Some(on_screen) = on_screen else { return false };
+        self.making.iter_mut().find(|making| making.waits.as_ref().is_some_and(|shown| shown.sheet == on_screen)).is_some_and(|making| making.say(Said::Render))
+    }
+
+    /// The film of `folder` or `session` that is worked on: one that waits for the person comes first.
+    pub(crate) fn in_hand<'a>(&'a self, session: &'a str, folder: &'a Path) -> Option<&'a Making> {
+        self.made_from(session, folder).find(|making| making.waits.is_some()).or_else(|| self.made_from(session, folder).next())
     }
 
     /// The films being made from `folder`, or asked for by `session`.
@@ -339,6 +356,19 @@ fn film_voice(ws: &Workspace, caller: &Caller, storyboard: &Path) -> Option<Read
     film_session(ws, caller, storyboard).and_then(|(_, film)| film.voice)
 }
 
+/// Whether a render waits until the person has seen its storyboard: as its film session was started,
+/// and else as their settings say now (`always`). Only the tab of a film session can show one, so with
+/// that setting no other agent makes a film.
+fn shown_first(person: bool, film: Option<&model::FilmRef>, always: bool) -> Result<bool, &'static str> {
+    match film {
+        // The person who makes it themselves has seen what they make.
+        _ if person => Ok(false),
+        Some(film) => Ok(film.storyboard_first || (always && !film.storyboard_waived)),
+        None if always => Err("The person wants to see every storyboard before it is filmed, and only a session that was started for a film can show them one. Start it with `glasscode video make`, and say there what the film is about."),
+        None => Ok(false),
+    }
+}
+
 /// "a-video/storyboard.json", for the words of an op.
 fn short(storyboard: &Path) -> String {
     let name = |path: Option<&Path>| path.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
@@ -372,6 +402,12 @@ fn video_lint(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
 
 fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
+    // They look at the app's own copy, so this could not change it. It would only leave the session
+    // with another storyboard than the one that is decided on.
+    let looks = ws.video.waits(caller.session.as_deref().unwrap_or_default(), asked.path.parent().unwrap_or(&asked.path)).is_some();
+    if looks && !ws.caller_is_person(caller) {
+        return Err(failed("The person is looking at this film's storyboard, so it is not drawn again now. The render that waits for them ends with their answer: go on from that."));
+    }
     let at = make::seconds(op.text("at")).map_err(usage)?;
     let tts = film_voice(ws, caller, &asked.path).unwrap_or(ws.state.film_defaults.voice).to_look();
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
@@ -414,8 +450,7 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let chapter = op.text("chapter").map(Part::parse).transpose().map_err(usage)?;
     let about = about(ws, caller, &asked.path, chapter)?;
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
-    // The person who makes it themselves has seen what they make.
-    let shown_first = !person && film_session(ws, caller, &asked.path).is_some_and(|(_, film)| film.storyboard_first);
+    let shown_first = shown_first(person, film_session(ws, caller, &asked.path).map(|(_, film)| film), ws.state.film_defaults.storyboard_first).map_err(failed)?;
     let planned = plan(Kind::Board, format!("make a film from {}", short(&asked.path)), {
         let asked = asked.clone();
         move |ws, r, _, cx| {
@@ -524,10 +559,7 @@ fn video_delete(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     plan(Kind::Remove, format!("delete the film {word}"), move |ws, r, _, cx| {
         let (env, open) = (ws.env.clone(), ws.film_folders());
         let task = cx.background_spawn(async move {
-            let root = paths::root();
-            // While the film is there: the engine looks at it before it removes what it was made from.
-            start::deleted(&root, &env, &open, &word, &shown);
-            answers::delete(&Films::at(&root), &word, shown)
+            answers::delete(start::delete(&paths::root(), &env, &open, &word, shown))
         });
         cx.spawn(async move |this, cx| {
             let reply = task.await;
@@ -682,6 +714,43 @@ mod tests {
         assert!(making.heard());
         // It is not one that waits for the person.
         assert!(!making.say(Said::Render) && state.waiting("s-1", Path::new("/elsewhere")).is_none());
+    }
+
+    /// Two storyboards of one session wait. The person agrees with the one whose pictures they see.
+    #[test]
+    fn the_person_agrees_with_the_storyboard_on_the_screen() {
+        let mut state = VideoState::default();
+        let folder = Path::new("/wt/shop/.show-me-how/a-video");
+        let shown = |take: &str| Shown { seconds: 61., sheet: Path::new("/home/work").join(take).join("sheet.png") };
+        for (file, take) in [("storyboard.json", "take-1"), ("storyboard-2.json", "take-2")] {
+            state.begin(folder.join(file), Some("s-1".into()), Job::new());
+            let making = state.making.last_mut().unwrap();
+            (making.first_look, making.waits) = (Some(FirstLook::new()), Some(shown(take)));
+        }
+        let left = |state: &VideoState| state.making.iter().map(|making| making.waits.is_some()).collect::<Vec<_>>();
+        // The picture that lies beside the storyboard is the session's, and a film's picture is no storyboard.
+        for other in [None, Some(folder.join("sheet.png")), Some("/home/films/one.png".into())] {
+            assert!(!state.agree(other.as_deref()) && left(&state) == [true, true], "{other:?}");
+        }
+        state.agree(Some(&shown("take-2").sheet));
+        assert_eq!(left(&state), [true, false]);
+        assert_eq!(state.waits("s-1", folder), Some(&shown("take-1")));
+        // One that waits comes before one that is only being made.
+        state.making.reverse();
+        assert_eq!(state.in_hand("s-1", folder).map(|making| making.number), Some(1));
+    }
+
+    /// The setting holds where a film is made, whoever asks: also for a session that nobody started
+    /// for a film, and for a film session that was started before it was switched on.
+    #[test]
+    fn no_agent_makes_a_film_past_the_person_who_wants_to_see_it_first() {
+        let film = |first: bool, waived: bool| -> model::FilmRef { serde_json::from_value(json!({ "folder": "a-video", "subject": { "kind": "topic", "reference": "t" }, "length": "quick", "storyboard_first": first, "storyboard_waived": waived })).unwrap() };
+        assert!(shown_first(false, None, true).unwrap_err().contains("glasscode video make"));
+        assert_eq!(shown_first(false, None, false), Ok(false));
+        assert_eq!(shown_first(true, None, true), Ok(false), "the person's own command");
+        for (first, waived, always, shows) in [(false, false, false, false), (true, false, false, true), (false, false, true, true), (true, false, true, true), (false, true, true, false), (false, true, false, false)] {
+            assert_eq!(shown_first(false, Some(&film(first, waived)), always), Ok(shows), "{first}, {waived}, {always}");
+        }
     }
 
     #[test]

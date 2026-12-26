@@ -528,16 +528,20 @@ pub fn closed(root: &Path, env: &HashMap<String, String>, left: &Left) {
     left.clean(root, env, made.as_deref());
 }
 
-/// The film that `word` names is about to be deleted: the folder it was made in goes first, as the
-/// engine asks for the film. `open` are the film sessions there are. A folder that another film came
-/// from stays until that one goes too.
-pub fn deleted(root: &Path, env: &HashMap<String, String>, open: &[Left], word: &str, shown: impl Fn(&Film) -> bool) {
+/// Delete the film that `word` names, one of those `shown`, with the folder it was made in. `open` are
+/// the film sessions there are. The folder goes first, as the engine asks for the film, and only once
+/// it is sure that the film can go: a film that stays is changed from there. A folder that another
+/// film came from stays until that one goes too.
+pub fn delete(root: &Path, env: &HashMap<String, String>, open: &[Left], word: &str, shown: impl Fn(&Film) -> bool) -> anyhow::Result<Film> {
     let films = Films::at(root);
-    let Ok(film) = films.find(word, shown) else { return };
-    let Some(left) = open.iter().find(|left| film.film_session.as_ref() == Some(&left.session)) else { return };
-    if left.films(&films).iter().all(|other| other.id == film.id) {
+    let film = films.find(word, shown)?;
+    films.can_go(&film.id)?;
+    if let Some(left) = open.iter().find(|left| film.film_session.as_ref() == Some(&left.session))
+        && left.films(&films).iter().all(|other| other.id == film.id)
+    {
         left.clean(root, env, Some(&films.film(&film.id)));
     }
+    films.delete(&film.id)
 }
 
 #[cfg(test)]
@@ -851,7 +855,7 @@ mod tests {
         let set = Set::new();
         let mut maker = session("s-film", &set.shop());
         assert_eq!(Left::of(&maker), None);
-        maker.film = Some(FilmRef { folder: "a-video".into(), subject: Subject { kind: SubjectKind::Topic, reference: "the cache".into() }, request: String::new(), session: None, length: Length::Quick, voice: None, storyboard_first: false });
+        maker.film = Some(FilmRef { folder: "a-video".into(), subject: Subject { kind: SubjectKind::Topic, reference: "the cache".into() }, request: String::new(), session: None, length: Length::Quick, voice: None, storyboard_first: false, storyboard_waived: false });
         let left = Left::of(&maker).unwrap();
         assert_eq!(left.folder, set.shop().join(".show-me-how").join("a-video"));
         std::fs::create_dir_all(&left.folder).unwrap();
@@ -876,17 +880,33 @@ mod tests {
         film("f-2", "s-film");
         recorded();
         let open = [left.clone()];
-        for (word, asked) in [("f-other", 0), ("no-such-film", 0), ("f-1", 0)] {
-            deleted(&set.root(), &set.stand_in.env, &open, word, |_| true);
-            assert_eq!((set.work().len(), own.exists()), (asked, true), "{word}");
+        let delete = |word: &str, may: bool| super::delete(&set.root(), &set.stand_in.env, &open, word, |_| may);
+        for (word, there) in [("f-other", true), ("no-such-film", false), ("f-1", true)] {
+            assert_eq!(delete(word, true).is_ok(), there);
+            assert_eq!((set.work().len(), own.exists()), (0, true), "{word}");
         }
-        films.delete("f-1").unwrap();
-        deleted(&set.root(), &set.stand_in.env, &open, "f-2", |_| false);
-        assert!(set.work().is_empty(), "not a film the caller may name");
-        deleted(&set.root(), &set.stand_in.env, &open, "f-2", |_| true);
+        assert!(delete("f-2", false).is_err() && set.work().is_empty(), "not a film the caller may name");
+        // Something holds the film: it stays, with all it can be changed from.
+        std::fs::remove_file(films.film("f-2")).unwrap();
+        std::fs::create_dir(films.film("f-2")).unwrap();
+        assert!(delete("f-2", true).unwrap_err().to_string().contains("close it where it is open"));
+        assert!(set.work().is_empty() && own.exists() && left.folder.is_dir());
+        std::fs::remove_dir(films.film("f-2")).unwrap();
+        std::fs::write(films.film("f-2"), "film").unwrap();
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt as _;
+            // As a player opens it: others may read it, and not remove it (FILE_SHARE_READ).
+            let player = std::fs::OpenOptions::new().read(true).share_mode(1).open(films.film("f-2")).unwrap();
+            assert!(delete("f-2", true).unwrap_err().to_string().contains("close it where it is open"));
+            assert!(set.work().is_empty() && own.exists() && left.folder.is_dir() && films.film("f-2").is_file());
+            drop(player);
+        }
+        delete("f-2", true).unwrap();
         assert!(set.work() == ["clean"] && !own.exists());
 
         // Closed with its film there; and with the worktree gone, no program starts.
+        film("f-3", "s-film");
         recorded();
         closed(&set.root(), &set.stand_in.env, &left);
         assert!(set.work() == ["clean", "clean"] && !own.exists());
@@ -916,7 +936,7 @@ mod tests {
         assert_eq!(set.git(&["status", "--porcelain"]), "");
 
         let mut film_session = session("s-film", &ready.worktree);
-        film_session.film = Some(FilmRef { folder: ready.folder.clone(), subject: ready.subject.clone(), request: "the retry".into(), session: Some(maker.id.clone()), length: Length::Standard, voice: None, storyboard_first: false });
+        film_session.film = Some(FilmRef { folder: ready.folder.clone(), subject: ready.subject.clone(), request: "the retry".into(), session: Some(maker.id.clone()), length: Length::Standard, voice: None, storyboard_first: false, storyboard_waived: false });
         let left = Left::of(&film_session).unwrap();
         let storyboard = left.folder.join(STORYBOARD);
         std::fs::copy(set.root().join("show-me-how/engine/skills/video/references/example.storyboard.json"), &storyboard).unwrap();

@@ -3958,7 +3958,7 @@ mod tests {
         // The start of a film session: git, GitHub, the engine and the brief; and what it leaves.
         let make = include_str!("video_make.rs");
         let make = main_thread(&make[make.find("\npub(crate) fn ask(").unwrap()..make.find("#[cfg(test)]\nmod tests").unwrap()]);
-        for call in ["start::prepare(", "Pull::ask(", "start::closed(", "start::deleted(", ".forget(", "git::", "github::", "digest::", "chat::", ".is_dir()", ".is_file()"] {
+        for call in ["start::prepare(", "Pull::ask(", "start::closed(", "start::delete(", ".forget(", "git::", "github::", "digest::", "chat::", ".is_dir()", ".is_file()"] {
             assert!(!make.contains(call), "video_make calls {call} on the main thread");
         }
         // And the scan sees what it looks for: a call outside those is found.

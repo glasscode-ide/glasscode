@@ -342,13 +342,34 @@ impl Films {
         Ok(replaced)
     }
 
+    /// Whether the film `id` can be removed now: on Windows a player that has it open keeps it. It is
+    /// asked before what the film was made from goes, because a film that stays is changed from that.
+    pub fn can_go(&self, id: &str) -> anyhow::Result<()> {
+        let _lock = self.lock()?;
+        let index = self.read()?;
+        let film = index.films.iter().find(|film| film.id == id).with_context(|| no_film(id))?;
+        // A file that can be renamed can be removed. A stop in between leaves it under a name that
+        // `sweep` removes.
+        let (file, aside) = (self.film(id), self.dir.join(format!("{id}.mp4.part")));
+        let until = Instant::now() + HELD;
+        loop {
+            let moved = std::fs::symlink_metadata(&file).and_then(|meta| if meta.is_file() { std::fs::rename(&file, &aside) } else { Err(std::io::ErrorKind::IsADirectory.into()) });
+            match moved {
+                Ok(()) => return super::engine::rename(&aside, &file).with_context(|| format!("“{}” could not be put back as {}", film.title, file.display())),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) if Instant::now() >= until => return Err(error).with_context(|| held(film)),
+                Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            }
+        }
+    }
+
     /// Remove a film, its files and its line. One whose film a program holds open stays as it is; a
     /// picture that is held goes later.
     pub fn delete(&self, id: &str) -> anyhow::Result<Film> {
         let _lock = self.lock()?;
         let mut index = self.read()?;
-        let at = index.films.iter().position(|film| film.id == id).with_context(|| format!("No film {id}: `glasscode video list` shows the films and their ids."))?;
-        remove(&self.film(id), HELD).with_context(|| format!("“{}” could not be removed; close it where it is open, then delete it again", index.films[at].title))?;
+        let at = index.films.iter().position(|film| film.id == id).with_context(|| no_film(id))?;
+        remove(&self.film(id), HELD).with_context(|| held(&index.films[at]))?;
         // Its line goes with it, whatever holds the files beside it.
         let film = index.films.remove(at);
         index.leftovers.push(film.id.clone());
@@ -450,6 +471,14 @@ impl Films {
         };
         write().with_context(|| format!("could not write the list of films, {}", path.display()))
     }
+}
+
+fn no_film(id: &str) -> String {
+    format!("No film {id}: `glasscode video list` shows the films and their ids.")
+}
+
+fn held(film: &Film) -> String {
+    format!("“{}” could not be removed; close it where it is open, then delete it again", film.title)
 }
 
 /// Remove a file, trying again for so long while something holds it. One that is not there is gone.
@@ -686,11 +715,14 @@ mod tests {
             made(&films, id);
             films.add(film(id, SubjectKind::Topic, id)).unwrap();
         }
+        films.can_go("one").unwrap();
+        assert!(films.film("one").is_file(), "it is only asked");
         assert_eq!(films.delete("one").unwrap().id, "one");
         assert_eq!(names(&films), ["index.json", "index.lock", "two-small.mp4", "two.mp4", "two.png", "two.srt"]);
         assert!(films.delete("one").unwrap_err().to_string().starts_with("No film one:"));
         std::fs::remove_file(films.film("two")).unwrap();
         std::fs::create_dir(films.film("two")).unwrap();
+        assert_eq!(films.can_go("two").unwrap_err().to_string(), "“The film two” could not be removed; close it where it is open, then delete it again");
         assert_eq!(films.delete("two").unwrap_err().to_string(), "“The film two” could not be removed; close it where it is open, then delete it again");
         assert!(films.picture("two").exists());
         assert_eq!(ids(&films, &Filter::default()), ["two"]);

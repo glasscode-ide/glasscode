@@ -24,7 +24,7 @@ use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::video::answers;
 use glasscode_core::video::catch_up::Missed;
 use glasscode_core::video::films::{CHAPTERS, Length, Part, SubjectKind};
-use glasscode_core::video::first_look::Said;
+use glasscode_core::video::first_look::{Said, Shown};
 use glasscode_core::video::shelf::{self, Shelved};
 use glasscode_core::video::start::Left;
 use glasscode_core::video::tab::{self, Agent, Asking, Explain, Facts, Kept, Needs, STEPS, Stage, Stamp};
@@ -149,6 +149,11 @@ impl FilmTab {
     /// The picture is a contact sheet, of what comes next.
     fn shows_sheet(&self) -> bool {
         self.kept.sheet && self.chapter.is_none()
+    }
+
+    /// The file of the picture on the screen.
+    fn on_screen(&self) -> Option<&Path> {
+        self.picture.as_ref().filter(|_| self.kept.picture.is_some()).map(|(stamp, _)| stamp.0.as_path())
     }
 
     /// What it explains; the empty field says what to write for it.
@@ -755,10 +760,17 @@ impl Workspace {
         self.state.session(tab.film_session()?).and_then(Left::of)
     }
 
-    /// "Record and render": the person agrees with the storyboard that waits for them.
+    /// The storyboard that waits for the person, of the film in hand.
+    fn film_waits(&self, tab: &FilmTab) -> Option<&Shown> {
+        let left = self.film_left(tab)?;
+        self.video.waits(&left.session, &left.folder)
+    }
+
+    /// "Record and render": the person agrees with the storyboard whose pictures they have before them.
     fn film_record(&mut self, worktree: &Path, cx: &mut Context<Self>) {
-        let Some(left) = self.film_tabs.get(worktree).and_then(|tab| self.film_left(tab)) else { return };
-        if !self.video.waiting(&left.session, &left.folder).is_some_and(|making| making.say(Said::Render)) {
+        let Some(tab) = self.film_tabs.get(worktree) else { return };
+        if !self.video.agree(tab.on_screen()) {
+            self.film_tab_look(worktree, cx);
             return self.show_toast("This storyboard does not wait for you any more.", cx);
         }
         if let Some(tab) = self.film_tabs.get_mut(worktree) {
@@ -905,14 +917,16 @@ impl Workspace {
             return;
         }
         let (turn, chapter) = (tab.turn, tab.chapter);
+        let waits = self.film_waits(tab).map(|shown| shown.sheet.clone());
         let Some(tab) = self.film_tabs.get_mut(worktree) else { return };
         tab.look += 1;
         let look = tab.look;
         let task = cx.background_spawn(async move {
             let root = paths::root();
             let film = film.or_else(|| tab::earlier(&root, &about?))?;
-            let mut kept = tab::kept(&root, &film, left.as_ref(), chapter, had.as_ref());
+            let mut kept = tab::kept(&root, &film, left.as_ref(), waits.as_deref(), chapter, had.as_ref());
             let drawn = kept.picture.as_mut().and_then(|picture| picture.bytes.take()).map(|bytes| to_image(&bytes, PIXELS));
+            kept.unseen |= waits.is_some() && matches!(drawn, Some(None));
             Some((film, kept, drawn))
         });
         let worktree = worktree.to_path_buf();
@@ -989,7 +1003,7 @@ impl Workspace {
     pub(crate) fn film_stage(&self, worktree: &Path) -> Stage {
         let Some(tab) = self.film_tabs.get(worktree) else { return Stage::Nothing };
         let left = self.film_left(tab);
-        let making = left.as_ref().and_then(|left| self.video.made_from(&left.session, &left.folder).next());
+        let making = left.as_ref().and_then(|left| self.video.in_hand(&left.session, &left.folder));
         let failed = left.as_ref().and_then(|left| self.video.failure(&left.folder));
         let (starting, not_started) = match &tab.film {
             InHand::Starting { progress, .. } => (Some(progress.as_ref()), None),
@@ -1015,7 +1029,7 @@ impl Workspace {
     /// The chapter that is written, made or was to be made now.
     fn film_chapter(&self, tab: &FilmTab) -> Option<Part> {
         let left = self.film_left(tab);
-        let making = left.as_ref().and_then(|left| self.video.made_from(&left.session, &left.folder).next());
+        let making = left.as_ref().and_then(|left| self.video.in_hand(&left.session, &left.folder));
         let failed = left.as_ref().and_then(|left| self.video.failure(&left.folder));
         match (making, failed) {
             (Some(making), _) => making.chapter,
@@ -1392,8 +1406,13 @@ impl Workspace {
         let (first, last) = if *stage == Stage::YourTurn { (change, Vec::new()) } else { (Vec::new(), change) };
         out.extend(first);
         out.extend(film_chapters(tab, cx));
+        // The sheet that the session left is not what the person decides on.
+        let other = tab.shows_sheet() && self.film_waits(tab).is_some_and(|shown| tab.on_screen() != Some(&shown.sheet));
+        if *stage == Stage::YourTurn && tab.kept.unseen {
+            out.push(quiet("The pictures of this storyboard cannot be shown. Stop it, or ask for a change: then they are drawn again.").into_any_element());
+        }
         // A picture of another film is not this one's.
-        if let Some((_, image)) = tab.picture.as_ref().filter(|_| tab.film_session().is_some() && tab.kept.picture.is_some()) {
+        if let Some((_, image)) = tab.picture.as_ref().filter(|_| tab.film_session().is_some() && tab.kept.picture.is_some() && !other) {
             // A made film leaves room for its Play; a contact sheet has small pictures to look at.
             out.push(film_picture(image.clone(), if tab.shows_sheet() { 380. } else { 230. }));
         }
@@ -1429,7 +1448,13 @@ impl Workspace {
         };
         let bad = matches!(stage, Stage::Failed { .. } | Stage::NotStarted(_));
         let step = stage.step().map(|step| format!("step {step} of {STEPS}"));
-        let runs = self.film_left(tab).and_then(|left| self.video.sheet(&left.folder).map(|sheet| format!("about {} long", glasscode_core::video::answers::length(sheet.seconds)))).filter(|_| matches!(stage, Stage::Looking | Stage::YourTurn));
+        let waits = self.film_waits(tab);
+        let seconds = match stage {
+            Stage::YourTurn => waits.map(|shown| shown.seconds),
+            Stage::Looking => self.film_left(tab).and_then(|left| self.video.sheet(&left.folder).map(|sheet| sheet.seconds)),
+            _ => None,
+        };
+        let runs = seconds.map(|seconds| format!("about {} long", glasscode_core::video::answers::length(seconds)));
         let mut buttons: Vec<Stateful<Div>> = Vec::new();
         if let Stage::Failed { try_system, .. } = stage {
             if *try_system {
@@ -1438,7 +1463,11 @@ impl Workspace {
             buttons.push(does(ui::button("film-try-again", "Try again"), &tab.worktree, Act::Again { system: false }, cx));
         }
         if *stage == Stage::YourTurn {
-            buttons.push(does(ui::primary_button("film-record", "Record and render"), &tab.worktree, Act::Record, cx));
+            // They agree with what they have before them. A film of an earlier chapter can be there.
+            buttons.push(match waits.is_some_and(|shown| tab.on_screen() == Some(&shown.sheet)) {
+                true => does(ui::primary_button("film-record", "Record and render"), &tab.worktree, Act::Record, cx),
+                false => does(ui::primary_button("film-look", "Look at the storyboard"), &tab.worktree, Act::Chapter(None), cx),
+            });
         }
         if matches!(stage, Stage::SettingUp(_) | Stage::Drawing(_) | Stage::YourTurn | Stage::Making(_)) {
             buttons.push(does(ui::button("film-stop", "Stop"), &tab.worktree, Act::Stop, cx));
@@ -1566,7 +1595,7 @@ pub(crate) mod hook {
             let place = self.film_tabs.front.as_ref()?.worktree.clone();
             if !matches!(state, "" | "form" | "voices" | "node" | "setup" | "key" | "starting" | "refused" | "missed") {
                 let about = self.active_session()?.clone();
-                let film = FilmRef { folder: NAME.into(), subject: Subject { kind: SubjectKind::Session, reference: about.id.clone() }, request: String::new(), session: Some(about.id.clone()), length: Length::Standard, voice: None, storyboard_first: false };
+                let film = FilmRef { folder: NAME.into(), subject: Subject { kind: SubjectKind::Session, reference: about.id.clone() }, request: String::new(), session: Some(about.id.clone()), length: Length::Standard, voice: None, storyboard_first: false, storyboard_waived: false };
                 self.state.sessions.retain(|session| session.id != SESSION);
                 self.state.sessions.push(Session { id: SESSION.into(), title: "Film: the cache that lied".into(), agent: AgentKind::Claude, agent_session_id: None, film: Some(film), ..about });
             }
@@ -1614,10 +1643,11 @@ pub(crate) mod hook {
                             self.video.failed.insert(storyboard, crate::video_ops::Failure { why, chapter: None, try_system: true });
                         }
                         "waiting" | "next" => {
+                            let sheet = storyboard.with_file_name(SHEET);
                             self.video.begin(storyboard, Some(SESSION.into()), said(1, "waiting for the person to look at the storyboard"));
                             self.activity.insert(SESSION.into(), AgentActivity::Idle);
                             let chapter = (state == "next").then_some(Part { number: 3, of: 3 });
-                            self.video.making.iter_mut().for_each(|making| (making.waits, making.chapter) = (Some(67.), chapter));
+                            self.video.making.iter_mut().for_each(|making| (making.waits, making.chapter) = (Some(Shown { seconds: 67., sheet: sheet.clone() }), chapter));
                         }
                         "stopped" | "ready" | "chapters" => {
                             self.activity.insert(SESSION.into(), AgentActivity::Idle);

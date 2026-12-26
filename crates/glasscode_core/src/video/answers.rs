@@ -208,9 +208,9 @@ pub fn list(films: &Films, filter: &Filter, shown: impl Fn(&Film) -> bool, proje
     Reply::ok(wrap::clean(&rows.join("\n")), json!({ "films": listed.iter().map(|film| line(films, film)).collect::<Vec<_>>() }))
 }
 
-/// `video delete`, of one of the films `shown`.
-pub fn delete(films: &Films, word: &str, shown: impl Fn(&Film) -> bool) -> Reply {
-    match films.find(word, shown).and_then(|film| films.delete(&film.id)) {
+/// `video delete`, as `start::delete` did it.
+pub fn delete(deleted: anyhow::Result<Film>) -> Reply {
+    match deleted {
         Ok(film) => Reply::ok(format!("Deleted the film “{}”.", film.title), json!({ "id": film.id })),
         Err(error) => failed(error),
     }
@@ -355,10 +355,11 @@ mod tests {
         assert_eq!(text, format!("33333333  The cache that lied  · 1:05 · Shop · {day}\n11111111  The cache that lied  · 1:05 · acme/shop#42 · Shop · {day}"));
         assert_eq!(data["films"].as_array().unwrap().len(), 2);
         assert_eq!(list(&Filter { pr: Some(7), ..Filter::default() }).1, "No film fits.");
-        assert_eq!(parts(delete(&films, "3333", |_| true)).1, "Deleted the film “The cache that lied”.");
-        assert!(parts(delete(&films, "3333", |_| true)).1.starts_with("No film 3333:"));
+        let gone = |word: &str, shown: fn(&Film) -> bool| delete(super::super::start::delete(root.path(), &std::collections::HashMap::new(), &[], word, shown));
+        assert_eq!(parts(gone("3333", |_| true)).1, "Deleted the film “The cache that lied”.");
+        assert!(parts(gone("3333", |_| true)).1.starts_with("No film 3333:"));
         // One the caller is not told of is not there for it, also by its whole id.
-        assert!(parts(delete(&films, "22222222-b", |film| film.project.as_deref() != Some("hidden"))).1.starts_with("No film 22222222-b:"));
+        assert!(parts(gone("22222222-b", |film| film.project.as_deref() != Some("hidden"))).1.starts_with("No film 22222222-b:"));
         assert_eq!(films.list(&Filter::default()).unwrap().len(), 2);
     }
 

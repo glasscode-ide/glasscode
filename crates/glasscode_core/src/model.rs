@@ -178,6 +178,10 @@ pub struct FilmRef {
     /// The person sees the storyboard before the film is recorded.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub storyboard_first: bool,
+    /// The person themselves said no to that for this film while their settings said yes. Without it
+    /// the settings count again when the film is rendered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub storyboard_waived: bool,
 }
 
 impl Session {
@@ -809,13 +813,14 @@ mod pr_link_tests {
                 length: Length::Quick,
                 voice,
                 storyboard_first: voice.is_some(),
+                storyboard_waived: voice.is_none(),
             });
             let back: State = serde_json::from_str(&serde_json::to_string(&State { sessions: vec![session.clone()], ..State::default() }).unwrap()).unwrap();
             assert_eq!(back.sessions[0].film, session.film);
         }
         // One that was started before it could be asked for.
         let older: FilmRef = serde_json::from_value(serde_json::json!({ "folder": "a-video", "subject": { "kind": "topic", "reference": "t" }, "length": "quick" })).unwrap();
-        assert!(!older.storyboard_first);
+        assert!(!older.storyboard_first && !older.storyboard_waived);
     }
 
     /// A state from before has no such moments, and a damaged one does not keep it from loading.

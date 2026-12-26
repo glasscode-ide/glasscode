@@ -10,7 +10,7 @@
 //! - **PersonOnly**: the gate itself (the 13 rules, programs outside Glasscode, the skill, the log
 //!   of what agents did), the manager's switch, what runs a program (the editor), and what acts
 //!   outward by itself (autofix, auto-review, moving tickets, the update channel, a narrator that
-//!   gets a film's script). Refused for
+//!   gets a film's script), and that the person sees a storyboard before it is filmed. Refused for
 //!   every caller but the person in the app, with the section that has it.
 //! - **Secret**: never returned and never set (the Linear key, the Gemini key; account credentials
 //!   have no key).
@@ -253,7 +253,7 @@ pub static SETTINGS: &[Setting] = &[
     setting("films.length", Type::Choice(&["quick", "standard", "long", "walkthrough"]), Ask, "Integrations", "how long films are", |s| to(s.film_defaults.length), |s, v| s.film_defaults.length = from(v)),
     setting("films.captions", Type::Switch, Ask, "Integrations", "write the narrator's words in the picture", |s| json!(!s.film_defaults.captions_off), |s, v| s.film_defaults.captions_off = !switch(v)),
     setting("films.music", Type::Switch, Ask, "Integrations", "music in films", |s| json!(!s.film_defaults.music_off), |s, v| s.film_defaults.music_off = !switch(v)),
-    setting("films.storyboard_first", Type::Switch, Ask, "Integrations", "show the storyboard before the film is made", |s| json!(s.film_defaults.storyboard_first), |s, v| s.film_defaults.storyboard_first = switch(v)),
+    setting("films.storyboard_first", Type::Switch, PersonOnly, "Integrations", "show the storyboard before the film is made", |s| json!(s.film_defaults.storyboard_first), |s, v| s.film_defaults.storyboard_first = switch(v)),
     // Automation: what acts outward by itself is the person's.
     setting("automation.fix_ci", Type::Switch, PersonOnly, "Automation", "ask the agent to fix failing CI", |s| json!(!s.ci_autofix_off), |s, v| s.ci_autofix_off = !switch(v)),
     setting("automation.fix_conflicts", Type::Switch, PersonOnly, "Automation", "ask the agent to fix merge conflicts", |s| json!(!s.conflict_autofix_off), |s, v| s.conflict_autofix_off = !switch(v)),
@@ -354,7 +354,7 @@ mod tests {
     /// The gate is the person's: its rules, outside programs, the skill and the log.
     #[test]
     fn the_gate_is_person_only() {
-        for key in ["permissions.read", "permissions.settings", "agents.outside_allowed", "agents.skill", "automation.agents_log", "manager.enabled", "general.editor", "automation.auto_review", "updates.channel"] {
+        for key in ["permissions.read", "permissions.settings", "agents.outside_allowed", "agents.skill", "automation.agents_log", "manager.enabled", "general.editor", "automation.auto_review", "updates.channel", "films.voice", "films.storyboard_first"] {
             assert_eq!(find(key).unwrap().tier, Tier::PersonOnly, "{key}");
         }
         let rules = SETTINGS.iter().filter(|s| s.key.starts_with("permissions.")).count();

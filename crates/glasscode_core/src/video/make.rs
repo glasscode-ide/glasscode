@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::films::{self, Chapter, Film, Films, Length, Subject, SubjectKind};
-use super::first_look::{FirstLook, Said};
+use super::first_look::{FirstLook, Said, Shown};
 use super::work::{self, Work};
 use super::voice::Chooser;
 use super::{Engine, Failure, Needs, Preview, Take, Tts, engine};
@@ -325,7 +325,7 @@ pub fn render(order: &Order, job: &Job) -> Result<Made, Unmade> {
 }
 
 /// Show the storyboard to the person and wait for their word. The film is made of what they saw, so
-/// this is the storyboard's one reading. Its sheet is drawn here and not trusted to be there: the
+/// this is the storyboard's one reading, and what they see is the sheet in the app's folder. That sheet is drawn here and not trusted to be there: the
 /// agent may have drawn an earlier version, single moments, or another chapter.
 fn shown(order: &Order, look: &FirstLook, job: &Job) -> Result<Work, Unmade> {
     let work = Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?;
@@ -335,7 +335,7 @@ fn shown(order: &Order, look: &FirstLook, job: &Job) -> Result<Work, Unmade> {
     let drawn = engine.preview(&take, &[], Some(job)).map_err(|failure| work.own_failure(failure))?;
     work.hand_out_sheet()?;
     job.step(1, STEPS, "waiting for the person to look at the storyboard");
-    match look.wait(drawn.seconds, job, || work.keep()) {
+    match look.wait(Shown { seconds: drawn.seconds, sheet: work.sheet() }, job, || work.keep()) {
         Some(Said::Render) => Ok(work),
         Some(Said::Change(words)) => Err(Unmade::Asked(words)),
         None => Err(Unmade::Stopped),
@@ -735,8 +735,13 @@ mod tests {
         render(&set.order(of_session("s2")), &Job::new()).unwrap();
         let refused = |look: Option<Arc<FirstLook>>| render(&Order { first_look: look, ..set.order(of_session("s1")) }, &Job::new()).unwrap_err().to_string();
         assert!(refused(Some(FirstLook::new())).starts_with("The person has a storyboard of this session before them already."));
-        // What the agent writes now is not what the person looks at.
+        // What the agent writes now is not what the person looks at: neither the storyboard, nor a
+        // picture of another one.
+        let looks_at = seen.look.waits().unwrap().sheet;
+        let drawn = std::fs::read(&looks_at).unwrap();
         std::fs::write(set.storyboard(), r#"{"title":"Something else"}"#).unwrap();
+        std::fs::write(set.scratch().join("sheet.png"), "something else").unwrap();
+        assert!(looks_at.starts_with(set.work()) && std::fs::read(&looks_at).unwrap() == drawn && drawn != b"something else");
         // Its turn may be another's when they agree: then it waits as any other.
         let turn = FileLock::take(&set.root().join("show-me-how").join("render.lock")).unwrap();
         assert!(seen.look.say(Said::Render));

@@ -405,6 +405,8 @@ pub struct Kept {
     pub films: Vec<Shelved>,
     /// Its contact sheet is there, and newer than any film: it is of what comes next.
     pub sheet: bool,
+    /// The storyboard that waits for the person cannot be shown to them.
+    pub unseen: bool,
     /// The picture of the film that shows, or the sheet.
     pub picture: Option<Picture>,
 }
@@ -439,16 +441,23 @@ impl Kept {
 /// A contact sheet of a long film is a few MB.
 const PICTURE: u64 = 40 * 1024 * 1024;
 
-/// The film of `film_session`, whose folder is `left` while the session is there. `chosen` is the
-/// chapter the person wants to see, and `had` the picture the caller shows.
-pub fn kept(root: &Path, film_session: &str, left: Option<&Left>, chosen: Option<u32>, had: Option<&Stamp>) -> Kept {
+/// The film of `film_session`, whose folder is `left` while the session is there. `waits` is the app's
+/// own sheet of the storyboard that waits for the person's word (`first_look::Shown`): then nothing
+/// else is shown for it. `chosen` is the chapter the person wants to see, and `had` the picture the
+/// caller shows.
+pub fn kept(root: &Path, film_session: &str, left: Option<&Left>, waits: Option<&Path>, chosen: Option<u32>, had: Option<&Stamp>) -> Kept {
     let films = Films::at(root);
     let mut kept = Kept { films: made_by(&films, film_session).into_iter().map(|film| Shelved::of(&films, film)).collect(), ..Kept::default() };
-    // A session writes its folder at any time. A link in it is not followed (`own_bytes`).
-    let sheet = left.map(|left| (left.worktree.as_path(), left.folder.join(storyboard::SHEET))).and_then(|(worktree, path)| Some((worktree, stamp(&path)?)));
-    // One sheet serves all chapters: an old one is of the last, whichever chapter shows.
-    let newest = kept.films.iter().filter_map(|one| stamp(&films.picture(&one.film.id))).map(|drawn| drawn.2).max();
-    let sheet = sheet.filter(|(_, sheet)| newest.is_none_or(|drawn| sheet.2 > drawn));
+    let sheet = match waits {
+        Some(own) => own.parent().and_then(|take| Some((take, stamp(own)?))),
+        None => {
+            // A session writes its folder at any time. A link in it is not followed (`own_bytes`).
+            let sheet = left.map(|left| (left.worktree.as_path(), left.folder.join(storyboard::SHEET))).and_then(|(worktree, path)| Some((worktree, stamp(&path)?)));
+            // One sheet serves all chapters: an old one is of the last, whichever chapter shows.
+            let newest = kept.films.iter().filter_map(|one| stamp(&films.picture(&one.film.id))).map(|drawn| drawn.2).max();
+            sheet.filter(|(_, sheet)| newest.is_none_or(|drawn| sheet.2 > drawn))
+        }
+    };
     kept.sheet = sheet.is_some();
     let drawn = kept.film(chosen).and_then(|one| stamp(&films.picture(&one.film.id)));
     kept.picture = match (sheet, drawn) {
@@ -456,6 +465,7 @@ pub fn kept(root: &Path, film_session: &str, left: Option<&Left>, chosen: Option
         (_, Some(drawn)) => read(&films.dir, drawn, had),
         _ => None,
     };
+    kept.unseen = waits.is_some() && (!kept.sheet || kept.picture.is_none());
     kept
 }
 
@@ -717,16 +727,16 @@ mod tests {
         let folder = worktree.join(storyboard::FOLDER).join("a-video");
         std::fs::create_dir_all(&folder).unwrap();
         let left = Left { session: "f-1".into(), worktree, folder: folder.clone() };
-        assert_eq!(kept(&root, "f-1", Some(&left), None, None), Kept::default());
+        assert_eq!(kept(&root, "f-1", Some(&left), None, None, None), Kept::default());
 
         std::fs::write(folder.join(storyboard::SHEET), "a sheet").unwrap();
-        let sheet = kept(&root, "f-1", Some(&left), None, None);
+        let sheet = kept(&root, "f-1", Some(&left), None, None, None);
         let picture = sheet.picture.unwrap();
         assert!(sheet.sheet && sheet.films.is_empty() && picture.bytes.as_deref() == Some(b"a sheet".as_slice()));
         // The one that shows already is not read again, and a new one at the same place is.
-        assert_eq!(kept(&root, "f-1", Some(&left), None, Some(&picture.stamp)).picture.unwrap().bytes, None);
+        assert_eq!(kept(&root, "f-1", Some(&left), None, None, Some(&picture.stamp)).picture.unwrap().bytes, None);
         std::fs::write(folder.join(storyboard::SHEET), "another sheet").unwrap();
-        assert!(kept(&root, "f-1", Some(&left), None, Some(&picture.stamp)).picture.unwrap().bytes.is_some());
+        assert!(kept(&root, "f-1", Some(&left), None, None, Some(&picture.stamp)).picture.unwrap().bytes.is_some());
 
         let films = Films::at(&root);
         std::fs::create_dir_all(&films.dir).unwrap();
@@ -735,15 +745,44 @@ mod tests {
         std::fs::write(films.picture("one"), "its picture").unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
         std::fs::File::options().write(true).open(films.picture("one")).unwrap().set_modified(later).unwrap();
-        let made = kept(&root, "f-1", Some(&left), None, None);
+        let made = kept(&root, "f-1", Some(&left), None, None, None);
         assert_eq!(made.picture.as_ref().unwrap().bytes.as_deref(), Some(b"its picture".as_slice()));
         let one = made.film(None).unwrap();
         assert_eq!((line(&one.film).as_str(), &one.path, &one.small), ("The cache that lied · 1:07 · 3.1 MB", &Some(films.film("one")), &None));
         assert!(made.whole() && !made.sheet && made.unfinished().is_none() && made.next().is_none());
         // Its session was closed: the film and its picture stay.
-        assert!(kept(&root, "f-1", None, None, None).picture.is_some());
-        assert_eq!(kept(&root, "f-2", None, None, None), Kept::default());
+        assert!(kept(&root, "f-1", None, None, None, None).picture.is_some());
+        assert_eq!(kept(&root, "f-2", None, None, None, None), Kept::default());
         assert_eq!((earlier(&root, "s-1").as_deref(), earlier(&root, "s-2")), (Some("f-1"), None));
+    }
+
+    /// While a render waits, the session can draw another storyboard over its sheet: the person would
+    /// agree with one and get the other.
+    #[test]
+    fn what_waits_for_the_person_is_shown_from_the_apps_own_folder() {
+        let scratch = Scratch::new();
+        let (root, worktree, take) = (scratch.at("home"), scratch.at("shop"), scratch.at("home").join("take-1"));
+        let folder = worktree.join(storyboard::FOLDER).join("a-video");
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::create_dir_all(&take).unwrap();
+        let left = Left { session: "f-1".into(), worktree, folder: folder.clone() };
+        let own = take.join(storyboard::SHEET);
+        std::fs::write(&own, "what is filmed").unwrap();
+        std::fs::write(folder.join(storyboard::SHEET), "something else").unwrap();
+        let films = Films::at(&root);
+        std::fs::create_dir_all(&films.dir).unwrap();
+        films.add(film("one", "f-1")).unwrap();
+        std::fs::write(films.picture("one"), "its picture").unwrap();
+        // Also when a film of it is newer than the sheet.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        std::fs::File::options().write(true).open(films.picture("one")).unwrap().set_modified(later).unwrap();
+        let waits = kept(&root, "f-1", Some(&left), Some(&own), None, None);
+        let picture = waits.picture.unwrap();
+        assert!(waits.sheet && !waits.unseen && picture.stamp.0 == own && picture.bytes.as_deref() == Some(b"what is filmed".as_slice()));
+        // Its picture is gone: the session's stands in for it no more than a film's.
+        std::fs::remove_file(&own).unwrap();
+        let gone = kept(&root, "f-1", Some(&left), Some(&own), None, None);
+        assert!(gone.unseen && !gone.sheet && gone.picture.unwrap().stamp.0 == films.picture("one"));
     }
 
     /// The chapters are films of one session. The sheet is of the next one while it is written, and
@@ -771,7 +810,7 @@ mod tests {
         // An earlier film of the same session, of something else.
         films.add(Film { request: "else".into(), ..film("old", "f-1") }).unwrap();
         let look = |chosen: Option<u32>| {
-            let kept = kept(&root, "f-1", Some(&left), chosen, None);
+            let kept = kept(&root, "f-1", Some(&left), None, chosen, None);
             let shows = String::from_utf8(kept.picture.clone().unwrap().bytes.unwrap()).unwrap();
             (kept, shows)
         };
