@@ -232,13 +232,15 @@ pub enum Problem {
     Working { session: String },
     /// A Shell session moves as a fresh shell in the same folder; what runs in it stops.
     ShellRestarts { session: String },
+    /// The session makes a film, which only this computer can do.
+    MakesFilm { session: String },
 }
 
 impl Problem {
     /// Whether the unit cannot move until it is fixed (the others are worth knowing).
     pub fn blocks(&self) -> bool {
         // An older server still takes sessions one at a time, without an owner record.
-        matches!(self, Problem::LocalOnly { .. } | Problem::NoProject { .. } | Problem::NotSignedIn { .. } | Problem::NoAccount { .. })
+        matches!(self, Problem::LocalOnly { .. } | Problem::NoProject { .. } | Problem::NotSignedIn { .. } | Problem::NoAccount { .. } | Problem::MakesFilm { .. })
     }
 
     pub fn describe(&self, title: impl Fn(&str) -> String) -> String {
@@ -263,12 +265,29 @@ impl Problem {
                 "{} is a shell: it starts fresh there, and what runs in it stops",
                 title(session)
             ),
+            Problem::MakesFilm { session } => format!("{} makes a film, and films are made on this computer. Close it first", title(session)),
         }
     }
 }
 
 /// What a session's agent is doing now, for the check (the caller knows; here, `None` is idle).
 pub type ActivityOf<'a> = &'a dyn Fn(&str) -> Option<AgentActivity>;
+
+/// The unit's sessions that make a film. They stay: the server has no films, so what a film session
+/// is (its film, and whether it is quarantined for a stranger's text) would be lost on the way, and
+/// the session would go on there as the person's own.
+pub fn film_sessions(local: &State, unit: &Unit) -> Vec<Problem> {
+    let sessions = unit.sessions.iter().filter_map(|id| local.session(id));
+    sessions.filter(|session| session.film.is_some()).map(|session| Problem::MakesFilm { session: session.id.clone() }).collect()
+}
+
+/// Why this unit may not go to the server on account of a film, for the person.
+pub fn refuse_films(local: &State, unit: &Unit) -> anyhow::Result<()> {
+    match film_sessions(local, unit).first() {
+        Some(problem) => bail!("{}", problem.describe(|id| local.session(id).map(|session| session.title.clone()).unwrap_or_default())),
+        None => Ok(()),
+    }
+}
 
 /// The check before a move to the server: what stops each unit, read from what this Mac and
 /// the server already know (no change anywhere).
@@ -313,6 +332,7 @@ pub fn check_to_server(
         );
         push_activity(&mut problems, session, activity(id));
     }
+    problems.extend(film_sessions(local, unit));
     problems
 }
 
@@ -463,6 +483,7 @@ fn refuse_local_only(local: &State, unit: &Unit) -> anyhow::Result<()> {
 
 pub fn move_unit_to_server(client: &RemoteClient, config: &ServerConfig, local: &State, unit: &Unit, mac: &MachineId) -> anyhow::Result<MovedToServer> {
     refuse_local_only(local, unit)?;
+    refuse_films(local, unit)?;
     if unit.main {
         bail!("a project's main checkout moves session by session");
     }
@@ -862,6 +883,25 @@ mod tests {
             assert!(problems[0].blocks());
             assert!(problems[0].describe(|_| String::new()).contains("stays on this Mac"));
         }
+    }
+
+    /// The server keeps neither the film nor the quarantine of a session.
+    #[test]
+    fn a_session_that_makes_a_film_stays_with_everything_in_its_worktree() {
+        let mut state = state();
+        state.sessions[1].film = Some(serde_json::from_value(json!({"folder": "topic-1a2b3c4d-video", "subject": {"kind": "topic", "reference": "a cache"}})).unwrap());
+        let server: ServerState = serde_json::from_value(json!({"projects": [], "worktrees": {}, "accounts": [], "signed_in": {}, "defaults": {}, "sessions": []})).unwrap();
+        let units = units_to_server(&state);
+        let makes = Problem::MakesFilm { session: state.sessions[1].id.clone() };
+        for unit in &units {
+            let film = unit.worktree.ends_with("fix-retry");
+            let problems = check_to_server(&state, &server, &["owners".into()], unit, &|_: &str| None, &Default::default());
+            assert_eq!(problems.contains(&makes), film, "{}", unit.worktree.display());
+            assert_eq!(refuse_films(&state, unit).is_err(), film);
+        }
+        assert!(makes.blocks());
+        let fix = units.iter().find(|u| u.worktree.ends_with("fix-retry")).unwrap();
+        assert_eq!(refuse_films(&state, fix).unwrap_err().to_string(), "Codex · fix makes a film, and films are made on this computer. Close it first");
     }
 
     #[test]

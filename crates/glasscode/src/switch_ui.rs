@@ -112,7 +112,7 @@ impl Workspace {
                             },
                             &self.mirror.local_only,
                         ),
-                        None => Vec::new(),
+                        None => switch::film_sessions(&self.state, &unit),
                     };
                     let first = unit.sessions.first().and_then(|id| self.state.session(id));
                     let agent = first.map_or(AgentKind::Shell, |s| s.agent);
@@ -500,6 +500,16 @@ impl Workspace {
         // Its sessions as they are now: one opened in the worktree since the dialog opened moves
         // with it.
         let unit = self.fresh_unit(direction, unit);
+        // Before its agents are stopped: the move itself would refuse a film only after that.
+        if direction == Direction::ToServer
+            && let Err(why) = switch::refuse_films(&self.state, &unit)
+        {
+            with_switch(self, |form| {
+                form.moving = form.moving.saturating_sub(1);
+                set_state(form, &unit, ItemState::Failed(why.to_string()));
+            });
+            return;
+        }
         let recorded = !unit.main && self.server.client.as_ref().is_some_and(|c| c.hello.features.iter().any(|f| f == "owners"));
         if recorded {
             // Kept on disk until it ends, so a restart finishes it by the owner record.

@@ -25,9 +25,13 @@ use std::time::Duration;
 use super::films::{self, Chapter, Film, Films, Length, Subject, SubjectKind};
 use super::first_look::{FirstLook, Said};
 use super::work::{self, Work};
-use super::{Engine, Failure, Needs, Preview, Take, Tts, engine, storyboard};
-use crate::model::{new_id, now};
+use super::voice::Chooser;
+use super::{Engine, Failure, Needs, Preview, Take, Tts, engine};
+use crate::gate::{Authority, SessionOrigin, SessionOrigins};
+use crate::git;
+use crate::model::{Session, State, new_id, now};
 use crate::ops::job::{Failed, Job};
+use crate::store::Store as _;
 use crate::sys::{self, FileLock};
 
 /// The steps of a render.
@@ -102,16 +106,52 @@ pub struct Stranger {
     pub checkout: Option<PathBuf>,
 }
 
+/// Which worktrees have a stranger's files. A quarantined session says so while it is there. After it
+/// was closed its worktree still is, so the checkout of a pull request counts as a stranger's
+/// (`git::pull_request_checkout`) until a session shows that its author is trusted.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Strangers {
+    pub sessions: Vec<Stranger>,
+    /// Where a session for a pull request works that is not quarantined: its author was looked up when
+    /// it was started. A session that someone only opened there says nothing of the author.
+    pub trusted: Vec<PathBuf>,
+}
+
+impl Strangers {
+    /// What the app knows now. An error, in plain words, while it cannot tell which sessions are
+    /// quarantined: every one would look like the person's own.
+    pub fn of(state: &State, authority: &Authority) -> Result<Strangers, String> {
+        if !authority.origins_read {
+            return Err(format!("Glasscode could not read which sessions work with a stranger's text ({}). It makes no films until it can.", SessionOrigins::path().display()));
+        }
+        let (quarantined, others): (Vec<&Session>, Vec<&Session>) = state.sessions.iter().partition(|session| authority.origin(&session.id) == SessionOrigin::Quarantine);
+        let for_a_pull_request = |session: &&Session| session.review.is_some() || session.film.as_ref().is_some_and(|film| film.subject.kind == SubjectKind::PullRequest);
+        Ok(Strangers {
+            sessions: quarantined.into_iter().map(|session| Stranger { worktree: session.worktree.clone(), checkout: state.project(&session.project_id).map(|project| project.root.clone()) }).collect(),
+            trusted: others.into_iter().filter(for_a_pull_request).map(|session| session.worktree.clone()).collect(),
+        })
+    }
+
+    /// Whether `folder` is in a stranger's worktree: then the project's own checkout, when there is
+    /// one. It looks at the disk.
+    fn checkout_of(&self, folder: &Path) -> Option<Option<PathBuf>> {
+        // A repository inside a stranger's worktree is the stranger's too.
+        let quarantined = self.sessions.iter().find(|stranger| folder.ancestors().any(|dir| sys::same_path(&stranger.worktree, dir)));
+        quarantined.map(|stranger| stranger.checkout.clone()).or_else(|| {
+            let repositories = folder.ancestors().filter(|dir| dir.join(".git").exists());
+            repositories.filter(|dir| !self.trusted.iter().any(|trusted| sys::same_path(trusted, dir))).find_map(git::pull_request_checkout)
+        })
+    }
+}
+
 /// The folder whose `show-me-how.md` (mascot, font, colours) a film from `worktree` uses: the
 /// engine's `--cwd`. That file can name any font file on the computer, so a stranger's does not
 /// count: then it is the project's own checkout, and none (the engine's own look) when there is no
 /// other. It looks at the disk.
-pub fn look_from(worktree: &Path, strangers: &[Stranger]) -> Option<PathBuf> {
-    // A repository inside a stranger's worktree is the stranger's too.
-    let whose = |folder: &Path| strangers.iter().find(|stranger| folder.ancestors().any(|dir| sys::same_path(&stranger.worktree, dir)));
-    match whose(worktree) {
+pub fn look_from(worktree: &Path, strangers: &Strangers) -> Option<PathBuf> {
+    match strangers.checkout_of(worktree) {
         None => Some(worktree.to_path_buf()),
-        Some(stranger) => stranger.checkout.clone().filter(|checkout| whose(checkout).is_none()),
+        Some(checkout) => checkout.filter(|checkout| strangers.checkout_of(checkout).is_none()),
     }
 }
 
@@ -139,8 +179,11 @@ pub struct Order {
     pub source: Source,
     /// Half the size, drawn in half the time.
     pub draft: bool,
-    /// From [`super::voice::choose`].
-    pub tts: Tts,
+    /// Who reads it.
+    pub voice: Arc<Chooser>,
+    /// The voice of the first look, which reads nothing: it settles how long the lines take
+    /// (`Reader::to_look`).
+    pub to_look: Tts,
     pub about: About,
     /// The person sees the storyboard before anything is recorded.
     pub first_look: Option<Arc<FirstLook>>,
@@ -260,14 +303,18 @@ pub fn render(order: &Order, job: &Job) -> Result<Made, Unmade> {
         Some(work) => work,
         None => Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?,
     };
-    let words = work.read.words()?;
+    // Said before anything is fetched for it.
+    work.read.words()?;
     let engine = ready(&order.root, &order.env, true, Some(job), &mut |text| job.step(1, STEPS, text))?;
+    // Not before all the waiting: meanwhile the person may take their key away, or say that the
+    // project stays on this computer.
+    let voice = order.voice.choose();
     work::sweep(&order.root);
     let films = Films::at(&order.root);
     films.sweep(Duration::ZERO);
     let id = new_id();
     films.expect(&id)?;
-    let made = film(order, &engine, &films, &id, &words, &work, job);
+    let made = film(order, &engine, &voice.tts, &films, &id, &work, job);
     if made.is_err() {
         films.undo(&id);
     }
@@ -284,12 +331,7 @@ fn shown(order: &Order, look: &FirstLook, job: &Job) -> Result<Work, Unmade> {
     let work = Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?;
     let engine = ready(&order.root, &order.env, false, Some(job), &mut |text| job.step(1, STEPS, text))?;
     job.step(1, STEPS, "drawing the contact sheet");
-    // It hears nothing: the voice only settles how long the lines take, and a key is not for this.
-    let quiet = match &order.tts {
-        Tts::Gemini { .. } => Tts::System,
-        tts => tts.clone(),
-    };
-    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.sheet(), cwd: order.source.cwd(&engine), tts: &quiet };
+    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.sheet(), cwd: order.source.cwd(&engine), tts: &order.to_look };
     let drawn = engine.preview(&take, &[], Some(job)).map_err(|failure| work.own_failure(failure))?;
     work.hand_out_sheet()?;
     job.step(1, STEPS, "waiting for the person to look at the storyboard");
@@ -375,8 +417,9 @@ pub fn clean(root: &Path, env: &HashMap<String, String>, worktree: &Path, folder
 }
 
 /// The film `id`, from its first frame to its line in the list.
-fn film(order: &Order, engine: &Engine, films: &Films, id: &str, words: &storyboard::Words, work: &Work, job: &Job) -> Result<Made, Unmade> {
-    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.scratch, cwd: order.source.cwd(engine), tts: &order.tts };
+fn film(order: &Order, engine: &Engine, tts: &Tts, films: &Films, id: &str, work: &Work, job: &Job) -> Result<Made, Unmade> {
+    let words = work.read.words()?;
+    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.scratch, cwd: order.source.cwd(engine), tts };
     job.step(2, STEPS, "recording the script");
     let part = films.dir.join(format!("{id}.mp4.part"));
     let made = engine.render(&Take { out: &part, ..take }, order.draft, Some(job), &mut |percent| job.step(2, STEPS, format!("drawing the film, {percent}%"))).map_err(|failure| work.own_failure(failure))?;
@@ -449,6 +492,8 @@ mod tests {
     use super::*;
     use crate::video::films::Filter;
     use crate::video::stand_in::StandIn;
+    use crate::video::storyboard;
+    use crate::video::voice::{NotGemini, Reader, Voice, choose};
 
     /// A Glasscode folder with a ready engine, and a worktree with a storyboard.
     struct Set {
@@ -495,7 +540,7 @@ mod tests {
         }
 
         fn order(&self, about: About) -> Order {
-            Order { root: self.root(), env: self.stand_in.env.clone(), source: self.source(), draft: false, tts: Tts::Silent, about, first_look: None }
+            Order { root: self.root(), env: self.stand_in.env.clone(), source: self.source(), draft: false, voice: read_by(Tts::Silent), to_look: Tts::Silent, about, first_look: None }
         }
 
         fn preview(&self) -> Result<Preview, Unmade> {
@@ -525,6 +570,10 @@ mod tests {
         fn renders(&self) -> Vec<Value> {
             self.stand_in.calls().into_iter().map(|call| call["args"].clone()).filter(|args| args[1] == "render").collect()
         }
+    }
+
+    fn read_by(tts: Tts) -> Arc<Chooser> {
+        Chooser::new(move || Voice { tts: tts.clone(), not_gemini: None })
     }
 
     fn names(dir: &Path) -> Vec<String> {
@@ -724,22 +773,37 @@ mod tests {
         assert!(render(&set.order(of_session("s1")), &Job::new()).is_ok(), "the session's place is free");
     }
 
-    /// Only the film itself is read by Gemini: its pictures are drawn without the key.
+    /// The person looks for as long as they like, and another film may be made first. The project may
+    /// be told to stay on this computer meanwhile, or the key be taken away.
     #[test]
-    fn the_first_look_needs_no_key() {
+    fn who_reads_a_film_is_settled_after_all_the_waiting() {
         let set = Arc::new(Set::new());
         let (look, job) = (FirstLook::new(), Job::new());
+        let (stays, asked) = (Arc::new(Mutex::new(false)), Arc::new(Mutex::new(0)));
+        let voice = Chooser::new({
+            let (stays, asked) = (stays.clone(), asked.clone());
+            move || {
+                *asked.lock().unwrap() += 1;
+                choose(None, Reader::Gemini, Some("AIza-the-persons-own".into()), *stays.lock().unwrap())
+            }
+        });
         let made = std::thread::spawn({
-            let (set, look, job) = (set.clone(), look.clone(), job.clone());
-            move || render(&Order { first_look: Some(look), tts: Tts::Gemini { key: "AIza-the-persons-own".into() }, ..set.order(of_session("s1")) }, &job)
+            let (set, look, job, voice) = (set.clone(), look.clone(), job.clone(), voice.clone());
+            move || render(&Order { first_look: Some(look), voice, to_look: Tts::System, ..set.order(of_session("s1")) }, &job)
         });
         while look.waits().is_none() {
             assert!(!made.is_finished());
             std::thread::sleep(Duration::from_millis(20));
         }
+        let turn = FileLock::take(&set.root().join("show-me-how").join("render.lock")).unwrap();
+        assert!(look.say(Said::Render));
+        wait_for(&job, "waiting for another film to finish");
+        assert!(voice.chosen().is_none() && *asked.lock().unwrap() == 0);
+        *stays.lock().unwrap() = true;
+        drop(turn);
+        made.join().unwrap().unwrap();
         assert!(set.stand_in.calls().iter().all(|call| call["env"].get("GEMINI_API_KEY").is_none()));
-        job.cancel();
-        assert!(made.join().unwrap().is_err());
+        assert_eq!((voice.chosen().unwrap().not_gemini, *asked.lock().unwrap()), (Some(NotGemini::StaysHere), 1));
     }
 
     /// The engine works in the app's folder: the session's gets the contact sheet and nothing else,
@@ -895,14 +959,15 @@ mod tests {
             std::fs::create_dir(dir).unwrap();
         }
         let stranger = |worktree: &Path, checkout: Option<&PathBuf>| Stranger { worktree: worktree.into(), checkout: checkout.cloned() };
-        let strangers = [stranger(&theirs, Some(&shop))];
+        let known = |sessions: Vec<Stranger>| Strangers { sessions, trusted: Vec::new() };
+        let strangers = known(vec![stranger(&theirs, Some(&shop))]);
         assert_eq!(look_from(&mine, &strangers), Some(mine));
         assert_eq!(look_from(&theirs, &strangers), Some(shop.clone()));
         assert_eq!(look_from(&theirs.join("a-submodule"), &strangers), Some(shop.clone()));
         // No checkout, or the stranger's branch is checked out in it.
-        assert_eq!(look_from(&theirs, &[stranger(&theirs, None)]), None);
-        assert_eq!(look_from(&theirs, &[stranger(&theirs, Some(&shop)), stranger(&shop, Some(&shop))]), None);
-        assert_eq!(look_from(&shop, &[stranger(&shop, Some(&shop))]), None);
+        assert_eq!(look_from(&theirs, &known(vec![stranger(&theirs, None)])), None);
+        assert_eq!(look_from(&theirs, &known(vec![stranger(&theirs, Some(&shop)), stranger(&shop, Some(&shop))])), None);
+        assert_eq!(look_from(&shop, &known(vec![stranger(&shop, Some(&shop))])), None);
 
         // Then the engine's own look, in each of its commands.
         let set = Set::new();
@@ -916,6 +981,65 @@ mod tests {
             args[args.iter().position(|arg| arg == "--cwd").unwrap() + 1].clone()
         }).collect();
         assert_eq!(looks, vec![json!(engine); 4]);
+    }
+
+    /// The quarantined session that made it may be closed: the author is as strange as before.
+    #[test]
+    fn a_pull_requests_checkout_is_a_strangers_until_its_author_is_known() {
+        let scratch = crate::memstore::tests_support::Scratch::new();
+        let shop = scratch.at("shop");
+        std::fs::create_dir(&shop).unwrap();
+        scratch.git(&shop, &["init", "-q", "-b", "main"]);
+        scratch.git(&shop, &["commit", "-q", "--allow-empty", "-m", "Start"]);
+        let worktree = |place: PathBuf, branch: &str| {
+            scratch.git(&shop, &["worktree", "add", "-q", "-B", branch, place.to_str().unwrap()]);
+            place
+        };
+        let nobody = Strangers::default();
+        assert_eq!(look_from(&shop, &nobody), Some(shop.clone()));
+        let own = worktree(scratch.at("own"), "review/the-cache");
+        assert_eq!(look_from(&own, &nobody), Some(own.clone()));
+        let made_here = crate::paths::worktrees_dir().join("shop");
+        for (n, branch) in ["review/7", "video/7", "pr/7"].into_iter().enumerate() {
+            let theirs = worktree(scratch.at(&format!("theirs-{n}")), branch);
+            let look = |strangers: &Strangers| look_from(&theirs, strangers).map(|look| look.canonicalize().unwrap());
+            assert_eq!(look(&nobody), Some(shop.canonicalize().unwrap()), "{branch}");
+            assert_eq!(look(&Strangers { trusted: vec![theirs.clone()], ..Strangers::default() }), Some(theirs.canonicalize().unwrap()));
+        }
+        // Someone switched it to another branch.
+        let moved = worktree(made_here.join("video-8-2"), "a-look");
+        assert_ne!(look_from(&moved, &nobody), Some(moved.clone()));
+        // It is checked out in the project's own folder.
+        scratch.git(&shop, &["checkout", "-q", "-b", "pr/9"]);
+        assert_eq!(look_from(&shop, &nobody), None);
+    }
+
+    #[test]
+    fn whose_worktree_it_is_comes_from_the_sessions_origins() {
+        let _scratch = crate::memstore::tests_support::Scratch::new();
+        let session = |id: &str, more: Value| -> Session {
+            let mut session = json!({ "id": id, "project_id": "p", "worktree": format!("/wt/{id}"), "branch": "b", "title": id, "agent": "claude", "created_at": 1 });
+            session.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            serde_json::from_value(session).unwrap()
+        };
+        let film = |kind: &str| json!({ "film": { "folder": "a-video", "subject": { "kind": kind, "reference": "acme/shop#7" } } });
+        let review = json!({ "review": { "repo": "acme/shop", "number": 7 } });
+        let state = State {
+            sessions: vec![session("plain", json!({})), session("theirs", review.clone()), session("known", review), session("filmed", film("pull_request")), session("topic", film("topic"))],
+            ..State::default()
+        };
+        crate::gate::mark_session("theirs", SessionOrigin::Quarantine, "untrusted:x").unwrap();
+        let strangers = Strangers::of(&state, &crate::gate::load()).unwrap();
+        assert_eq!(strangers, Strangers { sessions: vec![Stranger { worktree: "/wt/theirs".into(), checkout: None }], trusted: vec!["/wt/known".into(), "/wt/filmed".into()] });
+
+        // Its file cannot be read: nobody knows whose worktree is a stranger's, also after a session
+        // was marked, which starts a list with only that one.
+        std::fs::write(SessionOrigins::path(), "{ not json").unwrap();
+        let mut damaged = crate::gate::load();
+        assert!(Strangers::of(&state, &damaged).unwrap_err().starts_with("Glasscode could not read which sessions work with a stranger's text ("));
+        damaged.origins.get_or_insert_with(Default::default).mark("new", SessionOrigin::Automation, "s-1", 1);
+        assert!(Strangers::of(&state, &damaged).is_err());
+        assert!(Strangers::of(&state, &Authority::default()).is_err(), "before it was read at all");
     }
 
     #[test]
@@ -993,12 +1117,11 @@ mod tests {
     #[test]
     fn only_a_film_that_gemini_reads_gets_the_key() {
         use crate::video::answers;
-        use crate::video::voice::{Reader, choose};
 
         const KEY: &str = "AIza-the-persons-own";
         let set = Set::new();
         let keys = || -> Vec<(String, Value)> { set.stand_in.calls().iter().map(|call| (call["args"][1].as_str().unwrap_or("--version").to_string(), call["env"]["GEMINI_API_KEY"].clone())).collect() };
-        let order = |reader: Reader, stays_here: bool| Order { tts: choose(Some(reader), Reader::Gemini, Some(KEY.into()), stays_here).tts, ..set.order(About::default()) };
+        let order = |reader: Reader, stays_here: bool| Order { voice: read_by(choose(Some(reader), Reader::Gemini, Some(KEY.into()), stays_here).tts), ..set.order(About::default()) };
 
         lint(&set.root(), &set.stand_in.env, &set.source(), &Reader::Gemini.to_look()).unwrap();
         preview(&set.root(), &set.stand_in.env, &set.source(), &[], &Reader::Gemini.to_look(), None).unwrap();
@@ -1016,7 +1139,7 @@ mod tests {
         let answer = json!({ "ok": false, "stderr": says, "failed": [{ "text": "Hello.", "stderr": says }] }).to_string();
         set.stand_in.answers(json!([{ "args": ["video.mjs", "render"], "stdout": answer }]));
         let (voice, job) = (choose(None, Reader::Gemini, Some(KEY.into()), false), Job::new());
-        let reply = answers::render(&set.films(), render(&Order { tts: voice.tts.clone(), ..set.order(About::default()) }, &job), &voice, &job);
+        let reply = answers::render(&set.films(), render(&Order { voice: read_by(voice.tts.clone()), ..set.order(About::default()) }, &job), Some(&voice), &job);
         let told = format!("{reply:?} {}", serde_json::to_string(&reply).unwrap());
         assert!(told.contains("the narrator could not record it (HTTP 400: (the key) is not valid)") && told.contains("try_voice") && !told.contains(KEY), "{told}");
         assert!(!format!("{voice:?} {:?}", job.progress()).contains(KEY));
@@ -1057,7 +1180,7 @@ mod tests {
         let films = Films::at(&root);
         let work = work::folder(&root, &worktree, &scratch);
         let voice = crate::video::voice::Voice { tts: Tts::Silent, not_gemini: None };
-        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, tts: voice.tts.clone(), first_look: None, about: About { project: Some("shop".into()), ..About::default() } };
+        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, voice: read_by(voice.tts.clone()), to_look: Tts::Silent, first_look: None, about: About { project: Some("shop".into()), ..About::default() } };
 
         // Stopped while it draws: no film, no line, and nothing of it in either folder.
         let job = Job::new();
@@ -1070,7 +1193,7 @@ mod tests {
             job.cancel();
             made.join().unwrap()
         });
-        say(&answers::render(&films, stopped, &voice, &job));
+        say(&answers::render(&films, stopped, Some(&voice), &job));
         eprintln!("after the stop: {:?}, {:?} and {:?}", names(&films.dir), names(&work), names(&scratch));
         assert!(films.list(&Filter::default()).unwrap().is_empty());
         assert!(!names(&films.dir).iter().any(|name| name.contains(".mp4") || name.contains(".png")));
@@ -1083,7 +1206,7 @@ mod tests {
         let job = Job::new();
         let second = render(&order(&env), &job);
         let film = second.as_ref().unwrap().film.clone();
-        say(&answers::render(&films, second, &voice, &job));
+        say(&answers::render(&films, second, Some(&voice), &job));
         say(&answers::list(&films, &Filter::default(), |_| true, |id| Some(id.to_uppercase())));
         eprintln!("kept: {:?}", names(&films.dir));
         assert_eq!(films.list(&Filter::default()).unwrap(), std::slice::from_ref(&film));

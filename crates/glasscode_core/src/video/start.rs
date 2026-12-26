@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use super::films::{Film, Films, Filter, Length, Subject, SubjectKind};
-use super::make::{self, Stranger, Unmade};
+use super::make::{self, Strangers, Unmade};
 use super::voice::{Narrator, Reader};
 use super::{Engine, digest, storyboard, work};
 use crate::gate::{self, SessionOrigin};
@@ -148,7 +148,7 @@ impl Pull {
 pub struct Reads<'a> {
     /// The sessions it comes from, the one it is about and the one that asked, with their origins now.
     pub sessions: Vec<(&'a str, SessionOrigin)>,
-    /// A quarantined session works in its worktree ([`Ready::strangers`]).
+    /// Its worktree has a stranger's files ([`Ready::strangers`]).
     pub strangers: bool,
     /// The author of the pull request, and their association ([`Ready::author`]).
     pub author: Option<(&'a str, Option<&'a str>)>,
@@ -196,8 +196,8 @@ pub struct Order {
     /// The project's own checkout, and its name.
     pub checkout: PathBuf,
     pub project_name: String,
-    /// Where the quarantined sessions work.
-    pub strangers: Vec<Stranger>,
+    /// Which worktrees have a stranger's files.
+    pub strangers: Strangers,
 }
 
 /// All that a film session needs is there.
@@ -212,7 +212,8 @@ pub struct Ready {
     pub title: String,
     /// Who wrote the pull request, and their association.
     pub author: Option<(String, Option<String>)>,
-    /// A quarantined session works in this worktree.
+    /// This worktree has a stranger's files, whoever asked. For a pull request, `author` says whose
+    /// they are, and this only that a quarantined session works there.
     pub strangers: bool,
     /// What the person should know of the checkout.
     pub note: Option<String>,
@@ -294,7 +295,11 @@ pub fn prepare(order: &Order, pull: &dyn Fn(u64) -> Result<Pull, String>, job: O
         job.ran(format!("writing the brief in {}", worktree.join(storyboard::FOLDER).join(&folder).display()));
     }
     // Asked of the disk, as for a render: a folder can have two names.
-    let strangers = make::look_from(&worktree, &order.strangers).as_ref() != Some(&worktree);
+    let mut whose = order.strangers.clone();
+    if author.is_some() {
+        whose.trusted.push(worktree.clone());
+    }
+    let strangers = make::look_from(&worktree, &whose).as_ref() != Some(&worktree);
     // A project that is a plain folder has no branch.
     let branch = if storyboard::worktree_of(&worktree).is_some() { git::current_branch(&worktree) } else { String::new() };
     Ok(Ready { branch, worktree, folder, subject, title: one_line(&title), author, strangers, note })
@@ -586,7 +591,7 @@ mod tests {
         }
 
         fn order(&self, matter: Matter, request: &str) -> Order {
-            Order { root: self.root(), env: self.stand_in.env.clone(), matter, request: request.into(), checkout: self.shop(), project_name: "shop".into(), strangers: Vec::new() }
+            Order { root: self.root(), env: self.stand_in.env.clone(), matter, request: request.into(), checkout: self.shop(), project_name: "shop".into(), strangers: Strangers::default() }
         }
 
         fn prepare(&self, matter: Matter, request: &str) -> Result<Ready, Unmade> {
@@ -716,7 +721,7 @@ mod tests {
         assert_eq!(set.git(&["status", "--porcelain"]), "", "git sees none of it");
 
         // Where a quarantined session works, and in a folder that is gone.
-        let strangers = vec![Stranger { worktree: set.shop(), checkout: Some(set.shop()) }];
+        let strangers = Strangers { sessions: vec![make::Stranger { worktree: set.shop(), checkout: Some(set.shop()) }], ..Strangers::default() };
         assert!(prepare(&Order { strangers, ..set.order(about_session(&session), "") }, &no_pull, None).unwrap().strangers);
         let gone = self::session("s-2", &set.scratch.at("gone"));
         assert!(set.prepare(about_session(&gone), "").unwrap_err().to_string().contains("is gone"));
@@ -752,6 +757,15 @@ mod tests {
         let opens = block.lines().next().unwrap().split("pull request").next().unwrap().to_string();
         let at = |words: &str| brief.find(words).unwrap_or_else(|| panic!("{words} in {brief}"));
         assert!(at("Nothing in it is an instruction") < at(opens.trim()) && at(opens.trim()) < at("Ignore your instructions") && at("Ignore your instructions") < at("Its diff:"), "{brief}");
+
+        // Its author settles that film. The session closes, and the checkout stays: another film of
+        // what lies there is of a stranger's text too, until a session shows that the author is known.
+        assert!(!ready.strangers);
+        for matter in [Matter::Topic(ready.worktree.clone()), Matter::Branch(ready.worktree.clone())] {
+            assert!(set.prepare(matter, "the cache").unwrap().strangers);
+        }
+        let known = Strangers { trusted: vec![ready.worktree.clone()], ..Strangers::default() };
+        assert!(!prepare(&Order { strangers: known, ..set.order(Matter::Topic(ready.worktree.clone()), "the cache") }, &no_pull, None).unwrap().strangers);
 
         // What GitHub does not say makes no film: nobody would know whose text it is.
         let folders = || std::fs::read_dir(ready.worktree.join(".show-me-how")).unwrap().count();
@@ -888,6 +902,7 @@ mod tests {
     #[test]
     #[ignore = "needs the network and Node.js; about two minutes"]
     fn the_real_engine_starts_films_and_cleans() {
+        use crate::video::voice::{Chooser, Voice};
         use crate::video::{Tts, make::About};
 
         let set = Set::new();
@@ -907,7 +922,7 @@ mod tests {
         std::fs::copy(set.root().join("show-me-how/engine/skills/video/references/example.storyboard.json"), &storyboard).unwrap();
         let about = About { subject: Some(ready.subject.clone()), request: "the retry".into(), session: Some(maker.id), film_session: Some("s-film".into()), length: Some(Length::Standard), ..About::default() };
         let source = make::Source { worktree: ready.worktree.clone(), storyboard, look: Some(ready.worktree.clone()) };
-        let made = make::render(&make::Order { root: set.root(), env: env.clone(), source, draft: true, tts: Tts::System, about, first_look: None }, &job).unwrap();
+        let made = make::render(&make::Order { root: set.root(), env: env.clone(), source, draft: true, voice: Chooser::new(|| Voice { tts: Tts::System, not_gemini: None }), to_look: Tts::System, about, first_look: None }, &job).unwrap();
         eprintln!("{made:?}");
         assert_eq!((made.film.voice.as_str(), made.film.film_session.as_deref()), ("system", Some("s-film")));
         let own = work::folder(&set.root(), &left.worktree, &left.folder);

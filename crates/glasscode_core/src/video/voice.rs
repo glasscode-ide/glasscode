@@ -12,7 +12,7 @@
 //! background task.
 
 use std::path::PathBuf;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use anyhow::{Context as _, bail};
 use serde::{Deserialize, Serialize};
@@ -215,14 +215,15 @@ pub fn forget_key() {
 const NO_KEY: &str = "That does not look like a Gemini key.";
 
 /// Ask Gemini once whether it takes this key; the error is for the person, and says nothing of the
-/// key. curl gets the key on its input, as Linear's does: `ureq` would write it to a debug log.
+/// key. curl gets the key on its input, as Linear's does: `ureq` would write it to a debug log. It
+/// goes to this address and to no other, whatever the person's own curl settings say.
 pub fn probe(key: &str) -> Result<(), String> {
     probe_at(check_copy("GLASSCODE_GEMINI_API").as_deref().unwrap_or(PROOF), key)
 }
 
 fn probe_at(url: &str, key: &str) -> Result<(), String> {
     let key = whole(key).ok_or(NO_KEY)?;
-    match net::http("GET", url, &[("x-goog-api-key", key.clone())], None) {
+    match net::http_without_settings("GET", url, &[("x-goog-api-key", key.clone())], None) {
         Ok((status, body)) => verdict(status, &String::from_utf8_lossy(&body)),
         Err(error) => {
             log::warn!("the Gemini key could not be checked: {}", format!("{error:#}").replace(&key, "(the key)"));
@@ -280,6 +281,28 @@ pub fn choose(asked: Option<Reader>, default: Reader, key: Option<String>, stays
             Some(key) => Voice { tts: Tts::Gemini { key }, not_gemini: None },
             None => instead(asked.map(|_| NotGemini::NoKey)),
         },
+    }
+}
+
+/// Who reads one film, settled when its engine is about to start. Its render may wait for hours first,
+/// for the person or for its turn, and what holds then counts.
+pub struct Chooser {
+    choose: Box<dyn Fn() -> Voice + Send + Sync>,
+    chosen: OnceLock<Voice>,
+}
+
+impl Chooser {
+    pub fn new(choose: impl Fn() -> Voice + Send + Sync + 'static) -> Arc<Chooser> {
+        Arc::new(Chooser { choose: Box::new(choose), chosen: OnceLock::new() })
+    }
+
+    pub(super) fn choose(&self) -> &Voice {
+        self.chosen.get_or_init(|| (self.choose)())
+    }
+
+    /// None when the render ended before that.
+    pub fn chosen(&self) -> Option<&Voice> {
+        self.chosen.get()
     }
 }
 
@@ -349,6 +372,53 @@ mod tests {
 
         // Nobody listens there any more.
         assert_eq!(probe_at(&url, KEY).unwrap_err(), "Gemini could not be reached. Check the internet connection, then try again.");
+    }
+
+    #[test]
+    fn a_key_goes_nowhere_else_whatever_the_persons_curl_settings_say() {
+        let _scratch = Scratch::new();
+        let settings = tempfile::tempdir().unwrap();
+        for name in [".curlrc", "_curlrc"] {
+            std::fs::write(settings.path().join(name), "location\n").unwrap();
+        }
+        let before = std::env::var_os("CURL_HOME");
+        // SAFETY: the core tests run one at a time (`--test-threads=1`).
+        unsafe { std::env::set_var("CURL_HOME", settings.path()) };
+        let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
+        elsewhere.set_nonblocking(true).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let (url, to) = (format!("http://{}/", listener.local_addr().unwrap()), elsewhere.local_addr().unwrap());
+        let google = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            for line in BufReader::new(&stream).lines().map(Result::unwrap) {
+                if line.is_empty() {
+                    break;
+                }
+            }
+            write!(&stream, "HTTP/1.1 302 Found\r\nLocation: http://{to}/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        // A curl that followed would wait for an answer there: one that ends the wait at once.
+        let (over, stop) = std::sync::mpsc::channel::<()>();
+        let followed = std::thread::spawn(move || {
+            loop {
+                match elsewhere.accept() {
+                    Ok(_) => return true,
+                    Err(_) if stop.try_recv().is_ok() => return elsewhere.accept().is_ok(),
+                    Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                }
+            }
+        });
+        let told = probe_at(&url, KEY);
+        google.join().unwrap();
+        over.send(()).ok();
+        let followed = followed.join().unwrap();
+        // SAFETY: as above.
+        match before {
+            Some(value) => unsafe { std::env::set_var("CURL_HOME", value) },
+            None => unsafe { std::env::remove_var("CURL_HOME") },
+        }
+        assert!(!followed, "the key went on to another address");
+        assert!(told.unwrap_err().contains("(302)"));
     }
 
     #[test]

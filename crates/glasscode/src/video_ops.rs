@@ -4,7 +4,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use glasscode_core::caller::Caller as Channel;
@@ -14,11 +14,11 @@ use glasscode_core::ops::{self, Op, World};
 use glasscode_core::video::answers::{self, told};
 use glasscode_core::video::films::{self, Chapter, Film, Films, Filter, Part};
 use glasscode_core::video::first_look::{FirstLook, Said};
-use glasscode_core::video::make::{self, About, Order, Source, Stranger};
+use glasscode_core::video::make::{self, About, Order, Source, Strangers};
 use glasscode_core::video::shelf;
 use glasscode_core::video::start::{self, Left};
 use glasscode_core::video::storyboard::Place;
-use glasscode_core::video::voice::{self, Reader};
+use glasscode_core::video::voice::{self, Chooser, Reader};
 use glasscode_core::{gate, model, paths};
 use gpui::{AppContext as _, Context};
 use serde_json::json;
@@ -56,6 +56,8 @@ pub struct VideoState {
     pub failed: HashMap<PathBuf, Failure>,
     /// What film sessions left that is still in use (`Workspace::clean_films`).
     pub(crate) gone: crate::video_make::Gone,
+    /// The voice of Settings as it is now, for the films that wait.
+    default_voice: Arc<Mutex<Reader>>,
     /// Counts the films asked for.
     asked: u64,
 }
@@ -160,6 +162,12 @@ impl VideoState {
         }
     }
 
+    /// What Settings say now of who reads films. A film that waited for hours goes by this, and not
+    /// by what they said when it was asked for.
+    pub(crate) fn reads_by(&self, default: Reader) {
+        *self.default_voice.lock().unwrap_or_else(PoisonError::into_inner) = default;
+    }
+
     /// Take what the jobs say now.
     fn look(&mut self) -> News {
         let mut news = News::Nothing;
@@ -220,7 +228,7 @@ struct Asked {
     path: PathBuf,
     /// The projects and worktrees when it was asked: which project the gate decided on.
     world: Arc<World>,
-    strangers: Arc<Vec<Stranger>>,
+    strangers: Arc<Strangers>,
 }
 
 impl Asked {
@@ -259,14 +267,20 @@ fn asked(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Asked, Reply> {
         Place::Worktree(worktree) => Some(worktree.as_path()),
         Place::Folder(_) => None,
     })));
-    Ok(Asked { place, path, world: Arc::new(world), strangers: Arc::new(strangers(ws)) })
+    Ok(Asked { place, path, world: Arc::new(world), strangers: Arc::new(strangers(ws)?) })
 }
 
-/// Where the quarantined sessions work. It is asked of the worktree and not of who calls: the
-/// person's own click films such a session's storyboard with the same worktree around it.
-pub(crate) fn strangers(ws: &Workspace) -> Vec<Stranger> {
-    let quarantined = ws.state.sessions.iter().filter(|session| ws.control.authority.origin(&session.id) == gate::SessionOrigin::Quarantine);
-    quarantined.map(|session| Stranger { worktree: session.worktree.clone(), checkout: ws.state.project(&session.project_id).map(|project| project.root.clone()) }).collect()
+/// Which worktrees have a stranger's files. It is asked of the worktree and not of who calls: the
+/// person's own click films a quarantined session's storyboard with the same worktree around it.
+pub(crate) fn strangers(ws: &Workspace) -> Result<Strangers, Reply> {
+    Strangers::of(&ws.state, &ws.control.authority).map_err(failed)
+}
+
+/// The project a film is of: the one its storyboard lies in, whose rules say whether Gemini may read
+/// it. A shell tab of one project can stand in another, so the tab's own is only for a storyboard in
+/// no project that the app knows.
+fn project_of(world: &World, storyboard: &Path, asker: Option<&model::Session>) -> Option<String> {
+    world.project_at(storyboard).or_else(|| asker.map(|session| session.project_id.clone()))
 }
 
 /// The films `caller` may be told of: none of a project that is switched off, which is as hidden as
@@ -317,8 +331,7 @@ fn about(ws: &Workspace, caller: &Caller, storyboard: &Path, chapter: Option<Par
         return Err(usage("--chapter is for a session that was started to make a film: start one with `glasscode video make --length walkthrough`."));
     }
     let session = caller.session.as_deref().and_then(|id| ws.state.session(id));
-    let project = session.map(|session| session.project_id.clone()).or_else(|| ws.world(caller).project_at(storyboard));
-    Ok(About { project, session: session.map(|session| session.id.clone()), ..About::default() })
+    Ok(About { project: project_of(&ws.world(caller), storyboard, session), session: session.map(|session| session.id.clone()), ..About::default() })
 }
 
 /// The voice that was asked for when a storyboard's film session was started.
@@ -396,7 +409,7 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
     // One it was started with counts as asked for, when the session forgets to pass it on.
     let asked_voice = Reader::asked(op.text("voice")).map_err(usage)?.or_else(|| film_voice(ws, caller, &asked.path));
-    let default = ws.state.film_defaults.voice;
+    let to_look = asked_voice.unwrap_or(ws.state.film_defaults.voice).to_look();
     let draft = op.on("draft");
     let chapter = op.text("chapter").map(Part::parse).transpose().map_err(usage)?;
     let about = about(ws, caller, &asked.path, chapter)?;
@@ -411,6 +424,8 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             let (held, job) = (r.job().is_none(), r.job().unwrap_or_else(Job::new));
             let asker = session.clone();
             let number = ws.video.begin(asked.path.clone(), session, job.clone());
+            ws.video.reads_by(ws.state.film_defaults.voice);
+            let default_voice = ws.video.default_voice.clone();
             let first_look = shown_first.then(FirstLook::new);
             if let Some(making) = ws.video.making.last_mut() {
                 (making.chapter, making.first_look, making.held) = (chapter, first_look.clone(), held);
@@ -418,12 +433,16 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             ws.watch_film(number, cx);
             let task = cx.background_spawn(async move {
                 let root = paths::root();
-                let voice = voice::for_film(asked_voice, default, about.project.as_deref());
-                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts.clone(), about, first_look }, &job));
+                let project = about.project.clone();
+                let voice = Chooser::new(move || {
+                    let default = *default_voice.lock().unwrap_or_else(PoisonError::into_inner);
+                    voice::for_film(asked_voice, default, project.as_deref())
+                });
+                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, voice: voice.clone(), to_look, about, first_look }, &job));
                 let film = made.as_ref().ok().map(|made| (made.film.id.clone(), made.replaced.iter().map(|film| film.id.clone()).collect()));
                 // The list says whether a walkthrough has all its chapters now.
                 let ready = made.as_ref().ok().map(|made| shelf::news(&shelf::read(&root).unwrap_or_default(), &made.film));
-                (film, ready, answers::render(&Films::at(&root), made, &voice, &job))
+                (film, ready, answers::render(&Films::at(&root), made, voice.chosen(), &job))
             });
             cx.spawn(async move |this, cx| {
                 let (film, ready, reply) = task.await;
@@ -533,6 +552,7 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(LOOK).await;
                 let going = this.update(cx, |ws, cx| {
+                    ws.video.reads_by(ws.state.film_defaults.voice);
                     let news = ws.video.look();
                     if news == News::Storyboard {
                         ws.film_storyboards_wait(cx);
@@ -557,6 +577,20 @@ mod tests {
 
     fn made(id: &str, replaced: &[&str]) -> (String, Vec<String>) {
         (id.into(), replaced.iter().map(|id| id.to_string()).collect())
+    }
+
+    /// `glasscode video render` in a shell tab of one project, typed in the folder of another whose
+    /// rules keep its text on this computer.
+    #[test]
+    fn a_film_belongs_to_the_project_its_storyboard_is_in() {
+        let project = |id: &str| ops::ProjectView { id: id.into(), name: id.into(), root: format!("/code/{id}").into(), hidden: false, key: None, repo: None };
+        let world = World { projects: vec![project("shop"), project("secret")], ..World::default() };
+        let tab: model::Session = serde_json::from_value(json!({ "id": "s-tab", "project_id": "shop", "worktree": "/code/shop", "branch": "main", "title": "Shell", "agent": "shell", "created_at": 1 })).unwrap();
+        let of = |storyboard: &str, asker| project_of(&world, Path::new(storyboard), asker);
+        assert_eq!(of("/code/secret/.show-me-how/a-video/storyboard.json", Some(&tab)).as_deref(), Some("secret"));
+        assert_eq!(of("/code/shop/.show-me-how/a-video/storyboard.json", Some(&tab)).as_deref(), Some("shop"));
+        assert_eq!(of("/elsewhere/a-video/storyboard.json", Some(&tab)).as_deref(), Some("shop"));
+        assert_eq!(of("/elsewhere/a-video/storyboard.json", None), None);
     }
 
     #[test]

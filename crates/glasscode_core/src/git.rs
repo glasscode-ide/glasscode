@@ -1256,25 +1256,72 @@ pub fn listed_files(dir: &Path) -> anyhow::Result<Vec<String>> {
 
 // ----- a pull request a film is about (`video::start`) ----------------------------------------
 
+/// Whether `dir` is a worktree that Glasscode made for a pull request, to review it, to film it or
+/// to carry on with one of a fork: then the repository's own checkout, when it has one. The branch
+/// says so, and the folder does too, as someone can move the worktree to another branch. A pull
+/// request of the repository itself has its author's branch here, and who can push that is no
+/// stranger.
+pub fn pull_request_checkout(dir: &Path) -> Option<Option<PathBuf>> {
+    let numbers = |text: &str, most: usize| text.split('-').count() <= most && text.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let branch = |name: &str| ["review/", "video/", "pr/"].iter().any(|kind| name.strip_prefix(kind).is_some_and(|number| numbers(number, 1)));
+    // `video-7`, and `video-7-2` when that name was taken (`free_dir`).
+    let folder = |name: &str| ["review-", "video-", "pr-"].iter().any(|kind| name.strip_prefix(kind).is_some_and(|number| numbers(number, 2)));
+    let made_here = dir.parent().and_then(Path::parent).is_some_and(|parent| crate::sys::same_path(parent, &crate::paths::worktrees_dir()));
+    let named = made_here && dir.file_name().is_some_and(|name| folder(&name.to_string_lossy()));
+    let all = worktrees(dir).unwrap_or_else(|error| {
+        log::warn!("git could not say what {} is a worktree of: {error:#}", dir.display());
+        Vec::new()
+    });
+    let here = all.iter().find(|worktree| crate::sys::same_path(&worktree.path, dir));
+    let main = || all.iter().find(|worktree| worktree.is_main).map(|worktree| worktree.path.clone());
+    (named || here.is_some_and(|worktree| branch(&worktree.branch))).then(main)
+}
+
 /// A pull request to make a film about, at its latest commit, in `video/<n>`: the twin of
 /// [`checkout_review`]. It is a worktree of its own, so that a review of the same pull request and
-/// its film never move each other's files, and nothing is pushed from it either.
+/// its film never move each other's files, and a bare `git push` in it goes nowhere. A `video/<n>`
+/// with someone's own work on it stays as it is, and there is no film.
 pub fn checkout_video(root: &Path, project_name: &str, number: u64) -> anyhow::Result<PrCheckout> {
     let branch = format!("video/{number}");
     let target = format!("refs/glasscode/pr/{number}");
     // Where this checkout was put last. The pull request's own ref moves with its review too.
     let placed = format!("refs/glasscode/video/{number}");
     let previous = rev(root, &placed);
+    let left = rev(root, &format!("refs/heads/{branch}"));
+    let theirs = || anyhow::anyhow!("The branch {branch} here has work of its own, and a film of pull request #{number} needs that name. Rename it (git branch -m {branch} <new name>), then ask again.");
+    if left.is_some() && previous.is_none() {
+        return Err(theirs());
+    }
     fetch_pr(root, number)?;
+    let place = || {
+        let mut cmd = git(root);
+        cmd.args(["update-ref", &placed, &target]);
+        run(cmd)
+    };
+    // No film is worth a checkout that could push over someone's branch: this one must succeed, and
+    // before there is a checkout.
+    let mut cmd = git(root);
+    cmd.args(["config", &format!("branch.{branch}.pushRemote"), "video-only-do-not-push"]);
+    run(cmd)?;
     let checkout = match worktrees(root)?.into_iter().find(|w| w.branch == branch && w.path.is_dir()) {
         Some(wt) => {
             let note = bring_up_to(&wt.path, &target, previous.as_deref(), &format!("PR #{number}"))?;
             PrCheckout { path: wt.path, branch: branch.clone(), note }
         }
         None => {
+            // The branch is started again at the pull request's head, which loses nothing when it is
+            // where it was put, or on the way there.
+            let mut on_the_way = git(root);
+            on_the_way.args(["merge-base", "--is-ancestor", &format!("refs/heads/{branch}"), &target]);
+            if left.is_some() && left != previous && !on_the_way.status().is_ok_and(|status| status.success()) {
+                return Err(theirs());
+            }
+            if previous.is_none() {
+                // Before the branch is there: one that a stop leaves in between is known as ours.
+                place()?;
+            }
             let dir = free_dir(project_name, &format!("video-{number}"));
             std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
-            // The branch is Glasscode's own: start it again at the PR's head.
             let mut cmd = git(root);
             cmd.args(["worktree", "add", "--quiet", "-B", &branch]).arg(&dir).arg(&target);
             run(cmd)?;
@@ -1282,14 +1329,8 @@ pub fn checkout_video(root: &Path, project_name: &str, number: u64) -> anyhow::R
         }
     };
     if rev(&checkout.path, "HEAD") == rev(root, &target) {
-        let mut cmd = git(root);
-        cmd.args(["update-ref", &placed, &target]);
-        run(cmd)?;
+        place()?;
     }
-    // No film is worth a checkout that could push over someone's branch: this one must succeed.
-    let mut cmd = git(root);
-    cmd.args(["config", &format!("branch.{branch}.pushRemote"), "video-only-do-not-push"]);
-    run(cmd)?;
     Ok(checkout)
 }
 

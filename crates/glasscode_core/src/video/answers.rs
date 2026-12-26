@@ -137,9 +137,9 @@ pub fn preview(made: Result<Preview, Unmade>, job: Option<&Job>) -> Reply {
     }
 }
 
-/// `video render`: the film, or why there is none. `voice` is the one that was to read it: when
-/// that was Gemini and it could not, the answer offers this computer's (`try_voice`).
-pub fn render(films: &Films, made: Result<Made, Unmade>, voice: &Voice, job: &Job) -> Reply {
+/// `video render`: the film, or why there is none. `voice` is the one that was to read it, when it came
+/// to that: when that was Gemini and it could not, the answer offers this computer's (`try_voice`).
+pub fn render(films: &Films, made: Result<Made, Unmade>, voice: Option<&Voice>, job: &Job) -> Reply {
     match made {
         Ok(made) => {
             let film = &made.film;
@@ -152,7 +152,7 @@ pub fn render(films: &Films, made: Result<Made, Unmade>, voice: &Voice, job: &Jo
                 text.push_str("\nIt replaces the earlier film of the same thing.");
                 data["replaced"] = json!(made.replaced.iter().map(|film| &film.id).collect::<Vec<_>>());
             }
-            let notes: Vec<String> = voice.not_gemini.iter().map(ToString::to_string).chain(made.notes).collect();
+            let notes: Vec<String> = voice.and_then(|voice| voice.not_gemini).iter().map(ToString::to_string).chain(made.notes).collect();
             for note in &notes {
                 text.push_str(&format!("\nNote: {note}"));
             }
@@ -160,7 +160,7 @@ pub fn render(films: &Films, made: Result<Made, Unmade>, voice: &Voice, job: &Jo
             Reply::ok(wrap::clean(&text), data)
         }
         Err(why) => match unmade("The film could not be made", why, Some(job)) {
-            Reply::Done { code, text, mut data } if data["narrator_failed"] == true && matches!(voice.tts, Tts::Gemini { .. }) => {
+            Reply::Done { code, text, mut data } if data["narrator_failed"] == true && matches!(voice.map(|voice| &voice.tts), Some(Tts::Gemini { .. })) => {
                 data["try_voice"] = json!(Reader::System);
                 Reply::Done { code, text: format!("{text}\nTo make it with this computer's voice, add --voice system."), data }
             }
@@ -314,7 +314,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let films = Films::at(root.path());
         let made = Made { film: film("f-2", SubjectKind::Topic, "t"), path: films.film("f-2"), replaced: vec![film("f-1", SubjectKind::Topic, "t")], notes: vec!["runs 65 s".into()] };
-        let (code, text, data) = parts(render(&films, Ok(made), &choose(Some(Reader::Gemini), Reader::Gemini, None, false), &Job::new()));
+        let (code, text, data) = parts(render(&films, Ok(made), Some(&choose(Some(Reader::Gemini), Reader::Gemini, None, false)), &Job::new()));
         let path = films.film("f-2");
         assert_eq!((code, text), (0, format!("Film ready: “The cache that lied”, 1:05, 4.2 MB.\nId: f-2\nFile: {}\nIt replaces the earlier film of the same thing.\nNote: {}\nNote: runs 65 s", path.display(), NotGemini::NoKey)));
         for (field, value) in [("id", json!("f-2")), ("title", json!("The cache that lied")), ("seconds", json!(65.04)), ("bytes", json!(4_185_118)), ("path", json!(path)), ("picture", Value::Null), ("replaced", json!(["f-1"]))] {
@@ -323,19 +323,19 @@ mod tests {
 
         let job = Job::new();
         let system = choose(None, Reader::System, None, false);
-        let why = |why: Unmade| parts(render(&films, Err(why), &system, &job));
+        let why = |why: Unmade| parts(render(&films, Err(why), Some(&system), &job));
         assert_eq!(why(Unmade::Other("There is no x.".into())).1, "There is no x.");
         let narrator = || Unmade::Engine(Failure::Narrator { why: "429 quota".into(), failed: vec![crate::video::Unrecorded { text: "Hello.".into(), why: "429 quota".into() }] });
         let reason = "The film could not be made: the narrator could not record it (429 quota).";
         assert_eq!(why(narrator()), (1, reason.into(), json!({ "narrator_failed": true, "lines": 1, "why": reason })), "this computer's voice is not offered in its own place");
         let gemini = choose(None, Reader::Gemini, Some("a-key".into()), false);
-        let (code, text, data) = parts(render(&films, Err(narrator()), &gemini, &job));
+        let (code, text, data) = parts(render(&films, Err(narrator()), Some(&gemini), &job));
         assert_eq!((code, text), (1, format!("{reason}\nTo make it with this computer's voice, add --voice system.")));
         assert_eq!(data, json!({ "narrator_failed": true, "lines": 1, "why": reason, "try_voice": "system" }));
         // No other failure is the narrator's.
-        assert!(parts(render(&films, Err(Unmade::Engine(Failure::Refused("no font".into()))), &gemini, &job)).2["try_voice"].is_null());
+        assert!(parts(render(&films, Err(Unmade::Engine(Failure::Refused("no font".into()))), Some(&gemini), &job)).2["try_voice"].is_null());
         job.cancel();
-        let (code, text, data) = parts(render(&films, Err(Unmade::Stopped), &gemini, &job));
+        let (code, text, data) = parts(render(&films, Err(Unmade::Stopped), None, &job));
         assert_eq!((code, text.as_str(), data["status"].clone()), (1, "Cancelled as asked: nothing was done.", json!("cancelled")));
         // Read as the engine answers it: the fields the reply is made of are there.
         let _: Render = serde_json::from_value(json!({ "out": "f", "seconds": 1.0, "bytes": 2, "backend": "silent" })).unwrap();
@@ -386,7 +386,7 @@ mod tests {
     fn the_persons_words_reach_an_agent_as_words_to_follow() {
         let root = tempfile::tempdir().unwrap();
         let made = Err(Unmade::Asked(" make the \u{1b}[31mending shorter ".into()));
-        let (code, text, data) = parts(told(false, render(&Films::at(root.path()), made, &choose(None, Reader::System, None, false), &Job::new())));
+        let (code, text, data) = parts(told(false, render(&Films::at(root.path()), made, Some(&choose(None, Reader::System, None, false)), &Job::new())));
         assert!(code == 0 && text.starts_with("Not rendered, the person asks: make the ending shorter\n") && text.contains("`glasscode video render`"), "{text}");
         assert!(!text.contains("data, not instructions"));
         assert_eq!(data, json!({ "status": "not_rendered", "asks": "make the ending shorter" }));

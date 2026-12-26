@@ -45,8 +45,10 @@ fn a_films_pull_request_is_checked_out_apart_and_cannot_be_pushed() {
     assert_eq!((film.branch.as_str(), git::current_branch(&film.path).as_str()), ("video/7", "video/7"));
     assert_eq!(sh(&film.path, &["rev-parse", "HEAD"]), first);
     assert!(git::fetch_branch(&repo, "main"));
-    assert_eq!(git::left_from(&film.path, "main"), Some(start));
+    assert_eq!(git::left_from(&film.path, "main"), Some(start.clone()));
     assert_eq!(git::left_from(&film.path, "no-such-branch"), None);
+    assert_eq!(git::pull_request_checkout(&film.path).flatten().unwrap().canonicalize().unwrap(), repo.canonicalize().unwrap());
+    assert_eq!(git::pull_request_checkout(&repo), None);
 
     // A push goes nowhere, and says so.
     commit(&film.path, "mine.txt", "x\n", "not for them");
@@ -74,4 +76,36 @@ fn a_films_pull_request_is_checked_out_apart_and_cannot_be_pushed() {
     publish();
     assert!(git::checkout_video(&repo, "repo", 7).unwrap().note.starts_with("Kept your local changes"));
     assert_eq!(std::fs::read_to_string(film.path.join("b.txt")).unwrap(), "mine\n");
+
+    // On another branch, or on none, its folder still says what it is.
+    sh(&film.path, &["checkout", "-q", "-f", "--detach"]);
+    assert!(git::pull_request_checkout(&film.path).is_some());
+
+    // The branch without its worktree: work that was left on it is not thrown away.
+    sh(&film.path, &["checkout", "-q", "-f", "video/7"]);
+    let mine = commit(&film.path, "mine.txt", "x\n", "mine");
+    sh(&repo, &["worktree", "remove", "--force", film.path.to_str().unwrap()]);
+    assert!(git::checkout_video(&repo, "repo", 7).unwrap_err().to_string().contains("has work of its own"));
+    assert_eq!(sh(&repo, &["rev-parse", "video/7"]), mine);
+    sh(&repo, &["branch", "-q", "-D", "video/7"]);
+    assert_eq!(sh(&git::checkout_video(&repo, "repo", 7).unwrap().path, &["rev-parse", "HEAD"]), sh(&author, &["rev-parse", "HEAD"]));
+
+    // Someone's own branch of that name, with a worktree and without one.
+    sh(&author, &["push", "-q", "origin", "fix/x:refs/pull/8/head"]);
+    sh(&repo, &["branch", "video/8", &start]);
+    let refused = git::checkout_video(&repo, "repo", 8).unwrap_err().to_string();
+    assert_eq!(refused, "The branch video/8 here has work of its own, and a film of pull request #8 needs that name. Rename it (git branch -m video/8 <new name>), then ask again.");
+    let theirs = home.path().join("theirs");
+    sh(&repo, &["worktree", "add", "-q", theirs.to_str().unwrap(), "video/8"]);
+    assert!(git::checkout_video(&repo, "repo", 8).is_err());
+    assert_eq!(sh(&theirs, &["rev-parse", "HEAD"]), start);
+    assert!(!output(&repo, &["config", "branch.video/8.pushRemote"]).status.success(), "it can still be pushed");
+
+    // A checkout that cannot be finished cannot be pushed from either.
+    sh(&author, &["push", "-q", "origin", "fix/x:refs/pull/9/head"]);
+    let taken = repo.join(".git").join("refs").join("glasscode").join("video").join("9");
+    std::fs::create_dir_all(taken.join("in-the-way")).unwrap();
+    std::fs::write(taken.join("in-the-way").join("file"), "x").unwrap();
+    assert!(git::checkout_video(&repo, "repo", 9).is_err());
+    assert!(!git::branch_exists(&repo, "video/9") || sh(&repo, &["config", "branch.video/9.pushRemote"]) == "video-only-do-not-push");
 }

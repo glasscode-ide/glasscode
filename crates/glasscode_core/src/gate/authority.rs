@@ -301,6 +301,9 @@ pub struct Authority {
     /// Who started or drives the sessions the person did not start; None when the store cannot be
     /// read, and then every session counts as driven by the manager.
     pub origins: Option<SessionOrigins>,
+    /// The store of origins was read. `origins` alone does not say so: a session that is marked while
+    /// it cannot be read makes a list with only that one.
+    pub origins_read: bool,
     /// One line for each store that could not be read, naming what stopped.
     pub problems: Vec<String>,
 }
@@ -404,7 +407,8 @@ pub fn load() -> Authority {
             None
         }
     };
-    Authority { policy, live_differs, approved: approved.map(|a| a.policy), live, pause, devices, origins, problems }
+    let origins_read = origins.is_some();
+    Authority { policy, live_differs, approved: approved.map(|a| a.policy), live, pause, devices, origins, origins_read, problems }
 }
 
 /// Approve a policy the person set in the app: the live file, then the snapshot (a crash between

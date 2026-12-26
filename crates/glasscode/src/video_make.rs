@@ -204,7 +204,7 @@ fn order(ws: &Workspace, ask: &Ask) -> Result<Order, Reply> {
         What::Topic { worktree, .. } => Matter::Topic(worktree.clone()),
         What::Branch { worktree, .. } => Matter::Branch(worktree.clone()),
     };
-    Ok(Order { root: paths::root(), env: (*ws.env).clone(), matter, request: ask.request.clone(), checkout: project.root.clone(), project_name: project.name.clone(), strangers: strangers(ws) })
+    Ok(Order { root: paths::root(), env: (*ws.env).clone(), matter, request: ask.request.clone(), checkout: project.root.clone(), project_name: project.name.clone(), strangers: strangers(ws)? })
 }
 
 /// What the app knows of a session, for its digest.
@@ -236,7 +236,7 @@ fn begin(ws: &mut Workspace, ask: Ask, ready: Ready, before: Vec<(String, Sessio
     let mut sessions = before;
     sessions.extend(ask.sessions(ws));
     // One may have been quarantined, or have come to this worktree, meanwhile.
-    let strangers = ready.strangers || strangers(ws).iter().any(|stranger| stranger.worktree == ready.worktree);
+    let strangers = ready.strangers || strangers(ws)?.sessions.iter().any(|stranger| stranger.worktree == ready.worktree);
     let author = ready.author.as_ref().map(|(author, association)| (author.as_str(), association.as_deref()));
     let (me, confirmed) = ws.control_trusted_logins();
     let quarantined = start::quarantine(&Reads { sessions: sessions.iter().map(|(id, origin)| (id.as_str(), *origin)).collect(), strangers, author }, &me, &confirmed);
