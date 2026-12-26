@@ -457,13 +457,14 @@ impl Workspace {
         let toast_bottom = if bubble.is_some() && !self.mchat.overlay { 96. } else { 40. };
         // On Today the manager's box is at the foot of the right panel: a toast goes beside the
         // panel, not on the box.
-        let toast_right = if bubble.is_some() && self.mchat.overlay {
-            theme::sz(428.)
+        let beside = if bubble.is_some() && self.mchat.overlay {
+            theme::sz(412.)
         } else if self.assistant_docked() {
-            px(self.right_width()) + theme::sz(16.)
+            px(self.right_width())
         } else {
-            theme::sz(16.)
+            px(0.)
         };
+        let (toast_right, toast_width) = crate::notify_ui::toast_place(window.viewport_size().width, beside, theme::scale());
         // The card: all but the rail. The title bar and the status bar round its corners.
         let card = div()
             .flex()
@@ -512,14 +513,14 @@ impl Workspace {
             .when_some(self.render_row_menu(cx), |d, menu| d.child(menu))
             .when_some(modal, |d, modal| d.child(modal))
             .when_some(self.render_palette(cx), |d, palette| d.child(palette))
-            .when_some(self.toast.as_ref().map(|t| t.0.clone()), |d, message| {
+            .when_some(self.toast.as_ref().map(|t| crate::notify_ui::cut_short(&t.0)), |d, message| {
                 d.child(
                     deferred(
                         div()
                             .absolute()
                             .bottom(theme::sz(toast_bottom))
                             .right(toast_right)
-                            .max_w(theme::sz(460.))
+                            .max_w(toast_width)
                             .px_4()
                             .py_3()
                             .rounded_lg()
@@ -528,7 +529,7 @@ impl Workspace {
                             .bg(theme::selected())
                             .text_color(theme::text())
                             .shadow_lg()
-                            .child(message),
+                            .child(div().overflow_hidden().text_ellipsis().line_clamp(crate::notify_ui::TOAST_LINES).child(message)),
                     )
                     .with_priority(3),
                 )

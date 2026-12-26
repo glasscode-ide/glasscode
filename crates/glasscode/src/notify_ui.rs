@@ -9,8 +9,9 @@
 //! quiet words under it, with Dismiss as a cross in the corner. A request keeps Allow or Review
 //! and Deny, and has no cross: it is answered, not put away.
 //!
-//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|all` shows
-//! made-up ones at launch, past the delivery rules and with no sound, to look at the card.
+//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|long|all`
+//! shows made-up ones at launch, past the delivery rules and with no sound, to look at the card;
+//! `toast` keeps a very long message at the foot of the window.
 //!
 //! In a Manager v2 home every notice goes through `glasscode_core::delivery` first (M42): by
 //! matter, the same words are never said twice, new evidence on a matter just told updates its
@@ -49,6 +50,16 @@ const MARGIN: f32 = 20. - INSET;
 const GAP: f32 = if cfg!(windows) { 12. } else { 0. };
 const SHOWN_FOR: Duration = Duration::from_secs(45);
 const MAX_SHOWN: usize = 4;
+/// More characters than a card or a message shows, and few enough that a very long text costs
+/// nothing to lay out.
+const WORDS_MAX: usize = 300;
+/// The message at the foot of the window, at 100 %: how wide it may be, how narrow it may get
+/// beside a panel before it goes over it, and its room to the window's edge.
+const TOAST_WIDTH: f32 = 420.;
+const TOAST_LEAST: f32 = 240.;
+const TOAST_EDGE: f32 = 16.;
+/// The lines it shows at most: enough for what went wrong and why.
+pub(crate) const TOAST_LINES: usize = 4;
 
 thread_local! {
     /// v2: the matters told, on the main thread (M42), as the last run left them
@@ -444,8 +455,8 @@ impl Workspace {
             session_id: session_id.to_string(),
             about,
             agent,
-            title: title.into(),
-            body: body.into(),
+            title: one_line(&title).into(),
+            body: one_line(&body).into(),
             needs_you,
             approval: approval.map(|(id, _)| id),
             review: approval.is_some_and(|(_, review)| review),
@@ -548,7 +559,12 @@ impl Workspace {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(wanted) = WANTED.get_or_init(|| std::env::var("GLASSCODE_DEBUG_NOTIFY").ok()) else { return };
         let long = "Add a local prod replica on kind, with the seed data and a script that tears it down again";
-        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, About); 7] = [
+        // Far more than any card holds, with a piece that has no place to break.
+        let huge = format!("{long}. C:\\Users\\sam\\code\\{}. {}", "acme".repeat(200), format!("{long}. ").repeat(40));
+        if wanted.split(',').any(|w| w == "toast") {
+            self.show_toast(huge.clone(), cx);
+        }
+        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, About); 8] = [
             ("done", AgentKind::Claude, "Claude finished", long, false, None, About::Session),
             ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, About::Session),
             ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), About::Session),
@@ -556,6 +572,7 @@ impl Workspace {
             ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, About::Manager("SE".into())),
             ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, About::Ticket(crate::tickets_ui::Key::Pr("acme/app".into(), 42))),
             ("film", AgentKind::Claude, "Film ready", "The cache that lied", false, None, About::Film { id: "the-cache-that-lied".into(), on_screen: false }),
+            ("long", AgentKind::Claude, &huge, &huge, true, None, About::Session),
         ];
         let mut wanted = samples.into_iter().filter(|sample| wanted == "all" || wanted.split(',').any(|w| w == sample.0));
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -564,8 +581,8 @@ impl Workspace {
                 session_id: format!("debug-{name}"),
                 about,
                 agent,
-                title: title.into(),
-                body: body.into(),
+                title: one_line(title).into(),
+                body: one_line(body).into(),
                 needs_you,
                 approval: approval.map(|(id, _)| id),
                 review: approval.is_some_and(|(_, review)| review),
@@ -636,6 +653,30 @@ fn places(area: Bounds<Pixels>, scale: f32) -> usize {
     let room = f32::from(area.size.height) - MARGIN - if cfg!(windows) { MARGIN } else { MENU_BAR };
     let gap = GAP * scale;
     (((room + gap) / (HEIGHT * scale + gap)) as usize).clamp(1, MAX_SHOWN)
+}
+
+/// The start of a text, at most `WORDS_MAX` characters, with "…" where it was cut. Only that much
+/// of it is read.
+pub(crate) fn cut_short(text: &str) -> String {
+    let text = text.trim_start();
+    match text.char_indices().nth(WORDS_MAX) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.trim_end().to_string(),
+    }
+}
+
+/// The same on one line: a card has no room for a text's own lines.
+fn one_line(text: &str) -> String {
+    cut_short(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where the message at the foot of a window `window` wide goes: from its right edge, and how wide
+/// it may be. `beside` is what stands at that edge (a panel; 0 for none). It goes beside it, or over
+/// it when too little would be left, and never past the window's border.
+pub(crate) fn toast_place(window: Pixels, beside: Pixels, scale: f32) -> (Pixels, Pixels) {
+    let (edge, most) = (px(TOAST_EDGE * scale), px(TOAST_WIDTH * scale));
+    let left = window - beside - edge * 2.;
+    if beside > px(0.) && left >= px(TOAST_LEAST * scale) { (beside + edge, left.min(most)) } else { (edge, (window - edge * 2.).min(most)) }
 }
 
 /// A notification in a window of its own, which goes by itself at the notification's time.
@@ -745,5 +786,32 @@ mod tests {
         assert_eq!(places(screen(1032.), 1.3), 4);
         assert_eq!(places(screen(569.), 1.3), 3, "a 1080p screen at 175 %");
         assert_eq!(places(screen(100.), 1.), 1, "one is always shown");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_a_short_one_is_kept() {
+        assert_eq!(cut_short("  The film is ready.\nPlay it.\n"), "The film is ready.\nPlay it.");
+        let edge = "é".repeat(WORDS_MAX);
+        assert_eq!(cut_short(&edge), edge);
+        let cut = cut_short(&"é".repeat(1_000_000));
+        assert_eq!((cut.chars().count(), cut.chars().last()), (WORDS_MAX + 1, Some('…')));
+        assert_eq!(cut_short(&format!("{} {}", "a".repeat(WORDS_MAX - 1), "b".repeat(9))), format!("{}…", "a".repeat(WORDS_MAX - 1)), "no space before the mark");
+        assert_eq!(one_line(" Two\n\n  lines\tand a tab "), "Two lines and a tab");
+    }
+
+    #[test]
+    fn a_message_never_leaves_the_window() {
+        for scale in [0.9, 1., 1.3] {
+            for window in [300., 900., 1440., 3000.] {
+                for beside in [0., 330., 428. * scale, 700., 2000.] {
+                    let (right, width) = toast_place(px(window), px(beside), scale);
+                    assert!(width > px(0.) && width <= px(TOAST_WIDTH * scale), "{width:?}");
+                    assert!(right >= px(TOAST_EDGE * scale) && right + width <= px(window - TOAST_EDGE * scale + 0.01), "{window} {beside} {scale}: {right:?} {width:?}");
+                }
+            }
+        }
+        // Beside the open chat panel in the smallest window; over a panel that leaves no room.
+        assert_eq!(toast_place(px(900.), px(412.), 1.), (px(428.), px(420.)));
+        assert_eq!(toast_place(px(900.), px(700.), 1.), (px(16.), px(420.)));
     }
 }
