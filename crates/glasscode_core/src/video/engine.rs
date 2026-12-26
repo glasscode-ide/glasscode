@@ -380,6 +380,9 @@ pub enum Ffmpeg {
     Ready(PathBuf),
     /// None here writes H.264: [`fetch_ffmpeg`] gets one.
     Needs,
+    /// None here writes H.264, and there is none to fetch for this kind of computer (Windows on ARM):
+    /// the person installs one.
+    Nowhere,
 }
 
 /// The person's own ffmpeg when it can write H.264, else the one Glasscode fetched.
@@ -389,7 +392,7 @@ pub fn ffmpeg(root: &Path, env: &HashMap<String, String>) -> Ffmpeg {
 
 fn ffmpeg_of(pin: Option<&FfmpegPin>, root: &Path, env: &HashMap<String, String>) -> Ffmpeg {
     let fetched = pin.and_then(|pin| fetched(pin, root));
-    on_path(env).into_iter().chain(fetched).find(|program| writes_h264(program, env)).map_or(Ffmpeg::Needs, Ffmpeg::Ready)
+    on_path(env).into_iter().chain(fetched).find(|program| writes_h264(program, env)).map_or(if pin.is_some() { Ffmpeg::Needs } else { Ffmpeg::Nowhere }, Ffmpeg::Ready)
 }
 
 /// The pinned ffmpeg in the Glasscode folder `root`. One of another pin is not run any more.
@@ -744,7 +747,7 @@ mod tests {
         assert_eq!(unpacked(&stand_in), 1);
         let next = FfmpegPin { name: "that-one", ..pin };
         assert_eq!(ffmpeg_of(Some(&next), root.path(), &stand_in.env), Ffmpeg::Needs);
-        assert_eq!(ffmpeg_of(None, root.path(), &stand_in.env), Ffmpeg::Needs);
+        assert_eq!(ffmpeg_of(None, root.path(), &stand_in.env), Ffmpeg::Nowhere);
     }
 
     /// What is not the pinned file never runs, and is not unpacked either.

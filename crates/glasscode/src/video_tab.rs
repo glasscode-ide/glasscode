@@ -65,11 +65,31 @@ const PIXELS: u32 = 1600;
 enum InHand {
     #[default]
     None,
-    /// Make was pressed, and its session is not there yet. `full` is how far its meter came.
-    Starting { job: Arc<Job>, progress: Option<Progress>, full: f32 },
+    /// Make was pressed, and its session is not there yet. `full` is how far its meter came, and
+    /// `pull_request` the one it is about.
+    Starting { job: Arc<Job>, progress: Option<Progress>, full: f32, pull_request: Option<u64> },
     NotStarted(String),
     /// The film that this session makes, or made: it may be closed.
     Session(String),
+}
+
+impl InHand {
+    /// A film that `video.make` is asked for with `arguments`.
+    fn starting(job: Arc<Job>, arguments: &Value) -> InHand {
+        InHand::Starting { job, progress: None, full: 0., pull_request: arguments["pr"].as_u64() }
+    }
+
+    /// Whether the film of this pull request starts already, whichever button asked for it.
+    fn starts_pull_request(&self, number: u64) -> bool {
+        matches!(self, InHand::Starting { pull_request, .. } if *pull_request == Some(number))
+    }
+
+    /// Another film takes its place: one that only starts is not made any more.
+    fn give_way(&self) {
+        if let InHand::Starting { job, .. } = self {
+            job.cancel();
+        }
+    }
 }
 
 /// The field whose list is open.
@@ -355,8 +375,9 @@ impl Workspace {
             Act::Stop => self.film_stop(worktree),
             Act::GetNode => crate::center::open_url(NODE_PAGE, cx),
             Act::SkipKey => {
-                self.state.film_defaults.voice = Reader::System;
-                self.save();
+                if skip_key(&mut tab.voice, &mut self.state.film_defaults.voice) {
+                    self.save();
+                }
             }
             Act::SeeIt => {
                 if let Some(id) = tab.film_session().map(str::to_string) {
@@ -459,7 +480,7 @@ impl Workspace {
         let there = self.state.sessions.iter().rev().find(|session| session.film.as_ref().is_some_and(|film| film.subject.kind == SubjectKind::PullRequest && film.subject.reference.eq_ignore_ascii_case(&reference))).map(|session| session.id.clone());
         self.film_tab_show(project, &worktree, session.clone(), window, cx);
         let Some(tab) = self.film_tabs.get_mut(&worktree) else { return };
-        let starting = matches!(tab.film, InHand::Starting { .. }) && tab.explain == Explain::PullRequest && tab.pull_request == Some(number);
+        let starting = tab.film.starts_pull_request(number);
         tab.explain(Explain::PullRequest, cx);
         tab.pull_request = Some(number);
         if session.is_some() {
@@ -671,7 +692,7 @@ impl Workspace {
     fn film_make(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.film_tabs.get(worktree) else { return };
         // Make is grey then; Ctrl+Enter in the text comes here all the same.
-        if matches!(tab.film, InHand::Starting { .. }) || tab.ground.as_ref().is_some_and(|ground| ground.needs.node.is_some()) {
+        if matches!(tab.film, InHand::Starting { .. }) || tab.ground.as_ref().is_some_and(|ground| ground.needs.first().is_some()) {
             return;
         }
         let words = tab.words.read(cx).text();
@@ -680,14 +701,16 @@ impl Workspace {
 
     /// Start a film session with `video.make`, as the person who stands in `worktree`.
     fn film_start(&mut self, worktree: &Path, arguments: Value, window: &mut Window, cx: &mut Context<Self>) {
+        let job = Job::new();
+        let starting = InHand::starting(job.clone(), &arguments);
         let op = match ops::typed("video.make", arguments) {
             Ok(op) => op,
             Err(error) => return self.show_toast(error.text, cx),
         };
         let Some(tab) = self.film_tabs.get_mut(worktree) else { return };
         // The tab has the job, so it can say how far it is and stop it.
-        let job = Job::new();
-        tab.take(InHand::Starting { job: job.clone(), progress: None, full: 0. });
+        tab.film.give_way();
+        tab.take(starting);
         let turn = tab.turn;
         let place = worktree.to_path_buf();
         let done = move |ws: &mut Workspace, reply: &Reply| {
@@ -708,7 +731,7 @@ impl Workspace {
                 cx.background_executor().timer(LOOK).await;
                 let going = this.update(cx, |ws, cx| {
                     let Some(tab) = ws.film_tabs.get_mut(&worktree) else { return false };
-                    if tab.turn == turn && let InHand::Starting { job, progress, full } = &mut tab.film {
+                    if tab.turn == turn && let InHand::Starting { job, progress, full, .. } = &mut tab.film {
                         let now = job.progress();
                         if now != *progress {
                             *full = now.as_ref().map_or(*full, |now| full.max(tab::done(now)));
@@ -1051,6 +1074,17 @@ fn starts(asked: Duration, ended: Option<Duration>) -> bool {
     asked < STARTS && ended.is_none_or(|ended| ended > asked)
 }
 
+/// "Skip, use this computer's voice". Gemini that was picked for this film gives way for this film
+/// only; else Settings say Gemini, and say this computer's voice from now on. True: they changed.
+fn skip_key(own: &mut Option<Reader>, default: &mut Reader) -> bool {
+    if own.is_some() {
+        *own = Some(Reader::System).filter(|reader| *reader != *default);
+        return false;
+    }
+    *default = Reader::System;
+    true
+}
+
 fn agent_word(agent: AgentKind) -> &'static str {
     if agent == AgentKind::Codex { "codex" } else { "claude" }
 }
@@ -1207,10 +1241,10 @@ impl Workspace {
             .child(self.film_named("Voice", self.film_field(tab, Field::Voice, reader.label(), voices, cx)))
             // With one agent there is nothing to pick.
             .children(agents.map(|agents| self.film_named("Agent", self.film_field(tab, Field::Agent, agent.name(), agents, cx))));
-        let no_node = tab.ground.as_ref().is_some_and(|ground| ground.needs.node.is_some());
+        let installs = tab.ground.as_ref().is_some_and(|ground| ground.needs.first().is_some());
         let make = if matches!(stage, Stage::SettingUp(_)) {
             ui::disabled_button("film-make", "Starting…")
-        } else if no_node {
+        } else if installs {
             ui::disabled_button("film-make", "Make")
         } else {
             does(ui::primary_button("film-make", "Make"), &tab.worktree, Act::Make, cx)
@@ -1374,11 +1408,14 @@ impl Workspace {
     fn film_below(&self, tab: &FilmTab, stage: &Stage, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
         let needs = tab.ground.as_ref().map(|ground| &ground.needs);
         let mut out: Vec<AnyElement> = Vec::new();
-        // Without Node.js nothing can be made, and nothing else matters before that.
-        let node = needs.and_then(|needs| needs.node.clone()).filter(|_| matches!(stage, Stage::Nothing | Stage::NotStarted(_)));
-        if let Some(words) = node {
-            out.push(div().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(words).into_any_element());
-            out.push(div().flex().child(does(ui::button("film-node", "Get Node.js"), &tab.worktree, Act::GetNode, cx)).into_any_element());
+        // Without Node.js nothing can be made, and nothing else matters before that. So it is with an
+        // ffmpeg where there is none to fetch.
+        let first = needs.filter(|_| matches!(stage, Stage::Nothing | Stage::NotStarted(_)));
+        if let Some(words) = first.and_then(Needs::first) {
+            out.push(div().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(words.to_string()).into_any_element());
+            if first.is_some_and(|needs| needs.node.is_some()) {
+                out.push(div().flex().child(does(ui::button("film-node", "Get Node.js"), &tab.worktree, Act::GetNode, cx)).into_any_element());
+            }
             return Some(out);
         }
         if *stage == Stage::Nothing {
@@ -1613,13 +1650,13 @@ pub(crate) mod hook {
             let ground = |needs: Needs| Some(Ground { needs, stays_here: false });
             match state {
                 "voices" => tab.list = Some(Field::Voice),
-                "node" => tab.ground = ground(Needs { node: Some(glasscode_core::video::make::node_words(None)), engine: true, ffmpeg: true }),
-                "setup" => (tab.ground, tab.voice) = (ground(Needs { node: None, engine: true, ffmpeg: true }), Some(Reader::System)),
+                "node" => tab.ground = ground(Needs { node: Some(glasscode_core::video::make::node_words(None)), engine: true, ffmpeg: true, ..Needs::default() }),
+                "setup" => (tab.ground, tab.voice) = (ground(Needs { engine: true, ffmpeg: true, ..Needs::default() }), Some(Reader::System)),
                 "key" => tab.ground = ground(Needs::default()),
                 "starting" => {
                     let job = said(2, "fetching the film engine, 40%");
                     let progress = job.progress();
-                    tab.take(InHand::Starting { job, progress, full: 0. });
+                    tab.take(InHand::Starting { job, progress, full: 0., pull_request: None });
                 }
                 "refused" => tab.take(InHand::NotStarted("There is no Claude account yet. Add one in Settings › Accounts.".into())),
                 "missed" => {
@@ -1772,6 +1809,42 @@ mod tests {
         assert!(starts(seconds(5), None) && !starts(seconds(60), None));
         assert!(starts(seconds(5), Some(seconds(300))), "a turn before the person asked");
         assert!(!starts(seconds(30), Some(seconds(2))), "its turn ended since: it does not start any more");
+    }
+
+    /// Make on "This pull request", then ▶ on that pull request's page: one film. And a film that
+    /// takes the place of one that starts ends that one.
+    #[test]
+    fn a_pull_requests_film_starts_once() {
+        let arguments = |explain: Explain| Asking { explain, words: "the cache", session: Some("s-1"), since_ms: None, pull_request: Some(42), project: "p", length: Length::Quick, narrator: Narrator::Noir, voice: None, agent: "codex", storyboard_first: false }.arguments().unwrap();
+        let job = Job::new();
+        let starting = InHand::starting(job.clone(), &arguments(Explain::PullRequest));
+        assert!(starting.starts_pull_request(42) && !starting.starts_pull_request(7));
+        assert!(!InHand::starting(Job::new(), &arguments(Explain::Topic)).starts_pull_request(42), "a topic, on the branch of that pull request");
+        assert!(!InHand::Session("film-1".into()).starts_pull_request(42));
+        starting.give_way();
+        assert!(job.cancelled());
+    }
+
+    #[test]
+    fn skipping_the_key_changes_what_said_gemini() {
+        let skip = |mut own: Option<Reader>, mut default: Reader| {
+            let saved = skip_key(&mut own, &mut default);
+            (own, default, saved)
+        };
+        assert_eq!(skip(None, Reader::Gemini), (None, Reader::System, true));
+        // It was picked for this film: Settings said something else, and still do.
+        assert_eq!(skip(Some(Reader::Gemini), Reader::None), (Some(Reader::System), Reader::None, false));
+        assert_eq!(skip(Some(Reader::Gemini), Reader::System), (None, Reader::System, false));
+    }
+
+    /// The person was told of the film, and the terminal was stopped before its turn ended: that turn's
+    /// end is never told, so the next one's must be.
+    #[test]
+    fn a_stopped_terminal_takes_along_that_its_film_was_told() {
+        let source = include_str!("workspace.rs");
+        let stop = &source[source.find("    pub fn stop_terminal(").unwrap()..];
+        let stop = &stop[..stop.find("\n    }\n").unwrap()];
+        assert!(stop.contains("self.finishes.forget(session_id);") && stop.contains("self.film_not_told(session_id);"), "{stop}");
     }
 
     #[test]

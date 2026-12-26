@@ -207,6 +207,11 @@ pub fn node_words(have: Option<engine::Version>) -> String {
     format!("Films need Node.js {major}.{minor} or newer (found {found}). Install it from nodejs.org, then restart Glasscode.")
 }
 
+/// What the person does where there is no ffmpeg to fetch.
+pub fn ffmpeg_words() -> &'static str {
+    "Films need an ffmpeg that writes H.264, and there is none to fetch for this kind of computer. Install ffmpeg, then restart Glasscode."
+}
+
 /// The engine, for a command that only looks: nothing is fetched for it.
 pub fn look(root: &Path, env: &HashMap<String, String>) -> Result<Engine, String> {
     Engine::open_to_look(root, env).map_err(|needs| match needs {
@@ -218,12 +223,19 @@ pub fn look(root: &Path, env: &HashMap<String, String>) -> Result<Engine, String
 /// The engine, fetched when it is missing, with an ffmpeg when it is `to_film`. `say` gets what is
 /// going on.
 pub(super) fn ready(root: &Path, env: &HashMap<String, String>, to_film: bool, job: Option<&Job>, say: &mut dyn FnMut(String)) -> Result<Engine, Unmade> {
+    ready_with(&|| engine::ffmpeg(root, env), root, env, to_film, job, say)
+}
+
+/// [`ready`], with the ffmpeg this computer has.
+fn ready_with(ffmpeg: &dyn Fn() -> engine::Ffmpeg, root: &Path, env: &HashMap<String, String>, to_film: bool, job: Option<&Job>, say: &mut dyn FnMut(String)) -> Result<Engine, Unmade> {
     let open = || if to_film { Engine::open(root, env) } else { Engine::open_to_look(root, env) };
     // The engine, then ffmpeg, then both are there.
     for _ in 0..2 {
         match open() {
             Ok(engine) => return Ok(engine),
             Err(Needs::Node { have }) => return Err(Unmade::Other(node_words(have))),
+            // Said before the engine is fetched: it could not film here.
+            Err(Needs::Engine | Needs::Ffmpeg) if to_film && ffmpeg() == engine::Ffmpeg::Nowhere => return Err(Unmade::Other(ffmpeg_words().into())),
             Err(Needs::Engine) => {
                 say("fetching the film engine".into());
                 engine::fetch(root, env, job, &mut |fetching| {
@@ -623,6 +635,15 @@ mod tests {
         assert_eq!(picture[picture.len() - 2..], [json!("--at"), json!("32.52")], "the middle of the film");
         assert!(calls.iter().any(|args| args[1] == "render" && args[8] == "--cwd" && args[9] == json!(set.worktree())), "{calls:?}");
         assert!(set.stand_in.calls().iter().all(|call| call["env"].get("GEMINI_API_KEY").is_none()));
+    }
+
+    /// Windows on ARM: nobody waits for the engine to hear that no film can be made.
+    #[test]
+    fn a_computer_without_an_ffmpeg_to_fetch_hears_it_first() {
+        let (stand_in, root) = (StandIn::new(), tempfile::tempdir().unwrap());
+        let ready = || ready_with(&|| engine::Ffmpeg::Nowhere, root.path(), &stand_in.env, true, None, &mut |text| panic!("{text}"));
+        assert!(matches!(ready(), Err(Unmade::Other(why)) if why == ffmpeg_words()));
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0, "nothing is fetched");
     }
 
     #[test]

@@ -42,6 +42,10 @@ pub fn told(person: bool, reply: Reply) -> Reply {
 /// `video check`: what a film needs, there or not. Nothing is fetched, and no key is shown: only
 /// whether it `has_key`.
 pub fn check(root: &Path, env: &HashMap<String, String>, has_key: bool) -> Reply {
+    check_with(engine::ffmpeg(root, env), root, env, has_key)
+}
+
+fn check_with(ffmpeg: Ffmpeg, root: &Path, env: &HashMap<String, String>, has_key: bool) -> Reply {
     let engine::Version(major, minor, _) = engine::OLDEST_NODE;
     let install = format!("films need {major}.{minor} or newer. Install it from nodejs.org, then restart Glasscode");
     let (node_words, node) = match engine::node(env) {
@@ -55,9 +59,10 @@ pub fn check(root: &Path, env: &HashMap<String, String>, has_key: bool) -> Reply
         State::Other(tag) => (format!("Film engine: {tag} is here, and this Glasscode uses {wanted}; the next film fetches it."), json!({ "state": "other", "version": tag, "wanted": wanted })),
         State::Missing => (format!("Film engine: not here yet; the first film fetches {wanted}, once."), json!({ "state": "missing", "wanted": wanted })),
     };
-    let (ffmpeg_words, ffmpeg) = match engine::ffmpeg(root, env) {
+    let (ffmpeg_words, ffmpeg) = match ffmpeg {
         Ffmpeg::Ready(_) => ("ffmpeg: ready.", "ready"),
         Ffmpeg::Needs => ("ffmpeg: none here writes H.264; the first film fetches one, once, about 30 MB.", "needs"),
+        Ffmpeg::Nowhere => ("ffmpeg: none here writes H.264, and there is none to fetch for this kind of computer. Install ffmpeg, then restart Glasscode.", "missing"),
     };
     let ready = node["state"] == "ready" && engine["state"] == "ready" && ffmpeg == "ready";
     let key = if has_key { "set" } else { "not set" };
@@ -273,6 +278,10 @@ mod tests {
             "Node.js: 22.20.0, ready.\nFilm engine: not here yet; the first film fetches v0.8.0, once.\nffmpeg: none here writes H.264; the first film fetches one, once, about 30 MB.\nGemini key: not set."
         );
         assert_eq!(data, json!({ "ready": false, "node": { "state": "ready", "version": "22.20.0" }, "engine": { "state": "missing", "wanted": "v0.8.0" }, "ffmpeg": "needs", "key": "not set" }));
+        // Where there is none to fetch, nobody waits for one.
+        let (_, text, data) = parts(check_with(Ffmpeg::Nowhere, root.path(), &stand_in.env, false));
+        assert!(text.contains("\nffmpeg: none here writes H.264, and there is none to fetch for this kind of computer. Install ffmpeg, then restart Glasscode.\n"), "{text}");
+        assert_eq!((&data["ready"], &data["ffmpeg"]), (&json!(false), &json!("missing")));
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
 
         stand_in.set_up(root.path());

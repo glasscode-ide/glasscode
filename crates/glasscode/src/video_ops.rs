@@ -147,12 +147,16 @@ impl VideoState {
             (Some((id, replaced)), _) => {
                 self.ready.retain(|ready| !replaced.contains(ready));
                 self.ready.push(id.clone());
-                // One that was asked for meanwhile, and refused.
-                self.failed.remove(&making.storyboard);
+                // One that was asked for meanwhile, and refused; and the same film from another file of
+                // its folder. Another chapter that is not there still says why.
+                self.forget_failures(&making.storyboard, |failure| match (failure.chapter, making.chapter) {
+                    (Some(failed), Some(made)) => failed.number == made.number,
+                    _ => true,
+                });
             }
             // The person, or whoever asked for it, stopped it, or the person asks for a change
-            // first: nothing went wrong.
-            (None, Reply::Done { data, .. }) if data["status"] == "cancelled" || data["status"] == answers::NOT_RENDERED => {}
+            // first: nothing went wrong. A film that was refused because this one waited has that no more.
+            (None, Reply::Done { data, .. }) if data["status"] == "cancelled" || data["status"] == answers::NOT_RENDERED => self.forget_failures(&making.storyboard, |_| true),
             (None, Reply::Done { text, data, .. }) => {
                 // Without the words for the command line, when there are some.
                 let why = data["why"].as_str().unwrap_or(text).to_string();
@@ -160,6 +164,12 @@ impl VideoState {
             }
             (None, Reply::Waiting { .. }) => {}
         }
+    }
+
+    /// Why there is no film of the storyboards beside `storyboard` is said no more, for `those`.
+    fn forget_failures(&mut self, storyboard: &Path, those: impl Fn(&Failure) -> bool) {
+        let folder = storyboard.parent().unwrap_or(storyboard);
+        self.failed.retain(|failed, failure| paths::below(folder, failed).is_none() || !those(failure));
     }
 
     /// What Settings say now of who reads films. A film that waited for hours goes by this, and not
@@ -671,6 +681,48 @@ mod tests {
         assert!(state.failed.len() == 1 && !state.failed[&storyboard].try_system && state.failed[&storyboard].why.starts_with("A film of this session waits"));
         state.end(waits, Some(&made("d", &["b", "c"])), &Reply::ok("Film ready.", json!({})));
         assert!(state.failed.is_empty() && state.ready == ["d"]);
+    }
+
+    /// A failure is of the film, not of the file that was to be it.
+    #[test]
+    fn a_failure_goes_with_what_made_up_for_it() {
+        let mut state = VideoState::default();
+        let folder = Path::new("/wt/shop/.show-me-how/a-video");
+        let part = |number: u32| Some(Part { number, of: 3 });
+        let end = |state: &mut VideoState, file: &str, chapter: Option<Part>, film: Option<&(String, Vec<String>)>, reply: Reply| {
+            let number = state.begin(folder.join(file), Some("s-1".into()), Job::new());
+            state.making.last_mut().unwrap().chapter = chapter;
+            state.end(number, film, &reply);
+        };
+        let left = |state: &VideoState| state.failure(folder).map(|(storyboard, _)| storyboard.file_name().unwrap().to_string_lossy().into_owned());
+        let failed = || Reply::fail(1, "The disk is full.");
+        let ready = || Reply::ok("Film ready.", json!({}));
+
+        // The agent wrote the storyboard anew, under another name.
+        end(&mut state, "storyboard.json", None, None, failed());
+        end(&mut state, "storyboard-2.json", None, Some(&made("a", &[])), ready());
+        assert_eq!(left(&state), None);
+
+        // A chapter that is not there is not made up for by the next one, and is by itself.
+        end(&mut state, "storyboard-1.json", part(1), None, failed());
+        end(&mut state, "storyboard-2.json", part(2), Some(&made("b", &[])), ready());
+        assert_eq!(left(&state).as_deref(), Some("storyboard-1.json"));
+        end(&mut state, "again.json", part(1), Some(&made("c", &[])), ready());
+        assert_eq!(left(&state), None);
+
+        // One was refused because another waited, and that one is stopped, or is to be changed.
+        for reply in [Reply::Done { code: 1, text: "Cancelled.".into(), data: json!({ "status": "cancelled" }) }, answers::asked("shorter")] {
+            let waits = state.begin(folder.join("storyboard-1.json"), Some("s-1".into()), Job::new());
+            end(&mut state, "storyboard-2.json", None, None, Reply::fail(1, "A film of this session waits for its turn already."));
+            assert_eq!(left(&state).as_deref(), Some("storyboard-2.json"));
+            state.end(waits, None, &reply);
+            assert_eq!(left(&state), None);
+        }
+
+        // Another film's folder is its own.
+        state.failed.insert("/wt/shop/.show-me-how/another/storyboard.json".into(), Failure { why: "No.".into(), chapter: None, try_system: false });
+        end(&mut state, "storyboard.json", None, Some(&made("d", &[])), ready());
+        assert_eq!(state.failed.len(), 1);
     }
 
     /// A film session's folder is not cleaned while a film is made from it, by whoever.

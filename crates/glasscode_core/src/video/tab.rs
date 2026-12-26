@@ -350,6 +350,9 @@ pub fn copy_name(title: &str) -> String {
 pub struct Needs {
     /// What to do about a Node.js that is missing or too old. Nothing is made before that.
     pub node: Option<String>,
+    /// What to do about an ffmpeg that is missing and cannot be fetched: nothing is made before that
+    /// either.
+    pub own_ffmpeg: Option<&'static str>,
     pub engine: bool,
     pub ffmpeg: bool,
 }
@@ -361,7 +364,13 @@ impl Needs {
             engine::Node::TooOld(version) => Some(make::node_words(Some(version))),
             engine::Node::Missing => Some(make::node_words(None)),
         };
-        Needs { node, engine: !matches!(engine::state(root), engine::State::Ready(_)), ffmpeg: engine::ffmpeg(root, env) == engine::Ffmpeg::Needs }
+        let ffmpeg = engine::ffmpeg(root, env);
+        Needs { node, own_ffmpeg: (ffmpeg == engine::Ffmpeg::Nowhere).then(make::ffmpeg_words), engine: !matches!(engine::state(root), engine::State::Ready(_)), ffmpeg: ffmpeg == engine::Ffmpeg::Needs }
+    }
+
+    /// What the person installs before anything can be made, in words.
+    pub fn first(&self) -> Option<&str> {
+        self.node.as_deref().or(self.own_ffmpeg)
     }
 
     /// What the first film fetches, and from where.
@@ -694,10 +703,13 @@ mod tests {
 
     #[test]
     fn what_is_fetched_is_named_with_where_it_comes_from() {
-        let all = Needs { node: None, engine: true, ffmpeg: true }.fetches().unwrap();
+        let all = Needs { engine: true, ffmpeg: true, ..Needs::default() }.fetches().unwrap();
         assert!(all.contains("11 MB, from github.com/ShahriarBijoy/show-me-how,") && all.contains("from github.com/eugeneware/ffmpeg-static)"), "{all}");
         assert!(!Needs { ffmpeg: true, ..Needs::default() }.fetches().unwrap().contains("engine"));
-        assert_eq!(Needs::default().fetches(), None);
+        assert_eq!((Needs::default().fetches(), Needs::default().first()), (None, None));
+        // One at a time, in the order they are looked at.
+        let both = Needs { node: Some("Get Node.js.".into()), own_ffmpeg: Some("Get ffmpeg."), ..Needs::default() };
+        assert_eq!((both.first(), Needs { node: None, ..both.clone() }.first()), (Some("Get Node.js."), Some("Get ffmpeg.")));
     }
 
     fn film(id: &str, film_session: &str) -> Film {

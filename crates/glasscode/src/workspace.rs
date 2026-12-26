@@ -1352,6 +1352,8 @@ impl Workspace {
         self.tails.remove(session_id);
         self.activity.remove(session_id);
         self.finishes.forget(session_id);
+        // A turn that was cut off ends without a word: the next one's end is news again.
+        self.film_not_told(session_id);
         self.rollouts.remove(session_id);
         if crate::platform::chat_status_fixes() {
             self.hooked.remove(session_id);
