@@ -552,16 +552,26 @@ impl WindowsWindow {
             draw_coordinator,
             parent_hwnd,
         };
+        // Glasscode: a pop-up is made on its display, at its size. `CW_USEDEFAULT` is the monitor the
+        // program was started from. When that one has another DPI, `SetWindowPlacement` below moves
+        // the window over to `display`, and `WM_DPICHANGED` scales the size it has just been given.
+        let (x, y, width, height) = if params.kind == WindowKind::PopUp {
+            let origin = display.physical_bounds().origin;
+            let size = params.bounds.to_device_pixels(display.scale_factor()).size;
+            (origin.x.0, origin.y.0, size.width.0, size.height.0)
+        } else {
+            (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT)
+        };
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                x,
+                y,
+                width,
+                height,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
