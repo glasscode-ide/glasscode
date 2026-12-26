@@ -143,7 +143,7 @@ pub struct Workspace {
     rollouts: HashMap<String, RolloutTail>,
     /// Claude sessions whose hooks have reported since their launch (`platform::chat_status_fixes`).
     hooked: HashSet<String>,
-    /// Claude sessions that wait on a question before Claude starts: their NeedsInput is ours.
+    /// Sessions that wait on a question before their agent starts: their NeedsInput is ours.
     startup_waits: HashSet<String>,
     launched_at: HashMap<String, SystemTime>,
     /// Sessions whose agent ended while its terminal stays open: its exit status (none: a signal).
@@ -1844,6 +1844,7 @@ impl Workspace {
         }
         if crate::platform::chat_status_fixes() {
             redraw |= self.claude_start_tick(cx);
+            redraw |= self.codex_start_tick(cx);
         }
         // Work that starts again with no hook, and the finishes whose report is due.
         redraw |= self.finish_tick(cx);
@@ -1881,7 +1882,7 @@ impl Workspace {
         for id in ids {
             let (running, asking) = self.terminals.get(&id).map(|t| {
                 let t = t.read(cx);
-                (t.exit_code.is_none(), glasscode_core::prompt::parse(&t.text_tail(60)).is_some())
+                (t.exit_code.is_none(), glasscode_core::prompt::codex_asks(&t.text_tail(60)))
             }).unwrap_or_default();
             let Some(rollout) = self.rollouts.get_mut(&id) else { continue };
             rollout.poll();
@@ -1929,26 +1930,58 @@ impl Workspace {
             };
             let since_launch = self.launched_at.get(&id).and_then(|at| at.elapsed().ok()).unwrap_or_default();
             let waits = agents::ClaudeStart { since_launch, running, hooked: false, screen_drawn: drawn, message_box, waiting: self.startup_waits.contains(&id) }.waits();
-            // Once each time: the "needs you" notification too.
-            if waits && self.startup_waits.insert(id.clone()) {
-                if self.state.active_session.as_deref() != Some(id.as_str()) {
-                    self.attention.insert(id.clone());
-                }
-                let previous = self.activity.insert(id.clone(), AgentActivity::NeedsInput);
-                self.activity_changed(&id, previous, AgentActivity::NeedsInput, cx);
-                changed = true;
-            } else if !waits && self.startup_waits.remove(&id) {
-                // Started with hooks that do not report, or gone: no activity, as before.
-                if self.activity.get(&id) == Some(&AgentActivity::NeedsInput) {
-                    self.activity.remove(&id);
-                }
-                changed = true;
-            }
+            changed |= self.set_startup_wait(&id, waits, cx);
         }
         changed
     }
 
-    /// The session's Claude waits on a question before it starts (see `claude_start_tick`).
+    /// A Codex session that asks before its conversation starts (trust this folder, new hooks)
+    /// needs the person too: no conversation file tells of it yet. True when one changed.
+    fn codex_start_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let starting: Vec<(String, bool)> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.agent == AgentKind::Codex)
+            .map(|s| (s.id.clone(), s.agent_session_id.is_none()))
+            .filter(|(id, starting)| *starting || self.startup_waits.contains(id))
+            .collect();
+        for (id, starting) in starting {
+            let Some(asks) = self.terminals.get(&id).map(|terminal| {
+                let t = terminal.read(cx);
+                t.exit_code.is_none() && glasscode_core::prompt::codex_asks(&t.text_tail(60))
+            }) else {
+                continue;
+            };
+            changed |= self.set_startup_wait(&id, starting && asks, cx);
+        }
+        changed
+    }
+
+    /// The session `waits` on a question before its agent starts, or no longer. True: that is new.
+    fn set_startup_wait(&mut self, id: &str, waits: bool, cx: &mut Context<Self>) -> bool {
+        // Once each time: the "needs you" notification too.
+        if waits && self.startup_waits.insert(id.to_string()) {
+            if self.state.active_session.as_deref() != Some(id) {
+                self.attention.insert(id.to_string());
+            }
+            let previous = self.activity.insert(id.to_string(), AgentActivity::NeedsInput);
+            self.activity_changed(id, previous, AgentActivity::NeedsInput, cx);
+            return true;
+        }
+        if waits || !self.startup_waits.remove(id) {
+            return false;
+        }
+        // Started with hooks that do not report, or gone: no activity, as before.
+        if self.activity.get(id) == Some(&AgentActivity::NeedsInput) {
+            self.activity.remove(id);
+        }
+        true
+    }
+
+    /// The session's agent waits on a question before it starts (see `claude_start_tick`,
+    /// `codex_start_tick`).
     pub(crate) fn waits_to_start(&self, id: &str) -> bool {
         crate::platform::chat_status_fixes() && self.startup_waits.contains(id)
     }

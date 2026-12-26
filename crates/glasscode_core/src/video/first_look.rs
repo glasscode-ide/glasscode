@@ -11,6 +11,10 @@ use std::time::{Duration, Instant};
 
 use crate::ops::job::Job;
 
+/// What a render says while it waits. Whoever follows it (`cli::follow`) stops there: the person may
+/// take a day.
+pub const WAITS: &str = "waiting for the person to look at the storyboard";
+
 /// How often the wait looks whether the person said something.
 const LOOK: Duration = Duration::from_millis(250);
 /// How often it says that its files are still in use.

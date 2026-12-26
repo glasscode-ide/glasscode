@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::films::{self, Chapter, Film, Films, Length, Subject, SubjectKind};
-use super::first_look::{FirstLook, Said, Shown};
+use super::first_look::{FirstLook, Said, Shown, WAITS};
 use super::work::{self, Work};
 use super::voice::Chooser;
 use super::{Engine, Failure, Needs, Preview, Take, Tts, engine};
@@ -346,7 +346,7 @@ fn shown(order: &Order, look: &FirstLook, job: &Job) -> Result<Work, Unmade> {
     let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.sheet(), cwd: order.source.cwd(&engine), tts: &order.to_look };
     let drawn = engine.preview(&take, &[], Some(job)).map_err(|failure| work.own_failure(failure))?;
     work.hand_out_sheet()?;
-    job.step(1, STEPS, "waiting for the person to look at the storyboard");
+    job.step(1, STEPS, WAITS);
     match look.wait(Shown { seconds: drawn.seconds, sheet: work.sheet() }, job, || work.keep()) {
         Some(Said::Render) => Ok(work),
         Some(Said::Change(words)) => Err(Unmade::Asked(words)),

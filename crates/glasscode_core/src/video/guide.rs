@@ -10,6 +10,8 @@ pub const STEPS: &str = "\
 
 You write a storyboard, one JSON file. Glasscode draws it, reads it aloud and keeps the film. Run only the `glasscode video` commands below: they start the engine for you. `<storyboard>` is the path of your JSON file. It must lie in `.show-me-how/` of your worktree, in a folder of its own.
 
+This guide is long, and some shells leave out the middle of a long answer. If yours says that it shortened this one, run `glasscode video guide` again with its output sent to a file in that folder, guide.md, and read the file in two or three parts, before you write anything: what a storyboard can hold is in the middle.
+
 1. Read the brief. Write down the one sentence a viewer must repeat, three to six facts each with the file, line or commit that proves it, the physical metaphor, and the gotcha. Nothing goes in the script that is not on that list.
 2. Write the storyboard, with `\"length\"` as given, in seconds.
 3. Run `glasscode video lint <storyboard>` until it is clean.

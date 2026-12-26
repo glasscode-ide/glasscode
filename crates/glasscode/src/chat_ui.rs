@@ -557,7 +557,8 @@ impl Workspace {
     fn chat_attach(&mut self, id: &str, files: Vec<crate::terminal::files::Incoming>, cx: &mut Context<Self>) {
         let Some(terminal) = self.terminals.get(id).cloned() else { return };
         if self.waits_to_start(id) {
-            self.show_toast("Claude is asking a question before it starts. Open the Terminal view to answer it, then add the files.".to_string(), cx);
+            let agent = self.state.session(id).map_or("The agent", |session| session.agent.name());
+            self.show_toast(format!("{agent} is asking a question before it starts. Open the Terminal view to answer it, then add the files."), cx);
             return;
         }
         let count = files.len();

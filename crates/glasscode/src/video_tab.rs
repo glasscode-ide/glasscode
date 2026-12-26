@@ -24,7 +24,7 @@ use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::video::answers;
 use glasscode_core::video::catch_up::Missed;
 use glasscode_core::video::films::{CHAPTERS, Length, Part, SubjectKind};
-use glasscode_core::video::first_look::{Said, Shown};
+use glasscode_core::video::first_look::{Said, Shown, WAITS};
 use glasscode_core::video::shelf::{self, Shelved};
 use glasscode_core::video::start::Left;
 use glasscode_core::video::tab::{self, Agent, Asking, Explain, Facts, Kept, Needs, STEPS, Stage, Stamp};
@@ -1681,7 +1681,7 @@ pub(crate) mod hook {
                         }
                         "waiting" | "next" => {
                             let sheet = storyboard.with_file_name(SHEET);
-                            self.video.begin(storyboard, Some(SESSION.into()), said(1, "waiting for the person to look at the storyboard"));
+                            self.video.begin(storyboard, Some(SESSION.into()), said(1, WAITS));
                             self.activity.insert(SESSION.into(), AgentActivity::Idle);
                             let chapter = (state == "next").then_some(Part { number: 3, of: 3 });
                             self.video.making.iter_mut().for_each(|making| (making.waits, making.chapter) = (Some(Shown { seconds: 67., sheet: sheet.clone() }), chapter));
