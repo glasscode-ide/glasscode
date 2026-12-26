@@ -552,26 +552,26 @@ impl WindowsWindow {
             draw_coordinator,
             parent_hwnd,
         };
-        // Glasscode: a pop-up is made on its display, at its size. `CW_USEDEFAULT` is the monitor the
-        // program was started from. When that one has another DPI, `SetWindowPlacement` below moves
-        // the window over to `display`, and `WM_DPICHANGED` scales the size it has just been given.
-        let (x, y, width, height) = if params.kind == WindowKind::PopUp {
-            let origin = display.physical_bounds().origin;
-            let size = params.bounds.to_device_pixels(display.scale_factor()).size;
-            (origin.x.0, origin.y.0, size.width.0, size.height.0)
-        } else {
-            (CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT)
-        };
+        // Glasscode: a window is made on its display, whole, and only then put in its place there.
+        // `CW_USEDEFAULT` is the monitor the program was started from. When that one has another DPI,
+        // `SetWindowPlacement` below moves the window over to `display`, and `WM_DPICHANGED` scales
+        // the size it has just been given.
+        let made_at = display.physical_bounds();
+        let made_size = params
+            .bounds
+            .to_device_pixels(display.scale_factor())
+            .size
+            .min(&made_at.size);
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                x,
-                y,
-                width,
-                height,
+                made_at.origin.x.0,
+                made_at.origin.y.0,
+                made_size.width.0,
+                made_size.height.0,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -1612,6 +1612,8 @@ fn retrieve_window_placement(
     // monitor Windows picked by default, which can have a different DPI than `display`
     // and would otherwise throw off the physical position (e.g. leaving the window
     // partially off-screen when moved to a monitor with a different scale factor).
+    // Glasscode: `WindowsWindow::new` makes the window on `display` now, for the size's sake; the
+    // display's own scale factor is still the one that `bounds` is in.
     let bounds = bounds.to_device_pixels(display.scale_factor());
     placement.rcNormalPosition = calculate_window_rect(bounds, border_offset);
     Ok(placement)
