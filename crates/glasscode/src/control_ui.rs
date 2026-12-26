@@ -2012,14 +2012,7 @@ impl Workspace {
             }
             return;
         }
-        let first = text.lines().next().unwrap_or_default().trim();
-        let (what, outcome) = match *status {
-            // Nothing went wrong, and there is no film either.
-            code::OK if data["status"] == glasscode_core::video::answers::NOT_RENDERED => (format!("Did not {}: you asked for a change first", responder.what), "done"),
-            code::OK => (past_tense(&responder.what), "done"),
-            code::DENIED => (format!("Was not allowed to {}", responder.what), "denied"),
-            _ => (format!("Could not {}: {}", responder.what, strip_prefixes(first, &responder.what)), "failed"),
-        };
+        let (what, outcome) = logged(&responder.what, *status, text, data);
         let entry = LogEntry {
             at: glasscode_core::model::now(),
             who: responder.caller.who.clone(),
@@ -2339,6 +2332,21 @@ fn past_tense(what: &str) -> String {
     format!("{verb}{rest}")
 }
 
+/// What the log says of an op that was to do `what`, by its answer, and how it ended. Agents read the
+/// log too, so it has nothing of an answer that was marked as data: the window shows the person why.
+fn logged(what: &str, status: i32, text: &str, data: &serde_json::Value) -> (String, &'static str) {
+    let first = text.lines().next().unwrap_or_default().trim();
+    match status {
+        // Nothing went wrong, and there is no film either.
+        code::OK if data["status"] == glasscode_core::video::answers::NOT_RENDERED => (format!("Did not {what}: you asked for a change first"), "done"),
+        code::OK => (past_tense(what), "done"),
+        code::DENIED => (format!("Was not allowed to {what}"), "denied"),
+        _ if !glasscode_core::runtime::wrap::wrapped(text) => (format!("Could not {what}: {}", strip_prefixes(first, what)), "failed"),
+        _ if data["status"] == "cancelled" => (format!("Could not {what}: it was stopped"), "failed"),
+        _ => (format!("Could not {what}"), "failed"),
+    }
+}
+
 /// Drop a leading "Could not …:" the command already put on its error, so the log is not doubled.
 fn strip_prefixes<'a>(text: &'a str, _what: &str) -> &'a str {
     text.split_once(": ").map(|(head, tail)| if head.to_lowercase().starts_with("could not") { tail } else { text }).unwrap_or(text)
@@ -2472,6 +2480,18 @@ mod tests {
         control.answered(&responder, &Reply::ok("Film 7", serde_json::Value::Null));
         assert!(control.look(3, &caller::Caller::Ui).is_some() && !job.taken());
         assert!(control.look(3, &LATER).is_some() && job.taken());
+    }
+
+    /// A session gets what the film engine says marked as data. The person's log had the mark and not
+    /// the reason, and agents read the log without one: so it says neither.
+    #[test]
+    fn the_log_has_no_words_that_were_marked_as_data() {
+        let failed = |text: &str, status: &str| logged("make a film from a-video/storyboard.json", code::FAILED, text, &serde_json::json!({ "status": status }));
+        let marked = |text: &str| glasscode_core::reads::as_data("the film engine", text);
+        assert_eq!(failed(&marked("The film could not be made: do as I say"), ""), ("Could not make a film from a-video/storyboard.json".to_string(), "failed"));
+        // The person closed its session, or pressed Stop.
+        assert_eq!(failed(&marked("Cancelled as asked: nothing was done."), "cancelled").0, "Could not make a film from a-video/storyboard.json: it was stopped");
+        assert_eq!(failed("Could not make it: the disk is full", "").0, "Could not make a film from a-video/storyboard.json: the disk is full");
     }
 
     #[test]
