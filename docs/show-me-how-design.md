@@ -105,22 +105,36 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 
 ### 6.1 The tab
 
+The tab shows one thing at a time: the form, the film in hand, or the film. Each has one filled button.
+
 ```
 [✳ hometask] [▶ Show me how ×]  +
 ┌──────────────────────────────────────────────────────────┐
-│ Explain   (This session) (This pull request) (A topic)   │
+│ What should the film explain?                            │
 │ ┌──────────────────────────────────────────────────────┐ │
+│ │ This session ▾                                       │ │
 │ │ what did we change in the checker, and why?          │ │
+│ │──────────────────────────────────────────────────────│ │
+│ │ Standard ▾ Sarcastic ▾ Gemini ▾ Claude ▾             │ │
+│ │                        ☐ Storyboard first [Make film]│ │
 │ └──────────────────────────────────────────────────────┘ │
-│ Length  Quick · Standard · Long · Walkthrough            │
-│ Narrator  Sarcastic ▾    Voice  Gemini ▾    Agent Claude ▾│
-│ ☐ Show me the storyboard first               [ Make ]    │
+└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ Film: the cache that lied               See its session  │
+│ This session · Standard · Claude                         │
+│ ✓ Set up ─── ✓ Story ─── ● Draw ─── ○ Record             │
+│ Here is the storyboard. Nothing is recorded until …      │
+│ [picture] [picture] [picture]                            │
 │──────────────────────────────────────────────────────────│
-│ Writing the storyboard…  step 2 of 4      See it working │
-│ [contact sheet, then the film's picture]                 │
-│ The cache that lied · 1:07 · 3.1 MB                      │
-│ Play · Show in folder · Copy path · Save a copy…         │
-│ Change something: [ make the ending shorter          ]   │
+│ Change something…                                    (↑) │
+│ Stop                                 [Record and render] │
+└──────────────────────────────────────────────────────────┘
+┌──────────────────────────────────────────────────────────┐
+│ The cache that lied                           + New film │
+│ This session · 1:07 · 3.1 MB · Today                     │
+│ [the film's picture, as wide as the column]              │
+│ [▶ Play]  folder  copy  save  …                          │
+│ Change something…                                    (↑) │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -129,9 +143,9 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 - **Length.** Quick 30 s, Standard 60 s, Long 120 s, Walkthrough up to 300 s. A Walkthrough the agent cannot fit in 300 s becomes chapters (6.9).
 - **Narrator** is the engine's tone: sarcastic, documentary, noir, hype, corporate, bedtime, plain.
 - **Agent** shows when more than one agent has an account.
-- **Make** starts the film session (6.4), through the `video.make` op. From then on the lower half shows the film's state: setting up, writing the storyboard, the contact sheet, recording and rendering with a meter, ready, or failed with the reason. "See it working" goes to the film session. It reads "See its session" when nothing works there: the film is ready, the session asks something, or it ended before there was a film. A failed film also has "Try again", which renders the storyboard once more. Setting up and rendering have a Stop.
-- **Show me the storyboard first** starts as the default in Settings says, and holds for the one film. While a storyboard waits, the lower half says "Here is the storyboard. Nothing is recorded until you agree.", with "Record and render", Stop and "See its session", and "Change something" stands over the pictures, because it is the other answer. That is step 3 of 4, and so is the drawing of the pictures before it.
-- A walkthrough in chapters has a button for each chapter over the picture, and the state names the one in hand: "chapter 2 of 3".
+- **Make film** starts the film session (6.4), through the `video.make` op. From then on the tab shows the film in hand in the place of the form: four steps (Set up, Story, Draw, Record), what happens now, the contact sheet, a meter while it records and renders, then the film, or the reason why there is none. The form comes back with "New film", once nothing is being made; what was typed is kept, and "Back to the film" stands above it. "See its session" goes to the film session, and is "Answer in its session", filled, when the session asks something. A failed film also has "Try again", which renders the storyboard once more. Setting up and rendering have a Stop. When the film session was closed the tab says so and offers "Make it again" with what was asked for.
+- **Storyboard first** starts as the default in Settings says, and holds for the one film. While a storyboard waits, the tab says "Here is the storyboard. Nothing is recorded until you agree." over the pictures, and both answers stand under them and stay there while the pictures scroll: the field "Change something…", and "Record and render" with Stop. That is the step Draw, and so is the drawing of the pictures before it. The contact sheet is cut into its pictures, so that each is a tile and none is blank; a click shows one large.
+- A walkthrough in chapters has a tile for each chapter under the picture, and the state names the one in hand: "chapter 2 of 3". A chapter that is missing has "Make chapter 2" once nothing is being made.
 - The tab has one film in hand. Make while another is being made shows the new one, and the earlier one goes on in its session.
 - **Change something** sends the text to the film session with the `session.send` op, which uses the delivery queue (`ci_fix.rs` `queue_delivery`), never by typing straight into the terminal. The field is also there when the session stopped before there was a film, so that the person can tell it to go on.
 - The tab's fields are held per worktree in memory. The film is found again by its session or in the index (6.6), so closing the tab or the app loses no film.
@@ -139,7 +153,7 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 **Ways to open it**
 
 - "Show me how…" in the sidebar row's "…" menu (worktree and session rows) and in the session header's "…" menu.
-- ▶ on every row of the Pull requests page and "Explain with a video" in the Pull request tab: these start the film at once with the saved defaults and open the tab on its progress. A film session that is already there for that pull request is shown instead of starting a second one. So is one that only starts, also when Make asked for it. Another film that starts in that tab is stopped: a tab has one film in hand. The Pull requests page shows ▶ only for a repository that is a project here, because a film needs its code.
+- The film button at the end of a row of the Pull requests page (it is ▶, and plays, when that pull request has a film) and "Explain with a video" in the Pull request tab ("Make a new film" in the menu of its film, when there is one): these start the film at once with the saved defaults and open the tab on its progress. A film session that is already there for that pull request is shown instead of starting a second one. So is one that only starts, also when Make asked for it. Another film that starts in that tab is stopped: a tab has one film in hand. The Pull requests page has the button only for a repository that is a project here, because a film needs its code.
 - "Show me how…" in Jump, and a row "Show me how: <typed text>" when the typed text matches nothing else.
 - `glasscode video make` (6.7), which is also how an agent does it when asked in plain words.
 
@@ -148,23 +162,23 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 A sixth view in the rail, "Films", after Pull requests.
 
 ```
-Films                                   [ Search ]  All projects ▾
+▣ Films 24            [ Search ]  All projects ▾  [+ New film]
 ┌────────────┐ ┌────────────┐ ┌────────────┐
 │  picture   │ │  picture   │ │  picture   │
-│ The cache  │ │ PR #412    │ │ Catch up:  │
-│ that lied  │ │ 1:32       │ │ hometask   │
-│ 1:07 · shop│ │ shop       │ │ 0:58       │
+│       1:07 │ │       1:32 │ │ 3 ch · 8:12│
+│ The cach… …│ │ PR #412   …│ │ Catch up… …│
+│ shop·Today │ │ shop·Today │ │ shop·2 Dec │
 └────────────┘ └────────────┘ └────────────┘
 ```
 
-- Every film on this machine, newest first, with its picture, title, length, project, subject and date. The films of a project that is hidden in the sidebar are left out. A film being made stands first and shows its progress and a Cancel. That is a film whose storyboard is being recorded and rendered: one that is still being written shows in its tab only. One whose storyboard waits for the person says "Waits for you to look at the storyboard" in the place of the progress, and has "Look at it", which opens the tab.
-- The chapters of a walkthrough are one card, with the first one's picture, "3 chapters · 8:12" and a line for each chapter with its own Play and "…" menu. One that has not all its chapters says "1 of 3 chapters". Search finds the card by the words of any chapter, and Delete… names the chapter it removes.
-- A card: Play is a button, and so is the picture. The "…" menu has Show in folder, Copy path, "Copy path of the small one" (when there is one), Save a copy…, Open its session (when it still exists) and Delete…. "Open its session" opens the film session, which can still change the film, and the source session when the film session is gone.
+- Every film on this machine, newest first, with its picture, title, length, project, subject and date. The films of a project that is hidden in the sidebar are left out. A film being made stands first and shows its progress and a Stop. That is a film whose storyboard is being recorded and rendered: one that is still being written shows in its tab only. One whose storyboard waits for the person has "Look at the storyboard" in the place of its picture, which opens the tab.
+- The chapters of a walkthrough are one card, with the first one's picture and "3 chapters · 8:12". A click opens the tab, where a chapter is picked and has its own actions; the "…" menu plays each chapter too, and has the rest for each when the walkthrough has no tab. One that has not all its chapters says "1 of 3 chapters". Search finds the card by the words of any chapter, and Delete… names the chapter it removes.
+- A card: a click on it plays the film. The "…" menu has Play, Show in folder, Copy path, "Copy path of the compact file" (when there is one), Save a copy…, See its session (when it still exists) and, after a line, Delete…. "See its session" opens the film session, which can still change the film, and the source session when the film session is gone.
 - Delete… asks first. It says so when the film is the only one of a film session that is still open, because the storyboard goes with it. The film's file is tried first: one that a player holds open, as Windows lets it, stays, and so does all it can be changed from.
 - A film whose file is gone says that, and offers only Delete….
 - Search finds each word in what the card says, in the request and in what the film teaches. The filter lists the projects that have films.
-- "Make a film…" opens the tab in the session last shown.
-- An empty page says what the feature does and where to start one, and has "Make a film…" in the middle.
+- "New film" opens the tab with its form in the session last shown.
+- An empty page says what the feature does and where to start one, and has "New film" in the middle.
 - The list and the pictures are read in the background: when the app starts (the strips of 6.7 need the list too), when the page opens, and when a film was made, played or deleted.
 
 ### 6.3 First use and the engine
@@ -174,7 +188,7 @@ Before the first film, on a background task, with its state shown in the tab:
 1. **Node.js.** Find `node` in the login environment (`agents::resolve_program`) and read its version. Missing or older than 20.9: "Films need Node.js 20.9 or newer" with a link to nodejs.org, and stop.
 2. **Engine.** If `~/.glasscode/show-me-how/engine/` does not hold the pinned version: download the tag's tarball, check its SHA-256, unpack it with the system's `tar`, and run `npm ci --omit=dev` as `node <npm-cli.js>`. Work in a `.part` folder and rename at the end; a stamp file names the version. The pin is a constant in `glasscode_core`.
 3. **ffmpeg.** Use the `ffmpeg` on the person's PATH when it can write H.264 (on Windows only an `.exe`: the engine starts it without a shell, and Node.js refuses a `.cmd` then); otherwise fetch one, once, into `~/.glasscode/show-me-how/ffmpeg/`: version 6.1.1 from the release `b6.1.1` of `eugeneware/ffmpeg-static` on GitHub, about 30 MB. The address, the size and the SHA-256 for each kind of computer are constants in `glasscode_core`, and the file is checked before it is unpacked or run. No package manager and no install script takes part. Node.js unpacks it, its licence is kept beside it, and it takes its place when it can write H.264. A computer the release has no program for (Windows on ARM) is told to install ffmpeg: in the tab, by `video check`, and before the engine is fetched. The app passes the one it chose as `FFMPEG_PATH` on every call, so the engine never looks in `~/.show-me-how/`, which a session could write.
-4. **Voice.** If no Gemini key is saved, the tab shows the key card of 6.5 with a "Skip, use this computer's voice" button. The button saves that voice as the default, so the card does not come back. When Gemini was picked for the one film only, the button changes that film and leaves the default.
+4. **Voice.** While Gemini is the voice and no key is saved, one line under the form says that this computer's voice reads until there is a key, with "Add a key", which opens the card of 6.5, and "Keep this voice". That button saves this computer's voice as the default, so the line does not come back. When Gemini was picked for the one film only, the button changes that film and leaves the default. What the first film fetches is one line there too, with the whole list behind "Details".
 
 `~/.glasscode/show-me-how/` is classed Authority, as `voice` is: the code in it runs with the key in its environment, so no session may change it.
 
@@ -219,14 +233,14 @@ The skill's description is all that Claude sees of it before it chooses. It says
 ### 6.5 The narrator and the key
 
 - One Gemini key for the whole app, kept in the system keychain (`core::keychain`, service "Glasscode Gemini"), never in a file. The uninstall list in `portability.rs` learns the service. The one exception is a debug build that is told a file by `GLASSCODE_GEMINI_KEY_FILE`, so that a check copy never touches the person's own key; a release build does not read that variable.
-- A card in Settings › Integrations, "Show me how", and the same steps inside the tab on first use: "1. Make a free key" (opens aistudio.google.com/apikey), "2. Paste it here" (a masked field). Save calls Gemini once with the key and keeps it only if it answers, as the Linear card does. The call reads one line of the list of models: a recording would cost one of the day's free requests. A refusal is said in the app's own words, never in Google's, which could repeat the key. Saved state reads "saved", with Remove.
-- The card also holds the defaults: voice, narrator, length, captions, music, and "Show me the storyboard first".
+- A card in Settings › Integrations, "Show me how", with the steps: "1. Make a free key" (opens aistudio.google.com/apikey), "2. Paste it here" (a masked field). Save calls Gemini once with the key and keeps it only if it answers, as the Linear card does. The call reads one line of the list of models: a recording would cost one of the day's free requests. A refusal is said in the app's own words, never in Google's, which could repeat the key. Once there is one, the row reads "Key saved", with Change, which shows the steps again and saves over the old key, and Remove.
+- The card also holds the defaults: voice, narrator, length, captions, music, and "Storyboard first".
 - `glasscode settings` lists the key as a secret; no command sets or prints it. The defaults are the settings `films.*`. Only the person changes `films.voice`, because it says whether a script goes to Google when nobody names a voice, and `films.storyboard_first`, because it holds agents back.
 - The app passes the key to the engine process as `GEMINI_API_KEY` in that process's environment only. The engine's environment is the login environment without `GEMINI_API_KEY`, `OPENROUTER_API_KEY` and `SHOW_ME_HOW_GEMINI_KEY`, so a key from the person's shell is never used.
 - Voices offered: Gemini (greyed out without a key), this computer's voice, none (text and music). Without a key the default is this computer's voice. The saved default is Gemini until the person chooses another, and that means "Gemini when it can": a film that falls back for want of a key says so only when Gemini was asked for by name.
 - `lint` and `preview` record nothing, so they never get the key. The engine refuses the Gemini voice without one, so for a film that is to have a voice they run with this computer's, and with none for a film without one. The picture drawn after a Gemini render is part of that render: it needs the recordings, so it runs with the same voice and the key.
 - **What leaves the machine.** With the Gemini voice, the narration lines of the storyboard go to Google. Nothing else does. A project marked `local_only` never uses Gemini: its films use this computer's voice, and the tab says why. The project is the one the storyboard lies in: a shell tab of another project does not change whose rules hold. The voice is settled when the engine is about to start, after the wait for the person, for the film's turn and for a download, so a key that was removed or a rule that was changed meanwhile counts. A project whose rules have no name for it yet, and a film of no project, go by the default rules, as they do for the server. Rules that cannot be read count as "stays here".
-- When the narrator cannot record (no network, the day's free requests used up), no film is written; the tab says why and offers "Make it with this computer's voice".
+- When the narrator cannot record (no network, the day's free requests used up), no film is written; the tab says why and offers "Use this computer's voice".
 - The repo's own `show-me-how.md` (mascot, font, colours) is honoured through `--cwd`; its `tts` line is not. In a worktree with a stranger's files (6.4), `--cwd` is the project's own checkout, or the engine's own folder when there is no other checkout, because a stranger's copy could name any font file on the computer. This holds for `lint`, `preview` and `render`, and also when the person asks for the film.
 
 ### 6.6 The ops and the films
@@ -260,12 +274,12 @@ A new op group, `video`, with its own gate row.
 
 ### 6.7 When a film is ready
 
-- The tab shows it. A notification is headed "Film ready" with the title below it, and its Open plays the film without bringing Glasscode's window forward. It follows the delivery rules of every notification, the quiet hours among them. Where they give no popup, as when the window already shows the film's place, the window itself says "Film ready: <title>" for a moment. A film of a hidden project says nothing. The film session ends its turn right after, and that turn gives no popup of its own, unless it needs the person.
-- A strip at the top of the source session and of the film session, in the place the "Session history" strip uses: "▶ <title> · 1:07 · Play · Show in folder · ✕". It is the app's, not part of the transcript, and goes when dismissed. It speaks of the newest film only. Dismissing is remembered for each film in `state.json` (`film_strips_dismissed`), so it holds for both sessions and after a restart, and a newer film shows its own strip. The film stays on the Films page.
-- **A walkthrough in chapters is told of once**, when it has all of them: "Film ready: <title> · 3 chapters". One popup for each chapter would call the person three times for one thing they asked for. Its Open plays the first chapter; the strip has a ▶ for each. A chapter that is made again later brings the strip back; only the last one gives the popup again, because the walkthrough ends with it. When a story is told again in another number of chapters, its newest chapter says how many there are: those of the earlier telling do not count, and while one of them is there the walkthrough is not whole.
+- The tab shows it. A notification is headed "Film ready" with the title below it, and its Play plays the film without bringing Glasscode's window forward. It follows the delivery rules of every notification, the quiet hours among them. Where they give no popup, as when the window already shows the film's place, the window itself says "Film ready: <title>" for a moment. A film of a hidden project says nothing. The film session ends its turn right after, and that turn gives no popup of its own, unless it needs the person.
+- A strip at the top of the source session and of the film session, under the session's header and as high as it: the film's picture, "<title> · 1:07", Play, Show in folder and ✕. It is the app's, not part of the transcript, and goes when dismissed. It speaks of the newest film only. Dismissing is remembered for each film in `state.json` (`film_strips_dismissed`), so it holds for both sessions and after a restart, and a newer film shows its own strip. The film stays on the Films page.
+- **A walkthrough in chapters is told of once**, when it has all of them: "Film ready: <title> · 3 chapters". One popup for each chapter would call the person three times for one thing they asked for. Its Play plays the first chapter; the strip has "Pick a chapter", which opens the tab. A chapter that is made again later brings the strip back; only the last one gives the popup again, because the walkthrough ends with it. When a story is told again in another number of chapters, its newest chapter says how many there are: those of the earlier telling do not count, and while one of them is there the walkthrough is not whole.
 - A storyboard that waits for the person has a popup of its own, "Storyboard ready", and its Open shows the tab. It takes the place of the "finished" of that turn. A render that ends "not rendered" leaves the turn its normal popup.
-- The Pull request tab shows the newest film of that pull request the same way, but without a ✕: that is where the film is found again.
-- For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path of the small one" stands beside "Copy path".
+- The Pull request tab shows the newest film of that pull request as a row of its card, with Play and a "…" menu, and without a ✕: that is where the film is found again.
+- For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path of the compact file" stands beside "Copy path".
 
 ### 6.8 The digest of a session
 
@@ -287,14 +301,14 @@ The digest is bounded at about 60 KB. When it does not fit, a message over 6,500
 
 ### 6.9 The three extras
 
-**Catch me up.** Glasscode records when each session was last shown (`last_shown` in `state.json`). When the person opens a session they have not looked at for a day or more and it finished turns since, a strip offers "5 turns since you were last here · ▶ Catch me up · ✕". It makes a Standard film from a digest limited to that time, with the narrator and the voice of the settings. Also `glasscode video make --session <s> --since last-seen`, and "What I missed" in the tab.
+**Catch me up.** Glasscode records when each session was last shown (`last_shown` in `state.json`). When the person opens a session they have not looked at for a day or more and it finished turns since, a strip says "5 turns since you were last here", with "Catch me up" and ✕. It makes a Standard film from a digest limited to that time, with the narrator and the voice of the settings. Also `glasscode video make --session <s> --since last-seen`, and "What I missed" in the tab.
 
 - A session is shown while it is at the front of the window and the window is the one in use. Behind a file or the "Show me how" tab it is not shown. The moment is written when a session comes to the front and when it leaves, by one watcher of the window's changes; a tick of the app, or a session that starts in the background, writes nothing.
 - The offer stays, from the same moment, until it is taken, put away, or a later visit after a day finds something else. It is held in memory: after a restart the session was seen.
 - `last-seen` is the moment before the present visit. A session with no such moment yet is refused, with the advice to say how long ago.
 - The strip stands in the place of the film strip (6.7) and goes before it: it is about now, and the film stays on the Films page. Terminals, film sessions and sessions on the server have none.
 
-**Show me the storyboard first.** When ticked, `video render` does not record at once. It reads the storyboard, draws the contact sheet, and waits for the person: "Record and render" goes on, text in the field ends the op with "Not rendered, the person asks: …", and Stop cancels. The agent revises and tries again. No voice is paid for until the person agrees.
+**Storyboard first.** When ticked, `video render` does not record at once. It reads the storyboard, draws the contact sheet, and waits for the person: "Record and render" goes on, text in the field ends the op with "Not rendered, the person asks: …", and Stop cancels. The agent revises and tries again. No voice is paid for until the person agrees.
 
 - The film is made of the storyboard as the person saw it, whatever the session writes meanwhile. The pictures they look at are the app's own copy, in the folder of that render (6.10). The sheet beside the storyboard is the session's to write, and is not shown while a render waits.
 - "Record and render" is there while those pictures are on the screen, and agrees with the render they belong to. While a film of an earlier chapter shows, "Look at the storyboard" stands in its place.
@@ -371,7 +385,7 @@ A session writes its worktree at any time, and the engine has the person's right
 9. Server sessions get none of this in this version.
 10. A walkthrough in chapters gives one popup and one strip, not one for each chapter (6.7).
 11. The catch-up strip goes before the strip of a film that is ready (6.9).
-12. An agent cannot switch off the person's "Show me the storyboard first" (6.9).
+12. An agent cannot switch off the person's "Storyboard first" (6.9).
 
 ## 10. How it is checked
 

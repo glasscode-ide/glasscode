@@ -22,6 +22,7 @@ use glasscode_core::video::answers;
 use glasscode_core::video::films::{Film, Part};
 use glasscode_core::video::shelf::{self, Deed, Look, Shelved};
 use glasscode_core::video::tab::{Stage, Stamp};
+use glasscode_core::video::voice::Narrator;
 use glasscode_core::{day, paths};
 use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage, SharedString, Stateful, Window, div, prelude::*};
 use serde_json::json;
@@ -61,6 +62,8 @@ enum Menu {
     Film(String),
     /// The same, on the card of its pull request.
     Pull(String),
+    /// Who narrates a film when nobody says otherwise, in Settings.
+    Narrator,
 }
 
 /// Everything a click does here: one place says it ([`Workspace::films_act`]).
@@ -77,6 +80,8 @@ enum Act {
     Look(String),
     /// Play this film, or show it in its tab: a walkthrough, whose chapters are picked there.
     Open(String),
+    /// This narrator, from now on.
+    Narrator(Narrator),
     /// A new film of this pull request, asked for from this session.
     Pull { repo: String, number: u64, session: String },
     Do(String, Deed),
@@ -314,6 +319,10 @@ impl Workspace {
                 }
             }
             Act::Open(id) => self.film_show(&id, window, cx),
+            Act::Narrator(narrator) => {
+                self.state.film_defaults.narrator = narrator;
+                self.save();
+            }
             Act::Pull { repo, number, session } => self.film_pull_request(&repo, number, Some(session), window, cx),
             Act::Project(project) => self.films.project = project,
             Act::ShowAll => {
@@ -517,7 +526,20 @@ impl Workspace {
             .child(div().text_size(theme::sz(13.)).line_height(theme::sz(18.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(film.title.clone()))
             .child(one_line(if there { length } else { "Its file is gone.".into() }));
         let line = div().flex().items_center().gap(theme::sz(8.)).child(div().flex_none().w(theme::sz(64.)).child(picture)).child(words).children(play).child(more);
-        Some(div().mt_1().pt(theme::sz(10.)).border_t_1().border_color(theme::border()).child(line).into_any_element())
+        Some(div().mt_1().pt(theme::sz(10.)).border_t_1().border_color(theme::border()).on_key_down(cx.listener(Self::films_key_down)).child(line).into_any_element())
+    }
+
+    /// Who narrates a film when nobody says otherwise: a row of Settings.
+    pub(crate) fn film_narrators(&self, cx: &mut Context<Self>) -> Div {
+        let chosen = self.state.film_defaults.narrator;
+        let open = self.films.menu == Some(Menu::Narrator);
+        let button = ui::value_pill("settings-narrator", None, chosen.label(), open).border_color(theme::border()).h(theme::sz(32.));
+        let rows = open.then(|| {
+            let rows = Narrator::ALL.into_iter().enumerate();
+            let rows = rows.map(|(i, one)| does(ui::menu_row(("settings-narrator", i), one.label(), None, one == chosen, true), Act::Narrator(one), cx).into_any_element()).collect();
+            self.films_menu(220., rows, cx)
+        });
+        ui::below(does(ui::opens(button, open), Act::Menu(Menu::Narrator), cx), rows, ui::MenuPlace { right: true, up: self.films.up }).on_key_down(cx.listener(Self::films_key_down))
     }
 
     // ----- the page -----------------------------------------------------------------------------------

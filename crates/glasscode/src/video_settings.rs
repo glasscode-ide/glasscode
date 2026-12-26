@@ -5,10 +5,10 @@
 //! it has answered the card says "looking…". What was pasted goes from the field to Gemini, which
 //! says whether the key is good, and then to the keychain; what is kept is never shown.
 
-use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, div, prelude::*};
+use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight, div, prelude::*};
 use glasscode_core::video::voice::{self, Reader};
 
-use crate::settings_ui::{Frame, card, field_of};
+use crate::settings_ui::{Frame, card, inset};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::ui;
@@ -18,7 +18,12 @@ use crate::workspace::Workspace;
 pub struct FilmKey {
     input: Entity<TextInput>,
     state: KeyState,
+    /// There is a key, and another one is pasted over it.
+    changes: bool,
 }
+
+/// What Show me how is, at the head of its card.
+pub(crate) const ABOUT: &str = "Short narrated films that explain a session, a pull request or a topic. A film can differ from what is chosen here.";
 
 impl FilmKey {
     pub fn new(cx: &mut Context<Workspace>) -> FilmKey {
@@ -29,7 +34,7 @@ impl FilmKey {
             }
         })
         .detach();
-        FilmKey { input, state: KeyState::default() }
+        FilmKey { input, state: KeyState::default(), changes: false }
     }
 
     /// Whether the keychain was asked and has answered.
@@ -93,9 +98,9 @@ impl KeyState {
 
     fn words(&self) -> &'static str {
         match self.kept {
-            Some(true) => "saved",
-            Some(false) => "not set",
-            None => "looking…",
+            Some(true) => "Key saved",
+            Some(false) => "No key yet",
+            None => "Looking…",
         }
     }
 
@@ -112,7 +117,7 @@ impl KeyState {
 
     /// What the row says of Gemini while there is no key.
     fn note(&self, chosen: Reader) -> Option<&'static str> {
-        (self.kept == Some(false)).then_some(if chosen == Reader::Gemini { "Gemini reads once there is a key. Until then this computer's voice does." } else { "Gemini needs a key first." })
+        (self.kept == Some(false)).then_some(if chosen == Reader::Gemini { "Who reads a film; None is text and music. Gemini does once there is a key, and this computer's voice until then." } else { "Who reads a film; None is text and music. Gemini needs a key first." })
     }
 }
 
@@ -163,6 +168,9 @@ impl Workspace {
                 if !this.film_key.state.end(turn, kept, done.err()) {
                     return;
                 }
+                if saved || !kept {
+                    this.film_key.changes = false;
+                }
                 if saved {
                     this.film_key.input.update(cx, |input, cx| input.set_text("", cx));
                 }
@@ -173,50 +181,62 @@ impl Workspace {
     }
 }
 
-/// The key's card: whether there is one, with Remove; without one, the two steps to it.
-pub(crate) fn key_card(ws: &Workspace, title: &str, sentence: &'static str, cx: &mut Context<Workspace>) -> Frame {
+/// The key's row: whether there is one, with Change and Remove; without one, the two steps to it.
+pub(crate) fn key_card(ws: &Workspace, title: &'static str, sentence: &'static str, cx: &mut Context<Workspace>) -> Frame {
     let state = &ws.film_key.state;
-    let removing = state.doing == Some(Doing::Removing);
-    let control = (state.kept == Some(true)).then(|| {
-        if removing {
-            ui::disabled_button("film-key-remove", "Removing…")
-        } else {
-            ui::button("film-key-remove", "Remove").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.film_key_forget(cx)))
-        }
+    let kept = state.kept == Some(true);
+    let changes = kept && ws.film_key.changes;
+    let busy = state.doing.is_some_and(|doing| doing != Doing::Looking);
+    let dot = kept.then(|| div().flex_none().size(theme::sz(7.)).rounded_full().bg(theme::added()));
+    let says = div().flex().items_center().gap(theme::sz(7.)).mr(theme::sz(4.)).text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).whitespace_nowrap().children(dot).child(state.words());
+    let change = (kept && !busy).then(|| {
+        ui::button("film-key-change", if changes { "Keep it" } else { "Change" }).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+            let key = &mut this.film_key;
+            key.changes = !key.changes;
+            key.state.problem = None;
+            key.input.update(cx, |input, cx| input.set_text("", cx));
+            if key.changes {
+                let field = key.input.focus_handle(cx);
+                window.focus(&field, cx);
+            }
+            cx.notify();
+        }))
     });
-    let mut frame = card(format!("{title}: {}", state.words()), sentence);
-    if let Some(control) = control {
-        frame = frame.control(control);
-    }
-    match state.kept {
-        Some(false) => frame.body(key_steps(ws, cx)),
-        _ => match &state.problem {
-            Some(problem) => frame.body(refused(problem)),
-            None => frame,
-        },
+    let remove = kept.then(|| match state.doing {
+        Some(Doing::Removing) => ui::disabled_button("film-key-remove", "Removing…"),
+        Some(Doing::Checking) => ui::disabled_button("film-key-remove", "Remove"),
+        _ => ui::button("film-key-remove", "Remove").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.film_key_forget(cx))),
+    });
+    let frame = card(title, sentence).control(div().flex().items_center().gap(theme::sz(8.)).child(says).children(change).children(remove));
+    match &state.problem {
+        _ if changes || state.kept == Some(false) => frame.body(key_steps(ws, cx)),
+        Some(problem) => frame.body(refused(problem)),
+        None => frame,
     }
 }
 
 fn refused(problem: &str) -> Div {
-    div().text_size(theme::sz(12.)).text_color(theme::removed()).child(problem.to_string())
+    div().text_size(theme::sz(12.)).text_color(theme::error_text()).child(problem.to_string())
 }
 
-/// How to get a key, and the field to paste it into. The Show me how tab shows them too, before the
-/// first film (S7 of docs/show-me-how-slices.md).
-pub(crate) fn key_steps(ws: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
+/// How to get a key, and the field to paste it into.
+fn key_steps(ws: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let state = &ws.film_key.state;
-    let step = |words: &'static str| div().flex().flex_wrap().items_center().gap(theme::sz(8.)).child(div().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(words));
+    let number = |n: &'static str| div().flex().flex_none().items_center().justify_center().size(theme::sz(18.)).rounded_full().bg(theme::selected()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_soft()).child(n);
+    let step = |n: &'static str, words: &'static str| {
+        let words = div().flex().flex_none().w(theme::sz(150.)).items_center().gap(theme::sz(8.)).text_size(theme::sz(12.5)).text_color(theme::text()).child(number(n)).child(words);
+        div().flex().flex_wrap().items_center().gap(theme::sz(8.)).child(words)
+    };
+    // As high as the field it stands beside.
     let save = if state.doing == Some(Doing::Checking) {
         ui::disabled_button("film-key-save", "Checking…")
     } else {
         ui::primary_button("film-key-save", "Save").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.film_key_save(cx)))
     };
-    div()
-        .flex()
-        .flex_col()
-        .gap(theme::sz(8.))
-        .child(step("1. Make a free key.").child(ui::button("film-key-page", "Open Google AI Studio").on_click(|_: &ClickEvent, _, cx| crate::center::open_url(voice::KEY_PAGE, cx))))
-        .child(step("2. Paste it here.").child(field_of(&ws.film_key.input, 320.)).child(save))
+    let field = div().flex().flex_1().min_w(theme::sz(220.)).max_w(theme::sz(420.)).gap(theme::sz(8.)).child(div().flex_1().min_w_0().child(ws.film_key.input.clone())).child(save.h(theme::sz(36.)));
+    inset()
+        .child(step("1", "Make a free key").child(ui::button("film-key-page", "Open Google AI Studio").on_click(|_: &ClickEvent, _, cx| crate::center::open_url(voice::KEY_PAGE, cx))))
+        .child(step("2", "Paste it here").child(field))
         .children(state.problem.as_deref().map(refused))
         .child(div().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(format!("Save asks Gemini once whether the key is good, then keeps it in {}.", crate::platform::secret_store())))
         .into_any_element()
@@ -239,14 +259,12 @@ pub(crate) fn voice_card(ws: &Workspace, title: &'static str, sentence: &'static
         } else if reader == lit {
             segment
         } else {
-            segment.opacity(0.5).cursor_default()
+            segment.opacity(0.5).cursor_default().tooltip(ui::tip("Save a Gemini key first"))
         }
     });
-    let frame = card(title, sentence).control(div().id("film-voice").child(ui::segmented().children(segments)));
-    match state.note(chosen) {
-        Some(note) => frame.footer(note),
-        None => frame,
-    }
+    // What a key changes stands in the place of what counts with one: a row says one thing.
+    let sentence = state.note(chosen).unwrap_or(sentence);
+    card(title, sentence).control(div().id("film-voice").child(ui::segmented().children(segments)))
 }
 
 #[cfg(test)]
@@ -256,14 +274,14 @@ mod tests {
     #[test]
     fn the_card_says_looking_until_the_keychain_answered() {
         let mut state = KeyState::default();
-        assert_eq!(state.words(), "looking…");
+        assert_eq!(state.words(), "Looking…");
         let look = state.begin(Doing::Looking).unwrap();
         assert_eq!(state.begin(Doing::Looking), None, "it is asked once at a time");
         assert!(state.end(look, false, None));
-        assert_eq!((state.words(), state.doing), ("not set", None));
+        assert_eq!((state.words(), state.doing), ("No key yet", None));
         let look = state.begin(Doing::Looking).unwrap();
-        assert_eq!(state.words(), "not set", "a second look changes nothing until it is answered");
-        assert!(state.end(look, true, None) && state.words() == "saved");
+        assert_eq!(state.words(), "No key yet", "a second look changes nothing until it is answered");
+        assert!(state.end(look, true, None) && state.words() == "Key saved");
     }
 
     #[test]
@@ -272,12 +290,12 @@ mod tests {
         let save = state.begin(Doing::Checking).unwrap();
         assert_eq!((state.begin(Doing::Checking), state.begin(Doing::Removing), state.begin(Doing::Looking)), (None, None, None), "one at a time");
         assert!(state.end(save, false, Some("Gemini does not know this key.".into())));
-        assert_eq!((state.words(), state.problem.as_deref()), ("not set", Some("Gemini does not know this key.")));
+        assert_eq!((state.words(), state.problem.as_deref()), ("No key yet", Some("Gemini does not know this key.")));
         // The section opened again: the reason is still there.
         let look = state.begin(Doing::Looking).unwrap();
         assert!(state.end(look, false, None) && state.problem.is_some());
         let save = state.begin(Doing::Checking).unwrap();
-        assert!(state.problem.is_none() && state.end(save, true, None) && state.words() == "saved");
+        assert!(state.problem.is_none() && state.end(save, true, None) && state.words() == "Key saved");
     }
 
     #[test]

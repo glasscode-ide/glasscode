@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 use glasscode_core::control::{Kind, Rule};
 use glasscode_core::model::{Project, StartupMode, State};
 use glasscode_core::video::films::Length;
-use glasscode_core::video::voice::Narrator;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FontWeight, ScrollHandle, SharedString, Window,
     div, point, prelude::*, px,
@@ -278,13 +277,13 @@ cards! {
     ProjectAgent in Projects, "": "Default agent", "The agent of a new session when none is chosen: Claude, Codex or Shell. Set in the project's file.";
 
     Linear in Integrations, "": "Linear", "Your tickets on Today and the Board: the API key, who you are, your reviewer label, and who drives sessions started from a ticket.";
-    ShowMeHow in Integrations, "Show me how": "Gemini key", "With this free key from Google, Gemini reads your Show me how films aloud. Google gets what the narrator says, and nothing else.";
+    ShowMeHow in Integrations, "Show me how": "Gemini key", "Free, from Google. Gemini then reads your films aloud. Google gets what the narrator says, and nothing else.";
     FilmVoice in Integrations, "Show me how": "Voice", "Who reads a film; None is text and music. Gemini never reads for a project that stays on this computer.";
     FilmNarrator in Integrations, "Show me how": "Narrator", "How the voice of a film speaks.";
     FilmLength in Integrations, "Show me how": "Length", "Of a film: 30 seconds, 1 minute, 2 minutes, or up to 5 minutes.";
     FilmCaptions in Integrations, "Show me how": "Captions", "What the narrator says is also in the picture. Off: it is in a subtitles file beside the film.";
     FilmMusic in Integrations, "Show me how": "Music", "Quiet, behind the narrator of a film.";
-    FilmStoryboard in Integrations, "Show me how": "Show me the storyboard first", "A film waits until you have seen its pictures.";
+    FilmStoryboard in Integrations, "Show me how": "Storyboard first", "A film waits until you have seen its pictures.";
 
     FixCi in Automation, "Pull requests": "Ask the session's agent to fix failing CI", "Once per commit, when its turn is over and nobody is typing. Never for review sessions.";
     FixConflicts in Automation, "Pull requests": "Ask the session's agent to resolve merge conflicts", "When GitHub says the pull request conflicts with its base: once per new commit on either side. Conflicts come before CI.";
@@ -1316,8 +1315,14 @@ impl Workspace {
         let mut open: Option<(Section, &'static str)> = None;
         let mut rows: Vec<Div> = Vec::new();
         let close = |out: &mut Vec<AnyElement>, rows: &mut Vec<Div>, group: Option<(Section, &'static str)>| {
-            if let (Some((_, title)), false) = (group, rows.is_empty()) {
-                out.push(group_card(title, std::mem::take(rows)));
+            match (group, rows.is_empty()) {
+                // It is a thing of its own beside Linear, so it is headed as Linear is.
+                (Some((Section::Integrations, title @ "Show me how")), false) => {
+                    rows.insert(0, row(title, crate::video_settings::ABOUT, None));
+                    out.push(group_card("", std::mem::take(rows)));
+                }
+                (Some((_, title)), false) => out.push(group_card(title, std::mem::take(rows))),
+                _ => {}
             }
         };
         for info in cards {
@@ -1570,7 +1575,7 @@ impl Workspace {
 
             CardId::ShowMeHow => crate::video_settings::key_card(self, info.title, info.sentence, cx),
             CardId::FilmVoice => crate::video_settings::voice_card(self, info.title, info.sentence, cx),
-            CardId::FilmNarrator => frame().control(self.choice(id, Narrator::ALL.map(|n| (n, n.label())).to_vec(), s.film_defaults.narrator, |s, n| s.film_defaults.narrator = n, cx)),
+            CardId::FilmNarrator => frame().control(self.film_narrators(cx)),
             CardId::FilmLength => frame().control(self.choice(id, Length::ALL.map(|l| (l, l.label())).to_vec(), s.film_defaults.length, |s, l| s.film_defaults.length = l, cx)),
             CardId::FilmCaptions => frame().control(self.setting_switch(id, !s.film_defaults.captions_off, |s| s.film_defaults.captions_off = !s.film_defaults.captions_off, cx)),
             CardId::FilmMusic => frame().control(self.setting_switch(id, !s.film_defaults.music_off, |s| s.film_defaults.music_off = !s.film_defaults.music_off, cx)),
