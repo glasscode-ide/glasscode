@@ -302,7 +302,8 @@ Backspace, Delete, the arrows, Shift with an arrow, Enter and Escape are the sam
 - **Voice.** There is no voice helper on Windows, so there are no microphone buttons in Today's
   start box and the status bar. The voice screen opens
   only through its debug hook (`GLASSCODE_DEBUG_OPEN=voice`, a debug build).
-- **Notifications** stand at the bottom right, above the taskbar. They open without the keyboard
+- **Notifications** stand at the bottom right, above the taskbar, of the screen Glasscode's window is
+  on (a Mac shows them on its main screen). They open without the keyboard
   focus, and a click on one is meant not to take the keyboard from the program in front
   (`vendor/CHANGES.md`; not yet checked on screen). The sounds are the Windows sound events
   "Notification.Reminder" (a session needs you) and "Notification.Default" (a session finished).

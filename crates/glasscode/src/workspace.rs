@@ -240,6 +240,8 @@ pub struct Workspace {
     /// When a notification last went on the screen.
     pub(crate) popup_shown: Option<std::time::Instant>,
     pub main_window: Option<gpui::AnyWindowHandle>,
+    /// The screen the main window is on: its notifications go there.
+    pub(crate) main_display: Option<gpui::DisplayId>,
     /// A sidebar edge being dragged: which, where the mouse started, its width then.
     pub(crate) resizing: Option<(Side, f32, f32)>,
     pub pairing: Option<crate::pair_ui::Pairing>,
@@ -400,6 +402,7 @@ impl Workspace {
             popup_queue: Default::default(),
             popup_shown: None,
             main_window: Some(window.window_handle()),
+            main_display: window.display(cx).map(|display| display.id()),
             resizing: None,
             pairing: None,
             phones: None,
@@ -455,6 +458,7 @@ impl Workspace {
             this.visit_look(cx);
         })
         .detach();
+        cx.observe_window_display(window, |this, window, cx| this.main_display = window.display(cx).map(|display| display.id())).detach();
         // Whatever puts another session on the screen says so to the window, or it would not show.
         cx.observe_self(Self::visit_look).detach();
         // Sessions start as their project's GitHub account (from the first one on).

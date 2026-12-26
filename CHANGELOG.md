@@ -71,6 +71,9 @@ becomes the text of the GitHub release.
 
 ### Fixed
 
+- Windows: a notification is whole on one screen. With two screens of different scale it could come
+  out too large, half on the one and half on the other. It also comes on the screen Glasscode's
+  window is on, no longer always on the main one.
 - Windows: a message that Glasscode types into a Claude session (from the manager, `session send`,
   the CI fix, or a change you ask of a film) is sent again. It was typed into Claude's box and stayed
   there without its Enter. A draft of your own in that box is seen again too, and nothing is typed

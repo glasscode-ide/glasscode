@@ -1,7 +1,8 @@
 //! Telling the person a session is done or needs them, the way Zed does: a small window at
-//! the top right of the screen (the bottom right on Windows; it takes no focus and stays above
-//! other apps), with Open and Dismiss, and a short sound. Only when they are not looking at
-//! that session already. It goes by itself after a while, or when the session is opened.
+//! the top right of the screen (the bottom right on Windows, of the screen Glasscode's window is on;
+//! it takes no focus and stays above other apps), with Open and Dismiss, and a short sound. Only
+//! when they are not looking at that session already. It goes by itself after a while, or when the
+//! session is opened.
 //!
 //! The card is one calm surface (the owner, 2026-11-21): the agent's mark, what happened with
 //! its state as a small dot, the session's title on up to two lines, and the actions as a row of
@@ -491,9 +492,15 @@ impl Workspace {
         self.popup_shown = Some(std::time::Instant::now());
         let session_id = popup.session_id.clone();
         let session_id = session_id.as_str();
+        // On Windows it goes on the screen Glasscode's window is on. On the Mac it stays on the
+        // main screen: a place on another one was not tried there.
+        let here = self.main_display.filter(|_| cfg!(windows)).and_then(|id| cx.find_display(id));
+        let Some(display) = here.or_else(|| cx.primary_display()) else { return };
+        // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
+        let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         // Forget the ones already gone; keep at most a few on screen.
         self.popups.retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
-        while self.popups.len() >= MAX_SHOWN {
+        while self.popups.len() >= places(area, theme::scale()) {
             let (_, oldest) = self.popups.remove(0);
             let _ = oldest.update(cx, |_, window, _| window.remove_window());
         }
@@ -504,9 +511,6 @@ impl Workspace {
         }
         self.popups.retain(|(id, _)| id != session_id);
 
-        let Some(display) = cx.primary_display() else { return };
-        // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
-        let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         let view = cx.new(|_| popup);
         view.update(cx, |popup, cx| popup.look(cx));
         let place = if cfg!(windows) {
@@ -603,6 +607,9 @@ impl Workspace {
     }
 }
 
+/// From the top of the Mac's screen to the first window: its menu bar, and a little.
+const MENU_BAR: f32 = 42. - INSET;
+
 /// Where the notification in `place` (0 is the first) goes on a screen whose area is `area`. On
 /// the Mac they hang from the top right, below the menu bar, the first place at the top. On
 /// Windows they stand at the bottom right, above the taskbar, where Windows shows its own; the
@@ -613,15 +620,22 @@ impl Workspace {
 /// The card follows the interface's `scale`, as what it holds does (at 130 % its buttons reached
 /// past a card of the 100 % size); the room to the screen's edge and the menu bar belong to the
 /// system and stay as they are.
-/// From the top of the Mac's screen to the first window: its menu bar, and a little.
-const MENU_BAR: f32 = 42. - INSET;
-
+///
+/// It never leaves the area: on a screen smaller than the card it is as large as the screen, and a
+/// place there is no room for (`places`) is the last one.
 fn popup_bounds(area: Bounds<Pixels>, place: usize, scale: f32) -> Bounds<Pixels> {
-    let (width, height) = (WIDTH * scale, HEIGHT * scale);
-    let x = area.origin.x + area.size.width - px(width + MARGIN);
-    let step = px(place as f32 * (height + GAP * scale));
-    let y = if cfg!(windows) { area.origin.y + area.size.height - px(height + MARGIN) - step } else { area.origin.y + px(MENU_BAR) + step };
-    Bounds { origin: point(x, y), size: size(px(width), px(height)) }
+    let size = size(px(WIDTH * scale), px(HEIGHT * scale)).min(&area.size);
+    let step = (size.height + px(GAP * scale)) * place as f32;
+    let y = if cfg!(windows) { area.bottom() - size.height - px(MARGIN) - step } else { area.top() + px(MENU_BAR) + step };
+    let last = point(area.right() - size.width, area.bottom() - size.height);
+    Bounds { origin: point(last.x - px(MARGIN), y).min(&last).max(&area.origin), size }
+}
+
+/// How many notifications have room over each other in `area`, up to `MAX_SHOWN`.
+fn places(area: Bounds<Pixels>, scale: f32) -> usize {
+    let room = f32::from(area.size.height) - MARGIN - if cfg!(windows) { MARGIN } else { MENU_BAR };
+    let gap = GAP * scale;
+    (((room + gap) / (HEIGHT * scale + gap)) as usize).clamp(1, MAX_SHOWN)
 }
 
 /// A notification in a window of its own, which goes by itself at the notification's time.
@@ -701,5 +715,35 @@ mod tests {
             assert_eq!(first.top(), px(MENU_BAR));
             assert!((f32::from(second.top() - first.bottom()) - GAP * 1.3).abs() < 0.01, "{first:?} {second:?}");
         }
+    }
+
+    #[test]
+    fn every_notification_is_whole_on_its_screen() {
+        // In a screen's own points: two of different density beside each other, one to the left
+        // and above, a small dense one, and one smaller than the card.
+        let areas = [(0., 0., 1706.7, 1018.7), (2048., 0., 2752., 1104.), (-1280., -1024., 1280., 984.), (0., 0., 1097., 569.), (100., 50., 300., 90.)];
+        for (x, y, width, height) in areas {
+            let area = Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) };
+            for scale in [0.9, 1., 1.15, 1.3] {
+                let shown = places(area, scale);
+                assert!((1..=MAX_SHOWN).contains(&shown));
+                let cards: Vec<_> = (0..MAX_SHOWN).map(|place| popup_bounds(area, place, scale)).collect();
+                for card in &cards {
+                    assert!(card.left() >= area.left() && card.top() >= area.top() && card.right() <= area.right() && card.bottom() <= area.bottom(), "{card:?} is not in {area:?} at {scale}");
+                }
+                for two in cards[..shown].windows(2) {
+                    assert!(!two[0].intersects(&two[1]), "{two:?} in {area:?} at {scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn as_many_notifications_as_the_screen_has_room_for() {
+        let screen = |height: f32| Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(height)) };
+        assert_eq!(places(screen(1032.), 1.), 4, "never more than the most");
+        assert_eq!(places(screen(1032.), 1.3), 4);
+        assert_eq!(places(screen(569.), 1.3), 3, "a 1080p screen at 175 %");
+        assert_eq!(places(screen(100.), 1.), 1, "one is always shown");
     }
 }
