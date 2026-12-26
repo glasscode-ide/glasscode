@@ -619,7 +619,7 @@ impl Workspace {
                     let still = this
                         .update(cx, |_, cx| {
                             let t = terminal.read(cx);
-                            glasscode_core::prompt::parse(&t.text_tail(60)).is_none() && delivery::squeezed(&crate::chat_ui::claude_box(t)) == delivery::squeezed(&typed)
+                            glasscode_core::prompt::parse(&t.text_tail(60)).is_none() && delivery::holds(&crate::chat_ui::claude_box(t), &typed)
                         })
                         .unwrap_or(false);
                     if still {
@@ -1121,6 +1121,10 @@ mod tests {
         let screen = format!("✻ Worked for 26s\n{rule}❯\u{a0}answer with the one word ok\n        (Sent by Glasscode because You asked it to.) [gc:8163f32b]\n{rule}\n  Model: Opus | Skill: none\n  ⏵⏵ auto mode on\n");
         assert!(delivery::may_press_enter(prompt_box(&screen).as_deref(), false, typed) && has_draft(&screen));
         assert_eq!(prompt_box(&format!("{rule}❯\u{a0}\n{rule}  ⏵⏵ auto mode on")).as_deref(), Some(""));
+        // A longer message, as Claude folds it.
+        let longer = "Not rendered, the person asks: end on the clock\n\nChange it as they ask.\n\n(Sent by Glasscode because You asked it to.) [gc:d2648551]";
+        let screen = format!("✻ Brewed for 3m 3s\n{rule}❯\u{a0}[Pasted text #1 +4 lines]\n{rule}\n  Model: Opus | Skill: none\n  ⏵⏵ auto mode on\n");
+        assert!(delivery::may_press_enter(prompt_box(&screen).as_deref(), false, longer) && has_draft(&screen));
         // A rule with the session's name in it.
         assert_eq!(prompt_box(&format!("{rule} my name ──❯ half a sentence\n{rule}")).as_deref(), Some("half a sentence"));
     }
