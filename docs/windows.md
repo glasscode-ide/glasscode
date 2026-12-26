@@ -180,6 +180,8 @@ on the owner's Windows machine are still to come.
 | Copies of unsaved editor text, when a quit could not ask | `.glasscode\unsaved` |
 | The `glasscode` command | `.glasscode\bin\glasscode.exe` |
 | The agent browser's profile and MCP config | `.glasscode\browser` |
+| The films of Show me how, and their index | `.glasscode\videos` |
+| The film engine, its packages and its ffmpeg | `.glasscode\show-me-how` |
 | The Linear key | Windows Credential Manager, generic credential `Glasscode Linear/api-key` |
 | The Gemini key of Show me how | Windows Credential Manager, generic credential `Glasscode Gemini/api-key` |
 | The manager's feature switches | `.glasscode\authority\engine.json` |

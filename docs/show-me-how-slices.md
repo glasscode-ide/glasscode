@@ -90,7 +90,7 @@ Status: done (90c2bc8). Core tests pass; the real engine was fetched and filmed 
 
 ## S2. The ops and the films
 
-Status: done. Core 1214 passed, app 392 passed, none failed; the whole render ran with the real engine. The app handlers have not run on screen yet: that is checked with S3. Not compiled for macOS.
+Status: done. Core 1214 passed, app 392 passed, none failed; the whole render ran with the real engine. The app's handlers ran in the app from S7 on. Not compiled for macOS.
 
 **Design:** D6.6, D6.4 (the guide), D6.7 (the draft copy).
 
@@ -110,7 +110,7 @@ Status: done. Core 1214 passed, app 392 passed, none failed; the whole render ra
 
 ## S3. Long jobs from the command line
 
-Status: done (df8f6d3), with the fixes from the review of S1 before it (aed9710). Core 1241 passed, app 395, CLI 8, none failed. Tried against a stand-in app on the real named pipe, and Ctrl-C by hand; not yet against the running app (the Screen step waits for the fixes to S2). The Unix code is not compiled.
+Status: done (df8f6d3), with the fixes from the review of S1 before it (aed9710). Core 1241 passed, app 395, CLI 8, none failed. Tried against a stand-in app on the real named pipe, and Ctrl-C by hand; in S10 real agents used `--detach` and `glasscode wait` against the running app. The Unix code is not compiled.
 
 **Design:** D6.6, "The CLI and long jobs".
 
@@ -127,7 +127,7 @@ Status: done (df8f6d3), with the fixes from the review of S1 before it (aed9710)
 
 ## S4. The key and the voice
 
-Status: done. Core 1278 passed, app 399, CLI 8, none failed. Not checked: the card has not been seen on screen, the check of a key ran only against a stand-in on this computer and never against Google, and no film was read by Gemini. No new code for Unix, and nothing compiled there. Narrator, length, captions, music and "storyboard first" are saved and shown but not read yet: S6 and S7 read the first four, S9 the last.
+Status: done. Core 1278 passed, app 399, CLI 8, none failed. In S10 the card was looked at on Windows, in the dark theme and without a key. Not checked: the check of a key ran only against a stand-in on this computer and never against Google, and no film was read by Gemini. No new code for Unix, and nothing compiled there. Narrator, length, captions, music and "storyboard first" were only saved and shown here: S6 and S7 read the first four, S9 the last.
 
 **Design:** D6.5.
 
@@ -163,7 +163,7 @@ Status: done. 19 digest and 12 git tests pass; on real transcripts (one over 100
 
 ## S6. Making a film
 
-Status: done. Core 1290 passed, app 402, CLI 8, none failed. With the real engine and this computer's voice, a test went from an empty Glasscode folder to the brief, a film and a clean folder; the storyboard was the engine's example. Not checked: no agent has written a film yet, neither Claude nor Codex; `video make` has not run in the app; no real pull request was fetched. The code for the server (`glasscoded`) does not build on Windows, so its one changed line is not compiled, and nothing was compiled for macOS. The reply gives the session's id and the storyboard, not the film's id, which does not exist before the first render.
+Status: done. Core 1290 passed, app 402, CLI 8, none failed. With the real engine and this computer's voice, a test went from an empty Glasscode folder to the brief, a film and a clean folder; the storyboard was the engine's example. Since then S10 had Claude and Codex write films through `video make` in the app. The code for the server (`glasscoded`) does not build on Windows, so its one changed line is not compiled, and nothing was compiled for macOS. The reply gives the session's id and the storyboard, not the film's id, which does not exist before the first render.
 
 **Design:** D6.4, D6.6 (`video make`).
 
@@ -182,7 +182,7 @@ Status: done. Core 1290 passed, app 402, CLI 8, none failed. With the real engin
 
 ## S7. The tab
 
-Status: done. Core 1320 passed, app 409, CLI 8, none failed. With a stand-in for `claude` (no model), the app made a real film from the row's "…" menu: the engine drew it and this computer's voice read it, and "Change something" then replaced it. Each state was looked at on Windows in the dark theme, and some also in light, in high contrast, at 130% and in a narrow window. Not checked: no real agent has written a film in the tab, no real pull request was filmed from its buttons, and Gemini has read nothing. Not compiled for macOS. "Storyboard first" has no tick box yet: it comes with S9. The Films page, the notification and the ready strip are S8's.
+Status: done. Core 1320 passed, app 409, CLI 8, none failed. With a stand-in for `claude` (no model), the app made a real film from the row's "…" menu: the engine drew it and this computer's voice read it, and "Change something" then replaced it. Each state was looked at on Windows in the dark theme, and some also in light, in high contrast, at 130% and in a narrow window. Since then S10 had a real agent write films from the tab. Not checked: no real pull request was filmed from its buttons, and Gemini has read nothing. Not compiled for macOS. The tick box for "storyboard first" came with S9. The Films page, the notification and the ready strip are S8's.
 
 **Design:** D6.1, D6.3 (first-use states), D6.7 (the tab's part).
 
@@ -202,7 +202,7 @@ Status: done. Core 1320 passed, app 409, CLI 8, none failed. With a stand-in for
 
 ## S8. The Films page and "ready"
 
-Status: done. Core 1330 passed, app 410, CLI 8, none failed. With the stand-in for `claude` of S7 (no model), real films read by this computer's voice went all the way on Windows: their progress on the page, the popup, its Open, the strip over both sessions, the ✕ that held after a restart, Play (it opened the system's player), Show in folder (Explorer with the film selected), Search, Open its session and Delete…. The made-up states were looked at in the dark theme, and the page also in light, in high contrast at 130% and in a narrow window. Not checked: Save a copy… and the copy actions from the page, a popup held by the quiet hours, and the film of a real pull request on its tab (a made-up one was). Not compiled for macOS. The chapters of a walkthrough stand as cards of their own until S9 groups them.
+Status: done. Core 1330 passed, app 410, CLI 8, none failed. With the stand-in for `claude` of S7 (no model), real films read by this computer's voice went all the way on Windows: their progress on the page, the popup, its Open, the strip over both sessions, the ✕ that held after a restart, Play (it opened the system's player), Show in folder (Explorer with the film selected), Search, Open its session and Delete…. The made-up states were looked at in the dark theme, and the page also in light, in high contrast at 130% and in a narrow window. Not checked: Save a copy… and the copy actions from the page, a popup held by the quiet hours, and the film of a real pull request on its tab (a made-up one was). Not compiled for macOS. S9 groups the chapters of a walkthrough, which stood as cards of their own here.
 
 **Design:** D6.2, D6.7.
 
@@ -221,7 +221,7 @@ Status: done. Core 1330 passed, app 410, CLI 8, none failed. With the stand-in f
 
 ## S9. The three extras
 
-Status: done. Core 1351 passed, app 412, CLI 8, none failed. With the stand-in for `claude` of S7 (no model), the real engine and this computer's voice, all three went all the way on Windows: the strip over a session with turns from the days before and the film it started; a storyboard that waited, was changed twice (as the op's answer, and as a message once the turn was over), was recorded and was stopped; and a walkthrough of three chapters in the tab, on the Films page, in the strip and in its one toast. The turns in that journal were made up. The states were looked at in the dark theme, and the strip, the tab and the Films page also in light in a narrow window. Not checked: no real agent has read the new parts of the guide, so none has ended its turn at a waiting storyboard or judged when to split a walkthrough; no chapter was near 300 seconds; Gemini has read nothing; an app closed while a storyboard waits. Not compiled for macOS.
+Status: done. Core 1351 passed, app 412, CLI 8, none failed. With the stand-in for `claude` of S7 (no model), the real engine and this computer's voice, all three went all the way on Windows: the strip over a session with turns from the days before and the film it started; a storyboard that waited, was changed twice (as the op's answer, and as a message once the turn was over), was recorded and was stopped; and a walkthrough of three chapters in the tab, on the Films page, in the strip and in its one toast. The turns in that journal were made up. The states were looked at in the dark theme, and the strip, the tab and the Films page also in light in a narrow window. Since then S10 had real Claude end its turn at a waiting storyboard. Not checked: no real agent has made a walkthrough, so none has judged when to split one; none has made a Catch me up film; no chapter was near 300 seconds; Gemini has read nothing; an app closed while a storyboard waits. Not compiled for macOS.
 
 **Design:** D6.9.
 
@@ -236,7 +236,7 @@ Status: done. Core 1351 passed, app 412, CLI 8, none failed. With the stand-in f
 
 ## S10. End to end
 
-Status: not started
+Status: checked and written, not finished: the last review of the whole branch (step 4), the pull request (step 5) and a film read by Gemini are open. Core 1361 passed, app 420, CLI 8, none failed. On Windows 11, in a check copy with a new `GLASSCODE_HOME`, with the real `claude` 2.1.358 and `codex` 0.172.0, the real engine and this computer's voice, films of about 30 seconds were made: of a Claude session, from nothing (engine and ffmpeg fetched), through to Play; of a topic, by Codex; of a topic with the storyboard first, where Claude ended its turn at the waiting storyboard, changed it when asked, and it was recorded; of a merged pull request in a public repository, with nothing changed on GitHub; and of a session asked for in plain words inside it, then changed from the tab. A stop in mid-render left no film. With Node.js off the PATH the tab says so. `glasscode video make` from an outside terminal waits for the person's OK. Found and fixed: a message Glasscode typed into Claude stayed unsent on Windows, so "Change something" did nothing; an agent sat in `glasscode wait` while the storyboard waited for the person; a Codex session that asks before it starts looked idle; Claude took another video skill for a request in plain words; Codex's shell cut the guide short. Not checked: a film of a session written by Codex (it stopped at Codex's own trust and hooks questions), a Walkthrough and Catch me up with a real agent, the ▶ and "Explain with a video" buttons on a real pull request, any film read by Gemini, macOS, Linux and server sessions.
 
 **Needs from the owner:** a Gemini key pasted into the card, for one narrated film. Without it this slice is checked with this computer's voice only, and says so.
 

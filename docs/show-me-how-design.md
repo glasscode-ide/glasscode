@@ -212,7 +212,9 @@ Glasscode starts an ordinary interactive session, marked as a film session (a sa
 5. `glasscode video render <storyboard>`, with the voice the first message names. An agent whose shell stops long commands adds `--detach` and then runs `glasscode wait <id>`. When the render waits for the person to look at the storyboard, the agent ends its turn; when it answers "Not rendered, the person asks: …", it changes the storyboard, goes through 3 and 4 again and renders again (6.9).
 6. End with the sentence the film teaches and the sources, one per line.
 
-A last section of the guide says when to make a walkthrough in chapters and how (6.9).
+A last section of the guide says when to make a walkthrough in chapters and how (6.9). The guide is long, and Codex's shell leaves out the middle of a long answer, so the steps tell an agent whose shell does that to write the guide into the film's folder and read it in parts.
+
+The skill's description is all that Claude sees of it before it chooses. It says that this skill goes before other video skills when a video is to explain work, unless the person names another tool: people have general video skills whose descriptions claim every video, and Claude took one of those.
 
 ### 6.5 The narrator and the key
 
@@ -297,7 +299,7 @@ The digest is bounded at about 60 KB. When it does not fit, a message over 6,500
 - The film is made of the storyboard as the person saw it, whatever the session writes meanwhile. The pictures they look at are the app's own copy, in the folder of that render (6.10). The sheet beside the storyboard is the session's to write, and is not shown while a render waits.
 - "Record and render" is there while those pictures are on the screen, and agrees with the render they belong to. While a film of an earlier chapter shows, "Look at the storyboard" stands in its place.
 - While a render waits, the session's `video preview` is refused: it would leave the session with another storyboard than the one that is decided on.
-- The wait has no time limit, so the agent does not sit through it: the guide has it end its turn. A change then reaches it as a message, when nobody is following the op; else it is the op's answer.
+- The wait has no time limit, so the agent does not sit through it: the guide has it end its turn, and `video render` and `glasscode wait` stop following such a render at once, with exit code 4 and words that say so. A change then reaches it as a message, when nobody is following the op; else it is the op's answer.
 - The person's words are theirs, so they are not marked as data. The answer has nothing of the storyboard in it.
 - An agent can ask for this with `--storyboard-first`; it cannot switch off what the person's settings say, and only the person changes that setting. It is looked at again when a film is rendered: a film session that was started before the setting was switched on waits too, unless the person said no for that film. An agent in any other session has no tab that could show its storyboard, so its `video render` is refused while the setting is on, and is told of `video make`.
 - A render the person starts themselves never waits. "Try again" is one: it reads the storyboard as it lies there then.

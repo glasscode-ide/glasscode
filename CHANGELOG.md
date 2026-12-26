@@ -25,6 +25,18 @@ becomes the text of the GitHub release.
   "finished", until you open it. A small model reads only the endings the rules cannot (it runs on
   the session's own account, without tools). The manager knows it too: when it sent the session a
   message, it says the answer in the chat and aloud.
+- Show me how: a short narrated cartoon film that explains a session, a pull request or a topic.
+  "Show me how…" in a session's "…" menu opens a tab where you pick what to explain, the length
+  (30 seconds to 5 minutes), the narrator and the voice. An agent of yours writes the storyboard in
+  a session of its own, and Glasscode draws and records the film on your computer, with the
+  computer's own voice or with Gemini's and a key of yours. You can look at the storyboard before
+  anything is recorded, and ask for changes. ▶ on a pull request makes a film of it, "Catch me up"
+  one of what a session did while you were away, and the Films page lists all of them. It needs
+  Node.js 20.9 or newer; the first film fetches the rest. Tried on Windows only
+  ([`docs/show-me-how.md`](docs/show-me-how.md)).
+- `glasscode video make`, `list`, `open` and `check`, and the commands an agent makes a film with.
+  A command that takes minutes, such as `video render` or `project import`, shows how far it is, and
+  `--detach` answers at once with a number for `glasscode wait` and `glasscode cancel`.
 
 ### Changed
 
@@ -58,6 +70,12 @@ becomes the text of the GitHub release.
 
 ### Fixed
 
+- Windows: a message that Glasscode types into a Claude session (from the manager, `session send`,
+  the CI fix, or a change you ask of a film) is sent again. It was typed into Claude's box and stayed
+  there without its Enter. A draft of your own in that box is seen again too, and nothing is typed
+  over it.
+- Windows: a Codex session that asks something before it starts, such as whether you trust the
+  folder, turns orange and says so. It looked idle, and a notice in Chat called it Claude.
 - `Glasscode --version` and `Glasscode --help` print and exit, as `glasscode --version` does. They
   used to start a second copy of the app beside the one already running.
 
