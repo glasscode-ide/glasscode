@@ -1388,7 +1388,7 @@ impl Offer {
 }
 
 /// The names of the steps ([`STEPS`]).
-const STEP_NAMES: [&str; STEPS as usize] = ["Set up", "Story", "Draw", "Record"];
+const STEP_NAMES: [&str; STEPS as usize] = ["Set up", "Story", "Pictures", "Film"];
 
 /// The step the row of steps is at, from 0. A question, and a change that is written, are of the story.
 fn step_of(stage: &Stage) -> usize {
