@@ -27,7 +27,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla, Pixels, Point, ScrollHandle, SharedString, Window, anchored, deferred, div, prelude::*, px};
+use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Entity, FontWeight, Hsla, ScrollHandle, SharedString, Window, div, prelude::*, px};
 use glasscode_core::activity::Activity;
 
 /// The key of a Coming up line made from the work ledger: `work:<session>|<work id>`.
@@ -87,6 +87,17 @@ pub enum StartMenu {
     From,
 }
 
+impl StartMenu {
+    /// For `Workspace::menu_opens`.
+    pub fn name(self) -> &'static str {
+        match self {
+            StartMenu::Agent => "today-agent",
+            StartMenu::Project => "today-project",
+            StartMenu::From => "today-from",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
     #[default]
@@ -133,10 +144,8 @@ pub struct TodayUi {
     pub start_project: Option<String>,
     /// The worktree to start in; none: a new worktree.
     pub start_from: Option<PathBuf>,
-    /// The pill whose list is open, and where it was clicked.
-    pub menu: Option<(StartMenu, Point<Pixels>)>,
-    /// The press outside the list that closed it, and the pill of that list (`pill_click`).
-    menu_closed_by: Option<(StartMenu, Point<Pixels>)>,
+    /// The pill whose list is open.
+    pub menu: Option<StartMenu>,
     /// A Send is under way (a second one does nothing); `sent`: it worked, and the box empties.
     pub sending: bool,
     pub sent: bool,
@@ -232,7 +241,6 @@ impl TodayUi {
             start_project: None,
             start_from: None,
             menu: None,
-            menu_closed_by: None,
             sending: false,
             sent: false,
             // The conversation with the manager is the first thing of the right panel (with the
@@ -276,17 +284,6 @@ pub(crate) struct NeedRow {
 /// The time since `at` is past `every` (or there was no `at`).
 fn due(at: Option<Instant>, every: Duration) -> bool {
     at.is_none_or(|at| at.elapsed() >= every)
-}
-
-/// Whether the list of the pill `which` is open after a click on that pill that began with a
-/// press at `press`: it opens, or closes when it is open. An open list closes itself at a press
-/// outside it (`closed_by`), which comes before the click on the pill: a click on its own pill
-/// that began with that same press leaves it closed, instead of opening it again.
-fn pill_click(open: Option<StartMenu>, closed_by: Option<(StartMenu, Point<Pixels>)>, which: StartMenu, press: Option<Point<Pixels>>) -> bool {
-    if closed_by.is_some_and(|(closed, at)| closed == which && Some(at) == press) {
-        return false;
-    }
-    open != Some(which)
 }
 
 /// Which of the start box's `choices` (agent, account, label) the agent pill shows: the one the
@@ -1254,7 +1251,8 @@ impl Workspace {
         let pill = |id: &'static str, icon: AnyElement, label: String, which: Option<StartMenu>, cx: &mut Context<Self>| {
             // A pill is as wide as its words, and no wider than its row: in a centre narrower
             // than the pill, the words are cut with an ellipsis.
-            div()
+            let list = which.filter(|which| self.today.menu == Some(*which)).map(|which| self.today_start_menu(which, cx));
+            let pill = div()
                 .id(id)
                 .flex()
                 .min_w_0()
@@ -1275,16 +1273,12 @@ impl Workspace {
                     d.cursor_pointer()
                         .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
                         .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::card_soft_text()))
-                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                            let press = match event {
-                                ClickEvent::Mouse(click) => Some(click.down.position),
-                                _ => None,
-                            };
-                            let open = pill_click(this.today.menu.map(|(open, _)| open), this.today.menu_closed_by.take(), which, press);
-                            this.today.menu = open.then(|| (which, event.position()));
+                        .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                            this.today.menu = this.menu_opens(which.name(), click).then_some(which);
                             cx.notify();
                         }))
-                })
+                });
+            ui::below(pill, list, ui::MenuPlace::default())
         };
         let other_button = other.map(|(glyph, label, words)| {
             div()
@@ -1425,23 +1419,8 @@ impl Workspace {
     }
 
     /// The open list of a pill of the start box.
-    fn today_start_menu(&self, which: StartMenu, at: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
-        let choice = |id: String, label: String, on: bool| {
-            div()
-                .id(SharedString::from(id))
-                .flex()
-                .items_center()
-                .gap(theme::sz(8.))
-                .px(theme::sz(10.))
-                .py(theme::sz(6.))
-                .rounded(theme::sz(6.))
-                .text_size(theme::sz(13.))
-                .text_color(theme::text())
-                .when(on, |d| d.bg(theme::selected()).font_weight(FontWeight::MEDIUM))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-        };
+    fn today_start_menu(&self, which: StartMenu, cx: &mut Context<Self>) -> AnyElement {
+        let choice = |id: String, label: String, on: bool| ui::menu_row(SharedString::from(id), label, None, on, true);
         let rows: Vec<AnyElement> = match which {
             StartMenu::Agent => {
                 let (agent_now, account_now, _) = self.start_agent();
@@ -1500,30 +1479,7 @@ impl Workspace {
                     .collect()
             }
         };
-        deferred(
-            anchored().position(at).snap_to_window_with_margin(theme::sz(8.)).child(
-                div()
-                    .id("today-start-menu")
-                    .occlude()
-                    .min_w(theme::sz(200.))
-                    .max_w(theme::sz(320.))
-                    .max_h(theme::sz(320.))
-                    .overflow_y_scroll()
-                    .p_1()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme::border_strong())
-                    .bg(theme::dialog())
-                    .shadow_lg()
-                    .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                        this.today.menu_closed_by = this.today.menu.take().map(|(which, _)| (which, event.position));
-                        cx.notify();
-                    }))
-                    .children(rows),
-            ),
-        )
-        .with_priority(4)
-        .into_any_element()
+        ui::menu("today-start-menu", 280.).max_h(theme::sz(320.)).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(rows).into_any_element()
     }
 
     // ----- the page --------------------------------------------------------------------------------
@@ -1554,7 +1510,6 @@ impl Workspace {
         let picture = self.render_scene_card(cx);
         let grid = part(Part::Cards, || self.today_grid(&view, columns, &managed, cx));
         let list = part(Part::List, || self.today_list(&view, cx));
-        let menu = self.today.menu.map(|(which, at)| self.today_start_menu(which, at, cx));
         let content = div().w_full().flex().justify_center().child(
             div().w_full().max_w(theme::sz(1000.)).flex().flex_col().gap(theme::sz(cards::GAP)).px(theme::sz(22.)).pt(theme::sz(28.)).pb(theme::sz(40.)).child(start).children(picture).child(grid).child(list),
         );
@@ -1573,7 +1528,6 @@ impl Workspace {
             .text_color(theme::text())
             .child(layer)
             .child(ui::scroll_area("today-scroll", &self.today.scroll, content))
-            .children(menu)
             .into_any_element()
     }
 
@@ -2692,23 +2646,6 @@ mod sample {
 mod tests {
     use super::*;
     use gpui::point;
-
-    /// A press on an open pill closes its list (the press is outside the list), and the click
-    /// that the press began leaves it closed.
-    #[test]
-    fn a_click_on_the_open_pill_closes_its_list() {
-        let (on_pill, elsewhere) = (point(px(40.), px(300.)), point(px(600.), px(80.)));
-        // Closed: a click opens it.
-        assert!(pill_click(None, None, StartMenu::Project, Some(on_pill)));
-        // Open: the press closed it, and the click of that press keeps it closed.
-        assert!(!pill_click(None, Some((StartMenu::Project, on_pill)), StartMenu::Project, Some(on_pill)));
-        // A click with no press outside the list before it (a keyboard click) closes an open list.
-        assert!(!pill_click(Some(StartMenu::Project), None, StartMenu::Project, None));
-        // The press on another pill closed this list: that pill opens its own.
-        assert!(pill_click(None, Some((StartMenu::Agent, on_pill)), StartMenu::Project, Some(on_pill)));
-        // A list closed by a press elsewhere: a later click on its pill opens it again.
-        assert!(pill_click(None, Some((StartMenu::Project, elsewhere)), StartMenu::Project, Some(on_pill)));
-    }
 
     /// A scratch Glasscode folder and a test never read the real home's agent history; a made-up
     /// home is read in its place when one is named.

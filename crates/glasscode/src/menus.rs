@@ -42,6 +42,8 @@ pub fn hangs(trigger: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, 
     };
     let height = want.height.min(if up { over } else { under });
     let y = if up { trigger.top() - gap - height } else { trigger.bottom() + gap };
+    // The page can scroll its trigger away.
+    let y = y.min(window.height - edge - height).max(edge);
     let x = if place.right { trigger.right() - want.width } else { trigger.left() };
     let x = x.min(window.width - edge - want.width).max(edge);
     Hangs { at: point(x, y), height, up }
@@ -151,8 +153,8 @@ impl Workspace {
         if let Some(path) = self.gh.files.menu.as_ref().filter(|_| self.show_right && self.right_tab == RightTab::Files) {
             return Some(path.clone());
         }
-        if self.today.menu.is_some() {
-            return Some("today".into());
+        if let Some(menu) = self.today.menu {
+            return Some(menu.name().into());
         }
         self.tickets.picker.map(String::from)
     }
