@@ -424,7 +424,9 @@ pub fn quiet_button(id: impl Into<ElementId>, glyph: Option<&'static [u8]>, labe
 /// A second action as its icon alone. Its name is in the `tip` that it always has.
 pub fn quiet_icon(id: impl Into<ElementId>, glyph: &'static [u8], name: impl Into<SharedString>) -> Stateful<Div> {
     let name = name.into();
-    pressable(compact(id).px_0().w(theme::sz(COMPACT)).text_color(theme::text_soft())).aria_label(name.clone()).tooltip(tip(name)).child(icons::icon(glyph, theme::sz(15.), theme::sz(15.), theme::text_soft()))
+    // The ✕ fills its square, and the others leave a margin in theirs.
+    let side = if std::ptr::eq(glyph, icons::CLOSE) { 11. } else { 15. };
+    pressable(compact(id).px_0().w(theme::sz(COMPACT)).text_color(theme::text_soft())).aria_label(name.clone()).tooltip(tip(name)).child(icons::icon(glyph, theme::sz(side), theme::sz(side), theme::text_soft()))
 }
 
 /// Words that do something, in a line of quiet text.
@@ -522,7 +524,7 @@ pub fn menu_row(id: impl Into<ElementId>, label: impl Into<SharedString>, note: 
         .border_1()
         .border_color(transparent_black())
         .when(!can, |d| d.text_color(theme::faint()))
-        .child(div().flex_1().min_w_0().child(label.into()))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label.into()))
         .children(note.map(|note| div().flex_none().max_w(relative(0.6)).text_size(theme::sz(11.5)).text_color(theme::muted()).child(note)))
         .when(lit, |d| d.child(icons::icon(icons::CHECK, theme::sz(13.), theme::sz(13.), theme::text())));
     // After its button ([`opens`]).

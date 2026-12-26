@@ -14,6 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use glasscode_core::model::{Session, pr_ref};
 use glasscode_core::ops::job::Job;
@@ -22,7 +23,7 @@ use glasscode_core::video::films::{Film, Part};
 use glasscode_core::video::shelf::{self, Deed, Look, Shelved};
 use glasscode_core::video::tab::{Stage, Stamp};
 use glasscode_core::{day, paths};
-use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight, ObjectFit, Pixels, Point, RenderImage, SharedString, Stateful, Window, anchored, deferred, div, img, prelude::*};
+use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage, SharedString, Stateful, Window, div, prelude::*};
 use serde_json::json;
 
 use crate::backdrop;
@@ -31,7 +32,7 @@ use crate::icons;
 use crate::shell::View;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
-use crate::tickets_view::{control, search_field};
+use crate::tickets_view::search_field;
 use crate::ui;
 use crate::video_ops::Making;
 use crate::video_tab::{quiet, to_image};
@@ -40,9 +41,11 @@ use crate::workspace::Workspace;
 /// The width of the page's column at 100 %, as on the Pull requests page.
 const MAX_WIDTH: f32 = 960.;
 const MARGIN: f32 = 20.;
-const GAP: f32 = 14.;
+const GAP: f32 = 16.;
 /// The least width of a card; as many stand in a row as fit.
-const CARD: f32 = 230.;
+const CARD: f32 = 260.;
+/// The height of what stands in the header.
+const BAR: f32 = 32.;
 /// Below this room the search field and the projects have a line of their own.
 const NARROW: f32 = 620.;
 /// The most of a picture that is kept, in pixels a side: a card is never wider than this at 130 %.
@@ -54,8 +57,10 @@ const PIXELS: u32 = 640;
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Menu {
     Projects,
-    /// What else can be done with this film.
+    /// What can be done with this film.
     Film(String),
+    /// The same, on the card of its pull request.
+    Pull(String),
 }
 
 /// Everything a click does here: one place says it ([`Workspace::films_act`]).
@@ -68,8 +73,12 @@ enum Act {
     /// Forget the search and the project.
     ShowAll,
     Cancel(Arc<Job>),
-    /// Show the storyboard that waits for the person: the tab of this film session.
+    /// Show the film that this session makes: its tab, with the storyboard that waits for the person.
     Look(String),
+    /// Play this film, or show it in its tab: a walkthrough, whose chapters are picked there.
+    Open(String),
+    /// A new film of this pull request, asked for from this session.
+    Pull { repo: String, number: u64, session: String },
     Do(String, Deed),
     /// The ✕ of a strip, for the films it speaks of.
     PutAway(Vec<String>),
@@ -93,23 +102,31 @@ pub struct FilmsPage {
     project: Option<String>,
     /// The page's controls, or those of the Show me how tab, were given the keyboard.
     pub(crate) keys: bool,
-    menu: Option<(Menu, Point<Pixels>)>,
-    /// The press outside a list that closed it: it may be on the list's own button.
-    closed: Option<(Menu, Point<Pixels>)>,
+    menu: Option<Menu>,
+    /// The menu opens over its button: that is low in the window.
+    up: bool,
+    /// What opened it with the keyboard, which goes back there.
+    from: Option<FocusHandle>,
+    /// The menu that a press outside it closed, and when: the press may be on its own button.
+    closed: Option<(Menu, Instant)>,
+    /// The keyboard is on the page, and on no control of it.
+    focus: FocusHandle,
+    /// The page was not shown yet since the person came to it: it takes the keyboard then.
+    pub(crate) arrives: bool,
     /// The film sessions whose turn "Film ready" told of: their "finished" would say it again.
     pub(crate) told: HashSet<String>,
 }
 
 impl FilmsPage {
     pub fn new(cx: &mut Context<Workspace>) -> FilmsPage {
-        let query = cx.new(|cx| TextInput::new("Search", cx));
+        let query = cx.new(|cx| TextInput::new("Search", cx).reached());
         cx.subscribe(&query, |_: &mut Workspace, query, event: &InputEvent, cx| match event {
             InputEvent::Changed => cx.notify(),
             InputEvent::Cancel => query.update(cx, |query, cx| query.set_text("", cx)),
             InputEvent::Submit => {}
         })
         .detach();
-        FilmsPage { list: Vec::new(), known: false, error: None, pictures: HashMap::new(), asked: Default::default(), look: 0, query, project: None, keys: false, menu: None, closed: None, told: HashSet::new() }
+        FilmsPage { list: Vec::new(), known: false, error: None, pictures: HashMap::new(), asked: Default::default(), look: 0, query, project: None, keys: false, menu: None, up: false, from: None, closed: None, focus: cx.focus_handle(), arrives: false, told: HashSet::new() }
     }
 
     fn get(&self, id: &str) -> Option<&Shelved> {
@@ -120,6 +137,12 @@ impl FilmsPage {
 /// How many cards stand in a row of `room`.
 fn columns(room: f32) -> u16 {
     ((room + GAP) / (CARD + GAP)).floor().clamp(1., 4.) as u16
+}
+
+/// The picture of the film `id`, read and drawn: call it in the background.
+pub(crate) fn read_picture(id: &str) -> Option<(Stamp, Arc<RenderImage>)> {
+    let picture = shelf::picture(&paths::root(), id, None)?;
+    Some((picture.stamp, to_image(&picture.bytes?, PIXELS)?))
 }
 
 /// `element` does `act`.
@@ -222,11 +245,7 @@ impl Workspace {
         let film = id.to_string();
         cx.spawn(async move |this, cx| {
             let id = film.clone();
-            let drawn = cx.background_spawn(async move {
-                let picture = shelf::picture(&paths::root(), &film, None)?;
-                Some((picture.stamp, to_image(&picture.bytes?, PIXELS)?))
-            });
-            let Some(drawn) = drawn.await else { return };
+            let Some(drawn) = cx.background_spawn(async move { read_picture(&film) }).await else { return };
             let _ = this.update(cx, |ws, cx| {
                 if let Some((_, old)) = ws.films.pictures.insert(id, drawn) {
                     cx.drop_image(old, None);
@@ -281,17 +300,21 @@ impl Workspace {
 
     fn films_act(&mut self, act: Act, event: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.notify();
-        let (menu, closed) = (self.films.menu.take(), self.films.closed.take());
+        let closed = self.films.closed.take();
+        let menu = self.films.menu.clone();
+        self.films_menu_shut(window, cx);
         match act {
             Act::Make => self.open_film_form(window, cx),
             Act::Menu(which) => {
-                let press = match event {
-                    ClickEvent::Mouse(click) => Some(click.down.position),
-                    _ => None,
-                };
-                let was_open = menu.is_some_and(|(open, _)| open == which) || closed.is_some_and(|(open, at)| open == which && Some(at) == press);
-                self.films.menu = (!was_open).then(|| (which, event.position()));
+                let just_closed = closed.is_some_and(|(closed, at)| closed == which && at.elapsed() < Duration::from_millis(400));
+                if menu.as_ref() != Some(&which) && !just_closed {
+                    self.films.up = event.position().y > window.viewport_size().height * 0.6;
+                    self.films.from = window.focused(cx).filter(|_| matches!(event, ClickEvent::Keyboard(_)));
+                    self.films.menu = Some(which);
+                }
             }
+            Act::Open(id) => self.film_show(&id, window, cx),
+            Act::Pull { repo, number, session } => self.film_pull_request(&repo, number, Some(session), window, cx),
             Act::Project(project) => self.films.project = project,
             Act::ShowAll => {
                 self.films.project = None;
@@ -305,6 +328,31 @@ impl Workspace {
                 self.save();
             }
         }
+    }
+
+    /// Close the open menu. The keyboard goes back to what opened it. Whether one was open.
+    fn films_menu_shut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(from) = self.films.from.take() {
+            window.focus(&from, cx);
+        }
+        self.films.menu.take().is_some()
+    }
+
+    /// Tab goes from control to control, Esc closes the menu that is open and the arrows go through it.
+    fn films_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::tab_moves(event, window, cx) {
+            return;
+        }
+        // Only a menu that the keyboard opened has it.
+        let in_menu = self.films.menu.is_some() && self.films.from.is_some();
+        match event.keystroke.key.as_str() {
+            "escape" if self.films_menu_shut(window, cx) => {}
+            "down" if in_menu => window.focus_next(cx),
+            "up" if in_menu => window.focus_prev(cx),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
     }
 
     /// Do `deed` with the film `id`.
@@ -410,36 +458,76 @@ impl Workspace {
         of_it || (film.film_session.is_some() && tab.and_then(|worktree| self.film_tabs.get(&worktree)?.film_session().map(str::to_string)) == film.film_session)
     }
 
-    /// "▶ The cache that lied · 1:07 · Play · Show in folder · ✕" over the session the film came
-    /// from and over the one that made it. It is the app's, and no part of what was said there. A
-    /// walkthrough has a ▶ for each chapter.
+    /// Show the film `id`: play it, or a walkthrough in its tab, where a chapter is picked.
+    pub(crate) fn film_show(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let walkthrough = self.films.get(id).map(|one| one.film.clone()).filter(|film| film.chapter.is_some());
+        if !walkthrough.is_some_and(|film| self.open_film_in_tab(&film, window, cx)) {
+            self.film_play(id, window, cx);
+        }
+    }
+
+    /// The film of a pull request that ▶ shows, when there is one.
+    pub(crate) fn film_id_of_pull_request(&self, repo: &str, number: u64) -> Option<String> {
+        shelf::of_pull_request(&self.films.list, &pr_ref(repo, number))?.first().map(|one| one.film.id.clone())
+    }
+
+    /// The picture of a film with its name and length, then Play, its folder and ✕, over the session
+    /// the film came from and over the one that made it. It is the app's, and no part of what was said
+    /// there. The chapters of a walkthrough are picked in its tab.
     pub(crate) fn film_strip(&self, session: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = shelf::strip(&self.films.list, session, &self.state.film_strips_dismissed)?;
         let first = &card.first()?.film;
-        let plays: Vec<_> = card.iter().map(|one| does(play_word(&one.film, |label| small_word(SharedString::from(format!("film-strip-play-{}", one.film.id)), label)), Act::Do(one.film.id.clone(), Deed::Play), cx)).collect();
-        let folder = does(small_word("film-strip-folder", Deed::ShowInFolder.label()), Act::Do(first.id.clone(), Deed::ShowInFolder), cx);
+        let play = does(ui::quiet_button("film-strip-play", Some(icons::PLAY), show_word(first)), Act::Open(first.id.clone()), cx);
+        let folder = does(ui::quiet_icon("film-strip-folder", icons::FOLDER, Deed::ShowInFolder.label()), Act::Do(first.id.clone(), Deed::ShowInFolder), cx);
         let away = put_away_button("film-strip-away", "Put it away. The film stays on the Films page.");
-        let strip = strip_line(film_name(&card)).children(plays).child(folder).child(does(away, Act::PutAway(card.iter().map(|one| one.film.id.clone()).collect()), cx));
+        let picture = div().flex_none().w(theme::sz(24. * 16. / 9.)).child(self.film_thumb_box(&first.id, 4., cx));
+        let strip = strip_line(picture, film_name(&card)).child(play).child(folder).child(does(away, Act::PutAway(card.iter().map(|one| one.film.id.clone()).collect()), cx));
         Some(strip.into_any_element())
     }
 
-    /// The film of a pull request, for the card of its tab. It has no ✕: it is not in the way there,
+    /// The film of a pull request, for the card of its tab: its picture, its name, Play, and the rest
+    /// in "…", where another one is asked for from `session`. It has no ✕: it is not in the way there,
     /// and it is where the film is found once its strip was put away.
-    pub(crate) fn film_of_pull_request(&self, repo: &str, number: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(crate) fn film_of_pull_request(&self, repo: &str, number: u64, session: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let card = shelf::of_pull_request(&self.films.list, &pr_ref(repo, number))?;
         let film = &card.first()?.film;
-        let word = |deed: Deed, id: &'static str, cx: &mut Context<Self>| does(ui::pill(id, deed.label()), Act::Do(film.id.clone(), deed), cx);
-        let plays: Vec<_> = card.iter().map(|one| does(play_word(&one.film, |label| ui::pill(SharedString::from(format!("gh-film-play-{}", one.film.id)), label)), Act::Do(one.film.id.clone(), Deed::Play), cx)).collect();
-        // Of a walkthrough, the menu of each chapter on the Films page has its own.
-        let small = (card.len() == 1 && card[0].small.is_some()).then(|| word(Deed::CopySmallPath, "gh-film-small", cx).tooltip(ui::tip("GitHub takes files up to 10 MB in a comment. This copy fits.")));
-        let name = div().flex().items_center().gap(theme::sz(8.)).text_size(theme::sz(12.5)).text_color(theme::muted()).child(icons::icon(icons::FILM, theme::sz(14.), theme::sz(14.), theme::text_soft())).child(film_name(&card));
-        let words = div().flex().flex_wrap().gap(theme::sz(6.)).children(plays).child(word(Deed::ShowInFolder, "gh-film-folder", cx)).children(small);
-        Some(div().flex().flex_col().gap(theme::sz(8.)).mt_1().pt_2().border_t_1().border_color(theme::border()).child(name).child(words).into_any_element())
+        let when = shelf::when(card.iter().map(|one| one.film.created).max().unwrap_or_default(), day::today());
+        let length = [shelf::chapters(&card), Some(answers::length(shelf::seconds(&card))), Some(when)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let menu = Menu::Pull(film.id.clone());
+        let open = self.films.menu.as_ref() == Some(&menu);
+        let again = Act::Pull { repo: repo.into(), number, session: session.into() };
+        let rows = open.then(|| {
+            let mut rows = self.film_card_rows(&card, cx);
+            rows.insert(0, ui::menu_line().into_any_element());
+            rows.insert(0, does(ui::menu_row("gh-film-again", "Make a new film", None, false, true), again, cx).into_any_element());
+            self.films_menu(if film.chapter.is_some() { 280. } else { 230. }, rows, cx)
+        });
+        let more = ui::below(does(ui::opens(ui::quiet_icon("gh-film-more", icons::MORE, "More"), open), Act::Menu(menu), cx), rows, ui::MenuPlace { right: true, up: self.films.up });
+        let there = card.iter().any(|one| one.path.is_some());
+        let play = there.then(|| does(ui::quiet_button("gh-film-play", None, show_word(film)), Act::Open(film.id.clone()), cx));
+        let group = SharedString::from("gh-film");
+        let picture = self.film_thumb_box(&film.id, 5., cx).id("gh-film-picture").group(group.clone());
+        let picture = match there {
+            true => does(ui::reach(picture.cursor_pointer().aria_label(show_word(film)).child(ui::play_mark(group, 22.))), Act::Open(film.id.clone()), cx),
+            false => picture,
+        };
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .child(div().text_size(theme::sz(13.)).line_height(theme::sz(18.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(film.title.clone()))
+            .child(one_line(if there { length } else { "Its file is gone.".into() }));
+        let line = div().flex().items_center().gap(theme::sz(8.)).child(div().flex_none().w(theme::sz(64.)).child(picture)).child(words).children(play).child(more);
+        Some(div().mt_1().pt(theme::sz(10.)).border_t_1().border_color(theme::border()).child(line).into_any_element())
     }
 
     // ----- the page -----------------------------------------------------------------------------------
 
     pub fn render_films(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // The keyboard stands on the page, so that Tab moves in it.
+        if self.modal.is_none() && self.palette.is_none() && (std::mem::take(&mut self.films.arrives) || self.focus_handle_ref().is_focused(window)) {
+            self.films.keys = true;
+            window.focus(&self.films.focus.clone(), cx);
+        }
         let room = (self.centre_width() - 2. * MARGIN).min(MAX_WIDTH - 2. * MARGIN);
         let making = self.films_in_progress();
         let any = !making.is_empty() || self.films_shown().next().is_some();
@@ -456,33 +544,37 @@ impl Workspace {
             self.films_empty(cx)
         } else {
             let today = day::today();
+            let project_of = |film: &Film| film.project.as_deref().and_then(|id| self.state.project(id)).map(|project| project.name.as_str());
             let mut cards: Vec<AnyElement> = making.iter().filter(|making| look.takes_project(making.project.as_deref()) && look.takes_words(&[&making.title])).enumerate().map(|(i, making)| self.films_making(i, making, cx)).collect();
             for card in shelf::cards(&self.films.list).into_iter().filter(|card| self.film_shows(card[0])) {
                 let film = &card[0].film;
-                let project = film.project.as_deref().and_then(|id| self.state.project(id)).map(|project| project.name.as_str());
+                let project = project_of(film);
                 let session = self.state.session(&film.subject.reference).map(|session| self.session_title(session));
                 let subject = shelf::subject(film, session.as_deref());
                 if look.takes(&card, project.unwrap_or_default(), &subject) {
-                    cards.push(self.film_card(&card, subject, shelf::facts(&card, project, today), cx));
+                    let when = shelf::when(card.iter().map(|one| one.film.created).max().unwrap_or_default(), today);
+                    let said = Said { subject: subject.clone(), rest: project.into_iter().chain([when.as_str()]).map(|part| format!(" · {part}")).collect(), whole: format!("{}\n{subject}\n{}", film.title, shelf::facts(&card, project, today)) };
+                    cards.push(self.film_card(&card, said, cx));
                 }
             }
             if cards.is_empty() {
+                let words = words.trim();
                 glass_panel()
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .gap(theme::sz(12.))
-                    .px(theme::sz(14.))
-                    .py(theme::sz(12.))
-                    .child(div().flex_1().min_w_0().text_color(theme::text_soft()).child(if words.trim().is_empty() { "No film here.".to_string() } else { format!("No film has “{}” in it.", words.trim()) }))
-                    .child(does(ui::button("films-all", "Show all films"), Act::ShowAll, cx))
+                    .gap(theme::sz(10.))
+                    .py(theme::sz(56.))
+                    .child(div().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text_soft()).child(if words.is_empty() { "No film here.".to_string() } else { format!("No film has “{words}” in it.") }))
+                    .child(does(ui::quiet_button("films-all", None, if project.is_some() || words.is_empty() { "Show all films" } else { "Clear search" }), Act::ShowAll, cx))
                     .into_any_element()
             } else {
                 div().grid().grid_cols(columns(room)).gap(theme::sz(GAP)).children(cards).into_any_element()
             }
         };
-        let header = self.films_header(any, room < NARROW, project.as_deref(), window, cx);
+        let count = shelf::cards(&self.films.list).into_iter().filter(|card| self.film_shows(card[0])).count();
+        let header = self.films_header(any, count, room < NARROW, project.as_deref(), window, cx);
         let page = div().flex().flex_col().gap(theme::sz(GAP)).w_full().max_w(theme::sz(MAX_WIDTH)).px(theme::sz(MARGIN)).pt(theme::sz(16.)).pb(theme::sz(24.)).child(header).child(body);
-        let menu = self.films.menu.clone().and_then(|(which, at)| self.films_menu(which, at, cx));
         let scroll = window.use_keyed_state("films-scroll", cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let layer = self.backdrop_layer(crate::tickets_view::BACKDROP, window, cx);
         div()
@@ -494,30 +586,27 @@ impl Workspace {
             .h_full()
             .bg(theme::bg())
             .text_color(theme::text())
+            .track_focus(&self.films.focus)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.films_key_down(event, window, cx)))
             .child(layer)
             .child(ui::scroll_area("films-scroll", &scroll, div().flex().justify_center().w_full().child(page)))
-            .children(menu)
             .into_any_element()
     }
 
-    /// The page's name, the search and the projects while there is a film, and "Make a film…".
-    fn films_header(&self, any: bool, narrow: bool, project: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The page's name with how many films there are, the search and the projects while there is one, and
+    /// "New film".
+    fn films_header(&self, any: bool, count: usize, narrow: bool, project: Option<&str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let name = |project: &str| self.state.project(project).map(|project| project.name.clone());
+        let bar = |button: Stateful<Div>| button.h(theme::sz(BAR));
         let find = any.then(|| {
             let query = self.films.query.clone();
             let focused = query.read(cx).focus_handle_clone().is_focused(window);
-            let projects = control()
-                .id("films-project")
-                .gap(theme::sz(7.))
-                .px(theme::sz(10.))
-                .flex_none()
-                .max_w(theme::sz(200.))
-                .cursor_pointer()
-                .hover(|s| s.border_color(theme::faint()))
-                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(project.and_then(name).unwrap_or_else(|| "All projects".into())))
-                .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::faint()));
+            let open = self.films.menu == Some(Menu::Projects);
+            let value = project.and_then(name).unwrap_or_else(|| "All projects".into());
+            let projects = ui::opens(bar(ui::value_pill("films-project", None, value, open).max_w(theme::sz(200.)).border_color(theme::border())), open).aria_label("Films of a project");
+            let projects = ui::below(does(projects, Act::Menu(Menu::Projects), cx), open.then(|| self.films_projects(cx)), ui::MenuPlace { right: true, up: false }).flex_none();
             let search = search_field(query, focused).flex_1().min_w(theme::sz(120.)).when(!narrow, |d| d.max_w(theme::sz(260.)));
-            div().flex().flex_1().min_w_0().items_center().justify_end().gap(theme::sz(8.)).child(search).child(does(projects, Act::Menu(Menu::Projects), cx))
+            div().flex().flex_1().min_w_0().items_center().justify_end().gap(theme::sz(8.)).child(search).child(projects)
         });
         let title = div()
             .flex()
@@ -525,9 +614,10 @@ impl Workspace {
             .items_center()
             .gap(theme::sz(10.))
             .child(icons::icon(icons::FILM, theme::sz(18.), theme::sz(18.), theme::text_soft()))
-            .child(div().text_size(theme::sz(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Films"));
-        let make = does(ui::button("films-make", "Make a film…").flex_none(), Act::Make, cx);
-        let line = div().flex().items_center().gap(theme::sz(10.)).min_h(theme::sz(32.)).child(title);
+            .child(div().text_size(theme::sz(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Films"))
+            .when(count > 0, |d| d.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(count.to_string())));
+        let make = does(bar(ui::main_button("films-make", Some(icons::PLUS), "New film")), Act::Make, cx);
+        let line = div().flex().items_center().gap(theme::sz(8.)).min_h(theme::sz(BAR)).child(title);
         let panel = glass_panel().flex().flex_none().flex_col().gap(theme::sz(10.)).px(theme::sz(14.)).py(theme::sz(10.));
         match find {
             Some(find) if narrow => panel.child(line.child(div().flex_1()).child(make)).child(find),
@@ -538,7 +628,7 @@ impl Workspace {
         .into_any_element()
     }
 
-    /// No film was made yet: what one is, and where to ask for it.
+    /// No film was made yet: what one is.
     fn films_empty(&self, cx: &mut Context<Self>) -> AnyElement {
         let card = glass_panel()
             .flex()
@@ -546,12 +636,11 @@ impl Workspace {
             .items_center()
             .gap(theme::sz(10.))
             .px(theme::sz(24.))
-            .py(theme::sz(44.))
-            .child(icons::icon(icons::FILM, theme::sz(30.), theme::sz(30.), theme::text_soft()))
+            .py(theme::sz(64.))
+            .child(icons::icon(icons::FILM, theme::sz(28.), theme::sz(28.), theme::text_soft()))
             .child(div().text_size(theme::sz(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("No films yet"))
-            .child(quiet("A film is a short cartoon with a voice. It explains what a session did, what a pull request changes, or anything you ask about your code.").max_w(theme::sz(440.)).text_center())
-            .child(quiet("Ask for one here, with “Show me how…” in the menu of a session or a worktree, or with ▶ on a pull request.").max_w(theme::sz(440.)).text_center())
-            .child(does(ui::primary_button("films-first", "Make a film…").mt(theme::sz(6.)), Act::Make, cx));
+            .child(quiet("A film is a short cartoon with a voice. It explains a session, a pull request, or anything you ask about your code.").max_w(theme::sz(380.)).text_center())
+            .child(does(ui::main_button("films-first", Some(icons::PLUS), "New film").mt(theme::sz(8.)), Act::Make, cx));
         crate::motion::fade_in("films-empty", card).into_any_element()
     }
 
@@ -583,170 +672,133 @@ impl Workspace {
         let project = making.project.as_deref().and_then(|id| self.state.project(id)).map(|project| project.name.clone());
         // One that waits for the person does not move, and is not stuck: it says whose turn it is.
         let waits = making.stage == Stage::YourTurn;
-        let words = if waits { "Waits for you to look at the storyboard".to_string() } else { making.stage.words() };
-        let words = match making.chapter {
-            Some(part) => format!("Chapter {} of {} · {words}", part.number, part.of),
-            None => words,
+        let words = if waits { "The storyboard waits for you".to_string() } else { making.stage.words() };
+        let chapter = making.chapter.map(|part| format!("Chapter {} of {}", part.number, part.of));
+        let line = [chapter, Some(words), project].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let group = SharedString::from(format!("films-making-{i}"));
+        let picture = match waits {
+            true => ui::picture_box(None, ObjectFit::Cover, 7.).flex().items_center().justify_center().children(making.maker.clone().map(|maker| does(ui::quiet_button(("films-look", i), None, "Look at the storyboard"), Act::Look(maker), cx))),
+            false => ui::picture_waits(("films-comes", i), 7.).child(div().absolute().left(theme::sz(8.)).right(theme::sz(8.)).bottom(theme::sz(8.)).child(ui::thin_bar(making.stage.meter()))),
         };
-        let meter = (!waits).then(|| div().flex().w_full().pt(theme::sz(4.)).px(theme::sz(4.)).child(ui::meter(making.stage.meter().unwrap_or(0.), false)));
-        let look = making.maker.clone().filter(|_| waits).map(|maker| does(ui::primary_button(("films-look", i), "Look at it"), Act::Look(maker), cx));
-        card(("films-making", i), blank())
-            .child(title_line(&making.title))
-            .child(quiet(words).px(theme::sz(4.)))
-            .children(project.map(one_line))
-            .children(meter)
-            .child(foot().children(look).child(does(ui::button(("films-cancel", i), "Cancel"), Act::Cancel(making.job.clone()), cx)))
-            .into_any_element()
-    }
-
-    /// A film, or a walkthrough with its chapters.
-    fn film_card(&self, chapters: &[&Shelved], subject: String, facts: String, cx: &mut Context<Self>) -> AnyElement {
-        if chapters[0].film.chapter.is_some() {
-            return self.film_walkthrough(chapters, subject, facts, cx);
-        }
-        let shelved = chapters[0];
-        let film = &shelved.film;
-        let id = |part: &str| SharedString::from(format!("film-{part}-{}", film.id));
-        let there = shelved.path.is_some();
-        let card = card(id("card"), self.film_card_picture(shelved, cx)).child(title_line(&film.title)).child(one_line(subject)).child(one_line(facts));
-        // An open menu starts at the pointer, where the button's tip would cover its first line.
-        let open = matches!(&self.films.menu, Some((Menu::Film(of), _)) if *of == film.id);
-        let card = match there {
-            true => card.child(
-                foot()
-                    .child(does(ui::button_with_icon(id("play"), icons::PLAY, Some("Play")), Act::Do(film.id.clone(), Deed::Play), cx))
-                    .child(div().flex_1())
-                    .child(does(ui::button_with_icon(id("more"), icons::MORE, None).when(!open, |b| b.tooltip(ui::tip("More"))), Act::Menu(Menu::Film(film.id.clone())), cx)),
-            ),
-            false => card
-                .child(quiet("Its file is gone from Glasscode's folder.").px(theme::sz(4.)).text_color(theme::text()))
-                .child(foot().child(does(ui::button(id("delete"), Deed::Delete.label()), Act::Do(film.id.clone(), Deed::Delete), cx))),
-        };
-        card.into_any_element()
-    }
-
-    /// The picture on a card: a click plays the film.
-    fn film_card_picture(&self, shelved: &Shelved, cx: &mut Context<Self>) -> AnyElement {
-        let film = &shelved.film;
-        let there = shelved.path.is_some();
-        let picture = match self.films.pictures.get(&film.id) {
-            Some((_, image)) if there => frame().child(img(image.clone()).size_full().rounded(theme::sz(7.)).object_fit(ObjectFit::Cover)),
-            _ => blank(),
-        };
-        match there {
-            true => does(picture.id(SharedString::from(format!("film-picture-{}", film.id))).cursor_pointer().hover(|s| s.opacity(0.9)), Act::Do(film.id.clone(), Deed::Play), cx).into_any_element(),
-            false => picture.into_any_element(),
+        let stop = does(ui::quiet_icon(("films-cancel", i), icons::STOP, "Stop"), Act::Cancel(making.job.clone()), cx);
+        let said = div().flex().items_center().gap(theme::sz(6.)).when(waits, |d| d.child(ui::dot(theme::attention()).flex_none())).child(one_line(line).flex_1());
+        let card = card(group, picture, title_row(&making.title, stop.into_any_element()), said);
+        match making.maker.clone() {
+            Some(maker) => does(ui::reach(card.cursor_pointer()), Act::Look(maker), cx).into_any_element(),
+            None => card.into_any_element(),
         }
     }
 
-    /// A walkthrough: named by its first chapter, with a line for each. What else can be done with a
-    /// chapter is in the menu of its line.
-    fn film_walkthrough(&self, chapters: &[&Shelved], subject: String, facts: String, cx: &mut Context<Self>) -> AnyElement {
-        let first = chapters.iter().find(|one| one.path.is_some()).unwrap_or(&chapters[0]);
-        let lines: Vec<_> = chapters.iter().map(|one| self.film_chapter_line(one, cx)).collect();
-        card(SharedString::from(format!("film-card-{}", first.film.id)), self.film_card_picture(first, cx))
-            .child(title_line(&chapters[0].film.title))
-            .child(one_line(subject))
-            .child(one_line(facts))
-            .child(div().flex().flex_col().pt(theme::sz(4.)).children(lines))
-            .into_any_element()
+    /// A film, or a walkthrough with a second edge behind its picture. A click plays the film, and shows
+    /// the walkthrough in its tab, where a chapter is picked.
+    fn film_card(&self, chapters: &[&Shelved], said: Said, cx: &mut Context<Self>) -> AnyElement {
+        let film = &chapters[0].film;
+        let shown = chapters.iter().find(|one| one.path.is_some());
+        let group = SharedString::from(format!("film-card-{}", film.id));
+        let picture = match shown.and_then(|one| self.films.pictures.get(&one.film.id)) {
+            Some((_, picture)) => ui::picture_box(Some(picture.clone()), ObjectFit::Cover, 7.),
+            None => ui::picture_blank(7.),
+        };
+        let walkthrough = film.chapter.is_some();
+        let length = [shelf::chapters(chapters), Some(answers::length(shelf::seconds(chapters)))].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        let picture = picture.when(shown.is_some(), |d| d.child(ui::picture_badge(length)).when(!walkthrough, |d| d.child(ui::play_mark(group.clone(), 40.))));
+        let behind = |back: f32| div().absolute().top(theme::sz(-back)).left(theme::sz(back * 2.5)).right(theme::sz(back * 2.5)).h(theme::sz(8.)).rounded_t(theme::sz(6.)).border_1().border_color(theme::border_strong()).bg(theme::hover());
+        let picture = div().relative().when(walkthrough, |d| d.child(behind(5.)).child(behind(2.5))).child(picture);
+
+        let open = matches!(&self.films.menu, Some(Menu::Film(of)) if *of == film.id);
+        let more = ui::opens(ui::quiet_icon(SharedString::from(format!("film-more-{}", film.id)), icons::MORE, "More"), open);
+        // It is quiet until the pointer is on its card.
+        let more = more.when(!open, |d| d.opacity(0.6).group_hover(group.clone(), |s| s.opacity(1.)));
+        let more = ui::below(does(more, Act::Menu(Menu::Film(film.id.clone())), cx), open.then(|| self.films_menu(if walkthrough { 300. } else { 230. }, self.film_card_rows(chapters, cx), cx)), ui::MenuPlace { right: true, up: self.films.up });
+        let line = match shown {
+            // What a topic was about can be long: then that is cut short, and not the day.
+            Some(_) => div().flex().child(one_line(said.subject)).child(quiet(said.rest).flex_none()),
+            None => one_line("Its file is gone from Glasscode's folder.".into()),
+        };
+        let line = div().id("said").child(line).tooltip(ui::tip(said.whole));
+        let card = card(group, picture, title_row(&film.title, more.into_any_element()), line);
+        match shown {
+            Some(_) => does(ui::reach(card.cursor_pointer()), Act::Open(film.id.clone()), cx).into_any_element(),
+            None => card.into_any_element(),
+        }
     }
 
-    /// "▶ 2. How the cache forgets · 2:41 · …": a click on it plays the chapter.
-    fn film_chapter_line(&self, one: &Shelved, cx: &mut Context<Self>) -> Div {
-        let film = &one.film;
-        let id = |part: &str| SharedString::from(format!("film-chapter-{part}-{}", film.id));
-        let number = film.chapter.as_ref().map(|chapter| chapter.number).unwrap_or_default();
-        let there = one.path.is_some();
-        let color = if there { theme::text() } else { theme::faint() };
-        let title = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("{number}. {}", film.title));
-        let length = if there { answers::length(film.seconds) } else { "file is gone".into() };
-        let line = div()
-            .id(id("line"))
-            .flex()
-            .flex_1()
-            .min_w_0()
-            .items_center()
-            .gap(theme::sz(6.))
-            .h(theme::sz(26.))
-            .px(theme::sz(4.))
-            .rounded(theme::sz(6.))
-            .text_size(theme::sz(12.))
-            .text_color(color)
-            .child(icons::icon(icons::PLAY, theme::sz(10.), theme::sz(10.), if there { theme::text_soft() } else { theme::faint() }))
-            .child(title)
-            .child(div().flex_none().text_color(theme::card_soft_text()).child(length));
-        let line = if there { does(line.cursor_pointer().hover(|s| s.bg(theme::hover())), Act::Do(film.id.clone(), Deed::Play), cx) } else { line };
-        let open = matches!(&self.films.menu, Some((Menu::Film(of), _)) if *of == film.id);
-        let more = div()
-            .id(id("more"))
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(theme::sz(24.))
-            .rounded(theme::sz(6.))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme::hover()))
-            .when(!open, |d| d.tooltip(ui::tip("More")))
-            .child(icons::icon(icons::MORE, theme::sz(13.), theme::sz(13.), theme::text_soft()));
-        div().flex().items_center().gap(theme::sz(2.)).child(line).child(does(more, Act::Menu(Menu::Film(film.id.clone())), cx))
-    }
-
-    /// The list that is open: the projects with films, or what else can be done with a film.
-    fn films_menu(&self, which: Menu, at: Point<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let row = |id: SharedString, label: String, on: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(theme::sz(10.))
-                .h(theme::sz(28.))
-                .px_2p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(theme::sz(12.5))
-                .text_color(theme::text())
-                .hover(|s| s.bg(theme::hover()))
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
-                .when(on, |d| d.child(icons::icon(icons::CHECK, theme::sz(13.), theme::sz(13.), theme::accent())))
-        };
-        let rows: Vec<Stateful<Div>> = match which {
-            Menu::Projects => {
-                let chosen = self.films.project.as_deref();
-                let projects = shelf::projects(self.films_shown().map(|shelved| &shelved.film));
-                let lit = chosen.filter(|chosen| projects.contains(chosen));
-                let named = projects.iter().filter_map(|id| self.state.project(id)).map(|project| (Some(project.id.clone()), project.name.clone()));
-                [(None, "All projects".to_string())].into_iter().chain(named).enumerate().map(|(i, (id, name))| does(row(format!("films-project-{i}").into(), name, id.as_deref() == lit), Act::Project(id), cx)).collect()
-            }
-            Menu::Film(id) => {
-                let shelved = self.films.get(&id)?;
-                // Play is on the card itself.
-                let deeds = shelved.deeds(self.film_opens(&shelved.film).is_some()).into_iter().filter(|deed| *deed != Deed::Play);
-                let item = |deed: Deed| row(format!("film-do-{deed:?}").into(), deed.label().into(), false).when(deed == Deed::Delete, |d| d.text_color(theme::removed()));
-                deeds.map(|deed| does(item(deed), Act::Do(id.clone(), deed), cx)).collect()
-            }
-        };
-        let list = div()
-            .id("films-menu")
-            .occlude()
-            .min_w(theme::sz(190.))
-            .max_w(theme::sz(320.))
-            .max_h(theme::sz(320.))
+    /// The box of the menu that is open: a press anywhere else closes it.
+    fn films_menu(&self, width: f32, rows: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        ui::menu("films-menu", width)
+            .max_h(theme::sz(360.))
             .overflow_y_scroll()
-            .p_1()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme::border_strong())
-            .bg(theme::dialog())
-            .shadow_lg()
-            .on_mouse_down_out(cx.listener(|this, event: &gpui::MouseDownEvent, _, cx| {
-                this.films.closed = this.films.menu.take().map(|(which, _)| (which, event.position));
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.films.closed = this.films.menu.take().map(|which| (which, Instant::now()));
                 cx.notify();
             }))
-            .children(rows);
-        Some(deferred(anchored().position(at).snap_to_window_with_margin(theme::sz(8.)).child(list)).with_priority(4).into_any_element())
+            .children(rows)
+            .into_any_element()
     }
+
+    /// The projects with films.
+    fn films_projects(&self, cx: &mut Context<Self>) -> AnyElement {
+        let projects = shelf::projects(self.films_shown().map(|shelved| &shelved.film));
+        let lit = self.films.project.as_deref().filter(|chosen| projects.contains(chosen));
+        let named = projects.iter().filter_map(|id| self.state.project(id)).map(|project| (Some(project.id.clone()), project.name.clone()));
+        let rows = [(None, "All projects".to_string())].into_iter().chain(named).enumerate();
+        let rows = rows.map(|(i, (id, name))| does(ui::menu_row(("films-project", i), name, None, id.as_deref() == lit, true), Act::Project(id), cx).into_any_element()).collect();
+        self.films_menu(220., rows, cx)
+    }
+
+    /// What can be done with a film besides what a click on its card does. Of a walkthrough each chapter
+    /// plays from here; what else is done with one is in its tab, or here when it has none.
+    fn film_card_rows(&self, chapters: &[&Shelved], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let item = |one: &Shelved, deed: Deed, label: SharedString, cx: &mut Context<Self>| {
+            let row = ui::menu_row(SharedString::from(format!("film-do-{deed:?}-{}", one.film.id)), label, None, false, true);
+            let row = row.when(deed == Deed::Delete, |d| d.text_color(theme::removed())).when(deed == Deed::CopySmallPath, |d| d.tooltip(ui::tip("GitHub takes files up to 10 MB in a comment. This copy fits.")));
+            does(row, Act::Do(one.film.id.clone(), deed), cx).into_any_element()
+        };
+        let first = chapters[0];
+        let session = self.film_opens(&first.film).is_some();
+        let mut rows = Vec::new();
+        if first.film.chapter.is_none() {
+            for deed in first.deeds(session) {
+                if deed == Deed::Delete && !rows.is_empty() {
+                    rows.push(ui::menu_line().into_any_element());
+                }
+                rows.push(item(first, deed, deed.label().into(), cx));
+            }
+            return rows;
+        }
+        let number = |one: &Shelved| one.film.chapter.as_ref().map(|chapter| chapter.number).unwrap_or_default();
+        rows.push(ui::menu_title("Play").into_any_element());
+        for one in chapters {
+            let there = one.path.is_some();
+            let note = if there { answers::length(one.film.seconds) } else { "file is gone".into() };
+            let row = ui::menu_row(SharedString::from(format!("film-chapter-{}", one.film.id)), format!("{}. {}", number(one), one.film.title), Some(note.into()), false, there);
+            rows.push(if there { does(row, Act::Do(one.film.id.clone(), Deed::Play), cx).into_any_element() } else { row.into_any_element() });
+        }
+        rows.push(ui::menu_line().into_any_element());
+        let shown = chapters.iter().find(|one| one.path.is_some());
+        rows.extend(shown.map(|one| item(one, Deed::ShowInFolder, Deed::ShowInFolder.label().into(), cx)));
+        if session {
+            rows.push(item(first, Deed::OpenSession, Deed::OpenSession.label().into(), cx));
+        }
+        let has_tab = shown.is_some() && self.film_place(&first.film).is_some();
+        if !has_tab {
+            for one in chapters {
+                let alone = one.deeds(false).into_iter().filter(|deed| matches!(deed, Deed::CopyPath | Deed::CopySmallPath | Deed::SaveCopy | Deed::Delete));
+                rows.push(ui::menu_line().into_any_element());
+                rows.push(ui::menu_title(format!("Chapter {}", number(one))).into_any_element());
+                rows.extend(alone.map(|deed| item(one, deed, deed.label().into(), cx)));
+            }
+        }
+        rows
+    }
+}
+
+/// What a card says of its film: what it is about with the project and the day after it, and all of it
+/// for the one who rests on it.
+struct Said {
+    subject: String,
+    rest: String,
+    whole: String,
 }
 
 /// A film being made, as its card shows it.
@@ -766,32 +818,20 @@ fn glass_panel() -> Div {
     backdrop::glass(theme::sz(12.)).when(theme::is_light(), |d| d.shadow_md())
 }
 
-/// A card: its picture, then what is said of it. Cards in a row have one height.
-fn card(id: impl Into<gpui::ElementId>, picture: impl IntoElement) -> Stateful<Div> {
-    glass_panel().id(id).flex().flex_col().min_w_0().gap(theme::sz(4.)).p(theme::sz(8.)).child(picture)
+/// A card: its picture, its name with a button at its end, and one line. All cards have one height.
+fn card(group: SharedString, picture: impl IntoElement, title: Div, line: impl IntoElement) -> Stateful<Div> {
+    let words = div().flex().flex_col().px(theme::sz(4.)).pt(theme::sz(6.)).pb(theme::sz(2.)).child(title).child(line);
+    glass_panel().id(group.clone()).group(group).flex().flex_col().min_w_0().p(theme::sz(8.)).border_1().border_color(gpui::transparent_black()).child(picture).child(words)
 }
 
-/// The place of a picture.
-fn frame() -> Div {
-    div().w_full().aspect_ratio(16. / 9.).mb(theme::sz(4.)).rounded(theme::sz(7.)).bg(theme::tint())
-}
-
-/// A film without a picture: one being made, one whose picture was not drawn, or one that is gone.
-fn blank() -> Div {
-    frame().flex().items_center().justify_center().child(icons::icon(icons::FILM, theme::sz(26.), theme::sz(26.), theme::faint()))
-}
-
-fn title_line(title: &str) -> Div {
-    div().px(theme::sz(4.)).text_size(theme::sz(13.5)).line_height(theme::sz(18.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).overflow_hidden().text_ellipsis().line_clamp(2).child(title.to_string())
+/// The name of a card, on one line, and its button.
+fn title_row(title: &str, button: AnyElement) -> Div {
+    let title = div().flex_1().min_w_0().text_size(theme::sz(13.5)).line_height(theme::sz(18.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.to_string());
+    div().flex().items_center().gap(theme::sz(4.)).mr(theme::sz(-4.)).child(title).child(button)
 }
 
 fn one_line(words: String) -> Div {
-    quiet(words).px(theme::sz(4.)).overflow_hidden().whitespace_nowrap().text_ellipsis()
-}
-
-/// The buttons at the foot of a card, on one line over a row of cards.
-fn foot() -> Div {
-    div().flex().flex_1().items_end().gap(theme::sz(6.)).pt(theme::sz(6.)).px(theme::sz(2.)).pb(theme::sz(2.))
+    quiet(words).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis()
 }
 
 /// "The cache that lied · 1:07", and of a walkthrough "· 3 chapters · 8:12". The title is cut short
@@ -803,62 +843,33 @@ fn film_name(card: &[&Shelved]) -> Div {
     div().flex().min_w_0().items_center().gap(theme::sz(6.)).child(title).child(div().flex_none().child(rest))
 }
 
-/// "Play", or of a chapter "▶ 2" with its title in the tip. `button` makes it from the label.
-fn play_word(film: &Film, button: impl FnOnce(String) -> Stateful<Div>) -> Stateful<Div> {
-    match &film.chapter {
-        Some(chapter) => button(format!("▶ {}", chapter.number)).tooltip(ui::tip(format!("Play {}: {}", chapter.part().words(), film.title))),
-        None => button(Deed::Play.label().into()),
-    }
+/// What the button of a film says that [`Workspace::film_show`] shows.
+fn show_word(film: &Film) -> &'static str {
+    if film.chapter.is_some() { "Pick a chapter" } else { Deed::Play.label() }
 }
 
-/// A strip over a session: what it says, then room for its words that do something.
-pub(crate) fn strip_line(says: Div) -> Div {
+/// A strip over a session, as high as the session's own header: `mark`, what it says, then room for
+/// one thing to do and for what puts it away.
+pub(crate) fn strip_line(mark: impl IntoElement, says: Div) -> Div {
     div()
         .flex()
         .flex_none()
         .items_center()
-        .gap(theme::sz(8.))
-        .px(theme::sz(14.))
-        .py(theme::sz(5.))
+        .gap(theme::sz(4.))
+        .h(theme::sz(42.))
+        .pl(theme::sz(14.))
+        .pr(theme::sz(8.))
         .border_b_1()
         .border_color(theme::border())
-        .text_size(theme::sz(11.5))
+        .text_size(theme::sz(12.5))
         .text_color(theme::card_soft_text())
-        .child(icons::icon(icons::FILM, theme::sz(13.), theme::sz(13.), theme::text_soft()))
-        .child(says)
-        .child(div().flex_1())
+        .child(mark)
+        .child(says.flex_1().pl(theme::sz(6.)).pr(theme::sz(4.)))
 }
 
 /// The ✕ of a strip.
 pub(crate) fn put_away_button(id: &'static str, tip: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(theme::sz(20.))
-        .rounded(theme::sz(5.))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::tint()))
-        .tooltip(ui::tip(tip))
-        .child(icons::icon(icons::CLOSE, theme::sz(9.), theme::sz(9.), theme::card_soft_text()))
-}
-
-/// A quiet word of a strip that does something.
-pub(crate) fn small_word(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex_none()
-        .px(theme::sz(7.))
-        .py(theme::sz(2.))
-        .rounded(theme::sz(5.))
-        .whitespace_nowrap()
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(theme::text())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::tint()))
-        .child(label.into())
+    ui::quiet_icon(id, icons::CLOSE, tip)
 }
 
 // ----- the hook --------------------------------------------------------------------------------------
@@ -915,7 +926,6 @@ mod hook {
 
         fn films_hook_state(&mut self, state: &str, films: Vec<Film>, window: &mut Window, cx: &mut Context<Self>) {
             let Some(newest) = films.last() else { return };
-            let at = |x: f32, y: f32| gpui::point(theme::sz(x), theme::sz(y));
             if matches!(state, "rendering" | "waiting" | "last")
                 && let Some(about) = self.active_session().cloned()
             {
@@ -935,9 +945,9 @@ mod hook {
                 }
             }
             match state {
-                "menu" => self.films.menu = Some((Menu::Film(newest.id.clone()), at(520., 380.))),
+                "menu" => self.films.menu = Some(Menu::Film(newest.id.clone())),
                 "missed" => self.catch_up_hook(cx),
-                "projects" => self.films.menu = Some((Menu::Projects, at(700., 110.))),
+                "projects" => self.films.menu = Some(Menu::Projects),
                 "nothing" => self.films.query.update(cx, |query, cx| query.set_text("relay", cx)),
                 "delete" | "last" => self.film_do(&newest.id, Deed::Delete, window, cx),
                 "here" => self.film_is_ready(newest, newest.title.clone(), cx),
@@ -980,7 +990,7 @@ mod hook {
             all.drain(..3);
         }
         if state.ends_with("chapters") {
-            let part = |id: &str, title: &str, group: &str, number: u32, of: u32, seconds: f64| Film { chapter: Some(Chapter { group: group.into(), number, of }), session: Some(session.into()), ..film(id, title, SubjectKind::Session, session, 0, seconds) };
+            let part = |id: &str, title: &str, group: &str, number: u32, of: u32, seconds: f64| Film { chapter: Some(Chapter { group: group.into(), number, of }), session: Some(session.into()), film_session: Some(format!("film-of-{group}")), ..film(id, title, SubjectKind::Session, session, 0, seconds) };
             all.truncate(3);
             all.push(Film { request: "orders".into(), ..part("orders-1", "What an order goes through", "orders", 1, 3, 201.) });
             all.push(part("cache-1", "The cache that lied", "cache", 1, 3, 184.));
@@ -1024,9 +1034,9 @@ mod tests {
     #[test]
     fn as_many_cards_stand_in_a_row_as_fit() {
         assert_eq!(columns(MAX_WIDTH - 2. * MARGIN), 3);
-        assert_eq!([columns(480.), columns(300.), columns(60.), columns(5_000.)], [2, 1, 1, 4]);
+        assert_eq!([columns(540.), columns(300.), columns(60.), columns(5_000.)], [2, 1, 1, 4]);
         // Never narrower than a card needs, but for one that has the row to itself.
-        for room in 230..920 {
+        for room in 260..1_300 {
             let count = f32::from(columns(room as f32));
             assert!((room as f32 - GAP * (count - 1.)) / count >= CARD - 0.01, "{room}");
         }

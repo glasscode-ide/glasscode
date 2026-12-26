@@ -122,7 +122,7 @@ enum About {
     Ticket(crate::tickets_ui::Key),
     /// From the manager about no session: its page. Its initials, for the icon.
     Manager(SharedString),
-    /// A film that is ready, by its id: Open plays it. `on_screen`: the window shows it already.
+    /// A film that is ready, by its id: Play plays it. `on_screen`: the window shows it already.
     Film { id: String, on_screen: bool },
     /// A storyboard that waits for the person, by its film session: Open shows it in the tab.
     Storyboard { session: String, on_screen: bool },
@@ -149,9 +149,26 @@ pub struct Popup {
     /// Not shown yet: it fades in. One that only moves up a place (Windows opens it again in a
     /// new window) is there at once.
     fresh: bool,
+    /// The picture of the film it is about, once it is read.
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
 }
 
 impl Popup {
+    /// Read the picture of the film it is about, in the background.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let About::Film { id, .. } = &self.about else { return };
+        let id = id.clone();
+        let read = cx.background_spawn(async move { crate::films_view::read_picture(&id) });
+        cx.spawn(async move |this, cx| {
+            let picture = read.await.map(|(_, picture)| picture);
+            let _ = this.update(cx, |popup, cx| {
+                popup.picture = picture;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_session(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (workspace, id, about) = (self.workspace.clone(), self.session_id.clone(), self.about.clone());
         acknowledge(&id);
@@ -226,9 +243,15 @@ impl Render for Popup {
         let mark = match &self.about {
             About::Manager(initials) => div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials.clone()),
             About::Ticket(_) => square(crate::icons::TICKETS),
-            About::Film { .. } | About::Storyboard { .. } => square(crate::icons::FILM),
+            About::Film { .. } => div().flex_none().w(theme::sz(112.)).child(match &self.picture {
+                Some(picture) => ui::picture_box(Some(picture.clone()), gpui::ObjectFit::Cover, 6.),
+                None => ui::picture_blank(6.),
+            }),
+            About::Storyboard { .. } => square(crate::icons::FILM),
             About::Session => crate::sidebar::agent_icon(self.agent, 28., true),
         };
+        // A film plays right away: the other notifications lead somewhere.
+        let main = if matches!(self.about, About::Film { .. }) { "Play" } else { "Open" };
         let actions = div()
             .flex()
             .items_center()
@@ -236,7 +259,7 @@ impl Render for Popup {
             // The first action's words stand in line with the text over it.
             .ml(theme::sz(-10.))
             .when(self.approval.is_none(), |d| {
-                let d = d.child(main_action("popup-open", "Open").ml(theme::sz(10.)).on_click(cx.listener(Self::open_session)));
+                let d = d.child(main_action("popup-open", main).ml(theme::sz(10.)).on_click(cx.listener(Self::open_session)));
                 if !self.snooze {
                     return d;
                 }
@@ -346,7 +369,7 @@ impl Workspace {
         self.notify(&id, About::Ticket(key), AgentKind::Claude, title, body, true, None, false, cx);
     }
 
-    /// A film is ready: Open plays it. Whether it was told in a notification: when not (the person
+    /// A film is ready: Play plays it. Whether it was told in a notification: when not (the person
     /// looks at it, the quiet hours), the window says it in its own way.
     pub(crate) fn notify_film(&mut self, id: &str, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
         self.notify(&format!("film:{id}"), About::Film { id: id.into(), on_screen }, AgentKind::Claude, "Film ready".into(), title.into(), false, None, false, cx)
@@ -429,6 +452,7 @@ impl Workspace {
             until: Instant::now() + SHOWN_FOR,
             snooze: true,
             fresh: true,
+            picture: None,
         };
         self.show_popup(popup, cx);
         if sound {
@@ -483,6 +507,7 @@ impl Workspace {
         // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
         let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         let view = cx.new(|_| popup);
+        view.update(cx, |popup, cx| popup.look(cx));
         let place = if cfg!(windows) {
             // The newest goes in the corner and the others move up a place, as Windows' own
             // notifications do. A window cannot move, so each one opens again a place higher,
@@ -544,6 +569,7 @@ impl Workspace {
                 until: Instant::now() + SHOWN_FOR,
                 snooze: true,
                 fresh: true,
+                picture: None,
             };
             self.show_popup(popup, cx);
         }

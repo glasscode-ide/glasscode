@@ -612,9 +612,10 @@ impl Workspace {
             (label, if v.approved { theme::added() } else { theme::removed() })
         });
         let (film_repo, film_number, film_session) = (repo.clone(), d.number, session.id.clone());
-        let explain = crate::ui::button_with_icon("gh-film", crate::icons::PLAY, Some("Explain with a video"))
+        let explain = crate::ui::button_with_icon("gh-film", crate::icons::FILM_ADD, Some("Explain with a video"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.film_pull_request(&film_repo, film_number, Some(film_session.clone()), window, cx)));
-        let film = self.film_of_pull_request(&repo, d.number, cx);
+        // The card of its film has "Make a new film" in its menu.
+        let film = self.film_of_pull_request(&repo, d.number, &session.id, cx).unwrap_or_else(|| div().flex().mt_1().child(explain).into_any_element());
         let url = d.url.clone();
         let mut meta: Vec<AnyElement> = vec![div().child(format!("{} → {}", d.head, d.base)).into_any_element()];
         match d.merge_state.as_str() {
@@ -677,8 +678,7 @@ impl Workspace {
                     let rest = [Some(review), verdict, preview].into_iter().flatten().map(|(text, color)| status_row(color, text));
                     div().flex().flex_col().mt_1().pt_1p5().border_t_1().border_color(theme::border()).child(ci_row).children(rest)
                 })
-                .children(film)
-                .child(div().flex().mt_1().child(explain)),
+                .child(film),
         );
 
         // --- sections: open by themselves only when they need you ---

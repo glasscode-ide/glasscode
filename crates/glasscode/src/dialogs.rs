@@ -606,6 +606,8 @@ impl Modal {
             Some((t, s)) => (t.into(), s.into()),
             None => (title.into(), subtitle.into()),
         };
+        // One question about one film: a small box in the middle, off the page's own toolbar.
+        let small = matches!(self, Modal::ConfirmDeleteFilm { .. });
         deferred(
             div()
                 .id("modal-overlay")
@@ -616,20 +618,19 @@ impl Modal {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(theme::sz(56.))
+                .map(|d| if small { d.items_center().pt(theme::sz(16.)) } else { d.items_start().pt(theme::sz(56.)) })
                 .pb(theme::sz(16.))
                 .bg(theme::overlay())
                 .child(
                     // At most 760 px, and never taller than the window: in a short window the
                     // body scrolls and the footer's buttons stay on screen. Never wider than the
                     // window either (the wide one is 884 px at 130 %).
-                    div().flex().flex_col().h_full().max_h(theme::sz(760.)).max_w_full().child(
+                    div().flex().flex_col().h_full().max_h(theme::sz(760.)).max_w_full().when(small, |d| d.justify_center()).child(
                     div()
                         .id("modal")
                         .flex()
                         .flex_col()
-                        .w(theme::sz(if wide { 680. } else { 620. }))
+                        .w(theme::sz(if small { 440. } else if wide { 680. } else { 620. }))
                         .max_w_full()
                         .min_h_0()
                         .max_h(gpui::relative(1.))

@@ -467,13 +467,18 @@ impl Workspace {
                 }
             }))
         });
-        // Only where the code is here: a film is made from it.
-        let film = self.film_project_of(&row.repo).is_some().then(|| {
+        // One place in every row: ▶ plays its film, and the film with a plus makes one. That needs the
+        // code here.
+        let there = self.film_id_of_pull_request(&row.repo, row.number);
+        let film = (there.is_some() || self.film_project_of(&row.repo).is_some()).then(|| {
             let (repo, number) = (row.repo.clone(), row.number);
-            ui::button_with_icon(SharedString::from(format!("{list}-film-{i}")), icons::PLAY, None)
-                .tooltip(ui::tip("Explain with a video"))
+            let (glyph, words) = if there.is_some() { (icons::PLAY, "Play its film") } else { (icons::FILM_ADD, "Explain with a video") };
+            ui::quiet_icon(SharedString::from(format!("{list}-film-{i}")), glyph, words)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     cx.stop_propagation();
+                    if let Some(film) = &there {
+                        return this.film_show(film, window, cx);
+                    }
                     let session = this.own_pr_session(&repo, number);
                     this.film_pull_request(&repo, number, session, window, cx);
                 }))
@@ -500,8 +505,8 @@ impl Workspace {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(13.)).text_color(theme::text()).child(row.title.clone()))
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(row.detail())),
             )
-            .children(film)
             .children(action)
+            .child(div().flex().flex_none().w(theme::sz(ui::COMPACT)).children(film))
             .into_any_element()
     }
 }

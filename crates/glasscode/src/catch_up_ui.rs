@@ -13,7 +13,7 @@ use gpui::{AnyElement, AppContext as _, ClickEvent, Context, prelude::*};
 
 use crate::center::Center;
 use crate::file_view::FileTabs;
-use crate::films_view::{put_away_button, small_word, strip_line};
+use crate::films_view::{put_away_button, strip_line};
 use crate::shell::View;
 use crate::video_tab::FilmTabs;
 use crate::workspace::Workspace;
@@ -62,13 +62,15 @@ impl Workspace {
         }
     }
 
-    /// "5 turns since you were last here · ▶ Catch me up · ✕". It goes before the strip of a film
+    /// "5 turns since you were last here", with "Catch me up" and ✕. It goes before the strip of a film
     /// that is ready: it is about now, and the film stays on the Films page.
     pub(crate) fn catch_up_strip(&self, session: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let missed = self.visits.offer(session)?;
         let (film, away) = (session.to_string(), session.to_string());
-        let make = small_word("catch-up-make", "▶ Catch me up").tooltip(crate::ui::tip("Make a film of what this session did since then."));
-        let strip = strip_line(gpui::div().min_w_0().text_color(crate::theme::text()).child(missed.words()))
+        // It makes a film, and plays none: so it has no ▶.
+        let make = crate::ui::quiet_button("catch-up-make", Some(crate::icons::FILM), "Catch me up").tooltip(crate::ui::tip("Make a film of what this session did since then."));
+        let mark = crate::icons::icon(crate::icons::ACTIVITY, crate::theme::sz(15.), crate::theme::sz(15.), crate::theme::text_soft());
+        let strip = strip_line(mark, gpui::div().min_w_0().text_color(crate::theme::text()).child(missed.words()))
             .child(make.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.film_catch_up(&film, window, cx))))
             .child(put_away_button("catch-up-away", "Put it away.").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.visits.put_away(&away);

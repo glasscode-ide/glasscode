@@ -687,6 +687,39 @@ impl Workspace {
         }
     }
 
+    /// Where the tab of `film` is: the one that has it in hand, that of a session of it that is still
+    /// there, or its project's. None for a film that no session made, or whose project was removed.
+    pub(crate) fn film_place(&self, film: &Film) -> Option<(String, PathBuf)> {
+        let maker = film.film_session.as_deref()?;
+        if let Some(tab) = self.film_tabs.tabs.iter().find(|tab| tab.film_session() == Some(maker)) {
+            return Some((tab.project.clone(), tab.worktree.clone()));
+        }
+        let session = [Some(maker), film.session.as_deref()].into_iter().flatten().find_map(|id| self.state.session(id));
+        let project = || self.state.project(film.project.as_deref()?).map(|project| (project.id.clone(), project.root.clone()));
+        session.map(|session| (session.project_id.clone(), session.worktree.clone())).or_else(project)
+    }
+
+    /// Show `film` in its tab, also when its session was closed. False when it has none
+    /// ([`Workspace::film_place`]).
+    pub(crate) fn open_film_in_tab(&mut self, film: &Film, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((project, place)) = self.film_place(film) else { return false };
+        let maker = film.film_session.clone().unwrap_or_default();
+        let about = film.session.clone().filter(|id| self.state.session(id).is_some());
+        let beside = self.state.session(&maker).map(|session| session.id.clone()).or_else(|| about.clone());
+        self.film_tab_show(project, &place, beside, window, cx);
+        let Some(tab) = self.film_tabs.get_mut(&place) else { return false };
+        if tab.film_session() != Some(maker.as_str()) {
+            tab.film.give_way();
+            tab.take(InHand::Session(maker));
+            tab.session = about;
+        }
+        tab.compose(false);
+        tab.chapter = film.chapter.as_ref().map(|chapter| chapter.number);
+        window.focus(&tab.focus, cx);
+        self.film_tab_look(&place, cx);
+        true
+    }
+
     /// Storyboards were put before the person: the tabs show them, and each is told of once.
     pub(crate) fn film_storyboards_wait(&mut self, cx: &mut Context<Self>) {
         let mut new: Vec<(u64, Option<String>, PathBuf)> = Vec::new();
