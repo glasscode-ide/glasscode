@@ -885,6 +885,7 @@ const BACKDROP_COST: &str = "The moving backdrop uses processor time while the w
 
 impl Workspace {
     pub fn open_settings(&mut self, section: Section, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_modal();
         if self.settings.form.is_none() {
             self.settings.form = Some(AccountsForm::new(window, cx));
         }
@@ -1949,8 +1950,8 @@ impl Workspace {
                                 SharedString::from(format!("cleanup-{}", project.id)),
                                 "Clean up…",
                             )
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_remove_worktrees(id.clone(), None, window, cx)
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.open_remove_worktrees(id.clone(), None, cx)
                             }))
                             .into_any_element(),
                         ),

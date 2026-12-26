@@ -28,6 +28,7 @@ use gpui::{
 use glasscode_core::git;
 use glasscode_core::syntax::{self, Language, Starts, State};
 
+use crate::dialog_frame::{Answers, Frame, MainAction, Width};
 use crate::editor::{Editor, EditorEvent};
 use crate::icons;
 use crate::theme;
@@ -987,7 +988,7 @@ impl Workspace {
                     }
                 }
                 Closing::Session(id) => this.close_session(&id, window, cx),
-                Closing::ConfirmProject(id) => this.confirm_remove_project(id, window, cx),
+                Closing::ConfirmProject(id) => this.confirm_remove_project(id, cx),
                 Closing::Project(id) => this.remove_project(&id, cx),
                 Closing::Quit => {
                     if !this.ask_before_quitting(false, cx) {
@@ -1017,12 +1018,12 @@ impl Workspace {
         }
     }
 
-    /// The question over the window, from any view. While it is open the window holds the
-    /// keyboard, so no letter goes into an editor behind it.
+    /// The question over the window, from any view and over any dialog. While it is open it holds
+    /// the keyboard, so no letter goes into an editor behind it.
     pub(crate) fn render_unsaved_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.gh.files.tabs.ask.as_ref()?;
-        if !self.focus.is_focused(window) {
-            window.focus(&self.focus, cx);
+        if !self.unsaved_dialog.focus.is_focused(window) {
+            window.focus(&self.unsaved_dialog.focus, cx);
         }
         let names: Vec<String> = ask.files.iter().filter_map(|f| self.gh.files.tabs.get(f)).map(|t| t.path.clone()).collect();
         let one = names.len() == 1;
@@ -1034,63 +1035,48 @@ impl Workspace {
             Closing::Restart => "Save the changes before Glasscode restarts?".to_string(),
         };
         let why = match &ask.closing {
-            Closing::Tab(_) => "If you discard them, they are lost.",
-            Closing::Session(_) => "This is the last session of its worktree, and these files' tabs close with it. If you discard the changes, they are lost.",
-            _ if one => "This file has changes that are not saved. If you discard them, they are lost.",
-            _ => "These files have changes that are not saved. If you discard them, they are lost.",
+            Closing::Session(_) => "It is the last session of its worktree, and the tabs of these files close with it. If you discard the changes, they are lost.",
+            _ => "If you discard them, they are lost.",
         };
-        let saving = ask.saving;
-        let error = ask.error.clone();
-        let cancel = cx.listener(|this, _: &ClickEvent, window, cx| this.answer_unsaved(Answer::Cancel, window, cx));
-        let discard = cx.listener(|this, _: &ClickEvent, window, cx| this.answer_unsaved(Answer::Discard, window, cx));
-        let save = cx.listener(|this, _: &ClickEvent, window, cx| this.answer_unsaved(Answer::Save, window, cx));
-        let save = if saving { ui::disabled_button("unsaved-save", "Saving…") } else { ui::primary_button("unsaved-save", if one { "Save" } else { "Save all" }).on_click(save) };
-        Some(
-            gpui::deferred(
-                div()
-                    .id("unsaved-overlay")
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .justify_center()
-                    .items_start()
-                    .pt(theme::sz(56.))
-                    .bg(theme::overlay())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::sz(12.))
-                            .w(theme::sz(460.))
-                            .max_w(gpui::relative(0.92))
-                            .p(theme::sz(20.))
-                            .rounded(theme::sz(12.))
-                            .border_1()
-                            .border_color(theme::border_strong())
-                            .bg(theme::dialog())
-                            .shadow_lg()
-                            .child(div().text_size(theme::sz(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                            .child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(why))
-                            .child(div().flex().flex_col().gap(theme::sz(2.)).children(names.into_iter().map(|n| div().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(n))))
-                            .children(error.map(|e| div().px(theme::sz(10.)).py(theme::sz(8.)).rounded(theme::sz(6.)).bg(theme::error_bg()).text_color(theme::error_text()).text_size(theme::sz(12.5)).child(e)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .justify_end()
-                                    .gap(theme::sz(8.))
-                                    .child(ui::button("unsaved-cancel", "Cancel").on_click(cancel))
-                                    .child(ui::danger_button("unsaved-discard", "Discard").on_click(discard))
-                                    .child(save),
-                            ),
-                    ),
-            )
-            .with_priority(8)
-            .into_any_element(),
-        )
+        // The title of one tab's question names its file: the path only where it says more.
+        let said = matches!(ask.closing, Closing::Tab(_));
+        let names = names.into_iter().filter(|name| !said || name.contains(['/', '\\'])).map(|name| div().truncate().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(name));
+        let answers = |answer: Answer| cx.listener(move |this, _: &ClickEvent, window, cx| this.answer_unsaved(answer, window, cx));
+        let save = if ask.saving { MainAction::new("Saving…").when(false) } else { MainAction::new(if one { "Save" } else { "Save all" }).key("Enter") };
+        let enters = save.takes_enter();
+        let weak = cx.weak_entity();
+        let press = |answer: Answer| -> crate::dialog_frame::Press {
+            let weak = weak.clone();
+            std::rc::Rc::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.answer_unsaved(answer, window, cx));
+            })
+        };
+        let nothing: crate::dialog_frame::Press = std::rc::Rc::new(|_, _| {});
+        let frame = Frame {
+            id: "unsaved",
+            title: title.into(),
+            subtitle: why.into(),
+            width: Width::Confirm,
+            body: div().flex().flex_col().gap(theme::sz(2.)).children(names).into_any_element(),
+            notice: ask.error.clone().map(|error| ui::notice(ui::Tone::Bad, error, None, Vec::new()).into_any_element()),
+            aside: None,
+            buttons: vec![
+                ui::button("unsaved-cancel", "Cancel").on_click(answers(Answer::Cancel)).into_any_element(),
+                ui::button("unsaved-discard", "Discard").on_click(answers(Answer::Discard)).into_any_element(),
+                save.button("unsaved-save", answers(Answer::Save)).into_any_element(),
+            ],
+            layer: 8,
+        };
+        // A press beside it is no answer: the text is the person's.
+        let answers = Answers { close: press(Answer::Cancel), beside: nothing.clone(), enter: if enters { press(Answer::Save) } else { nothing } };
+        Some(frame.render(&self.unsaved_dialog, Vec::new(), answers, window, cx))
+    }
+
+    /// Esc in the question: as "Cancel", but not while it saves.
+    pub(crate) fn unsaved_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gh.files.tabs.ask.as_ref().is_some_and(|ask| !ask.saving) {
+            self.answer_unsaved(Answer::Cancel, window, cx);
+        }
     }
 
     /// Every tick: the file tab in front is read again when git's change for it differs from

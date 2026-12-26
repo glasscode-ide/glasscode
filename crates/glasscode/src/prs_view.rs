@@ -259,7 +259,6 @@ impl Workspace {
     /// Show the page, and ask `gh` for what is old.
     pub fn show_prs(&mut self, cx: &mut Context<Self>) {
         self.enter(View::PullRequests);
-        self.menu_open = false;
         self.prs_fetch(false, cx);
         cx.notify();
     }
@@ -462,7 +461,7 @@ impl Workspace {
                         this.center = crate::center::Center::Session;
                         this.open_session(id, window, cx);
                     }
-                    Action::Review => this.open_start_ticket(Key::Pr(repo.clone(), number), None, window, cx),
+                    Action::Review => this.open_start_ticket(Key::Pr(repo.clone(), number), None, cx),
                     Action::Nothing => {}
                 }
             }))

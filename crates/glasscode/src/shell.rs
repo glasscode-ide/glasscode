@@ -273,6 +273,7 @@ impl Workspace {
         let (from, to) = (self.place(), Place { view, session: self.state.active_session.clone().filter(|_| view == View::Sessions) });
         record(&mut self.history, from, &to);
         self.films_view_changes(view);
+        self.close_menus();
         self.view = view;
     }
 
@@ -283,11 +284,13 @@ impl Workspace {
         let view = if open && self.first_run.is_none() { View::Sessions } else { self.view };
         let (from, to) = (self.place(), Place { view, session: Some(id.to_string()).filter(|_| view == View::Sessions) });
         record(&mut self.history, from, &to);
+        self.close_menus();
         self.view = view;
     }
 
     /// Go to a view the way its row does: Board refreshes, Settings opens at its last section.
     pub fn go(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_modal();
         match view {
             View::Today => self.show_today(cx),
             View::Board => self.show_tickets(cx),
@@ -331,6 +334,7 @@ impl Workspace {
     /// Show a place from the back or forward list. That records nothing: the lists stay as the
     /// step left them.
     fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_modal();
         let history = std::mem::take(&mut self.history);
         match place.session.filter(|_| place.view == View::Sessions) {
             Some(id) => {
@@ -438,7 +442,9 @@ impl Workspace {
         // The width of the card: what the views, the sidebars and the bars share.
         self.window_width = (f32::from(window.viewport_size().width) - f32::from(theme::sz(RAIL + INSET))).max(0.);
         let rail = self.render_rail(window, cx);
+        self.keyboard_from_dialog(window, cx);
         let modal = self.modal.as_ref().map(|m| m.render(self, window, cx));
+        let over_dialog = modal.is_some() || self.gh.files.tabs.ask.is_some();
         let title_bar = frames::part(frames::Part::Title, || self.render_title_bar(window, cx).into_any_element());
         let has_left = self.view_has_left();
         let left = (has_left && !self.state.layout.left_hidden).then(|| frames::part(frames::Part::Left, || self.render_left(window, cx)));
@@ -510,16 +516,20 @@ impl Workspace {
             .children(bubble)
             .when_some(self.render_kit(cx), |d, kit| d.child(kit))
             .when_some(self.render_backdrop_page(window, cx), |d, page| d.child(page))
-            .when_some(self.render_row_menu(cx), |d, menu| d.child(menu))
+            .when_some(self.render_row_menu(window, cx), |d, menu| d.child(menu))
             .when_some(modal, |d, modal| d.child(modal))
             .when_some(self.render_palette(cx), |d, palette| d.child(palette))
             .when_some(self.toast.as_ref().map(|t| crate::notify_ui::cut_short(&t.0)), |d, message| {
+                // The foot of the window is where the buttons of a dialog may be: with one open the
+                // message goes to the top, over the dimmed window.
+                let place = if over_dialog {
+                    div().absolute().top(theme::sz(12.)).left_0().right_0().flex().justify_center()
+                } else {
+                    div().absolute().bottom(theme::sz(toast_bottom)).right(toast_right)
+                };
                 d.child(
                     deferred(
-                        div()
-                            .absolute()
-                            .bottom(theme::sz(toast_bottom))
-                            .right(toast_right)
+                        place.child(div()
                             .max_w(toast_width)
                             .px_4()
                             .py_3()
@@ -529,9 +539,9 @@ impl Workspace {
                             .bg(theme::selected())
                             .text_color(theme::text())
                             .shadow_lg()
-                            .child(div().overflow_hidden().text_ellipsis().line_clamp(crate::notify_ui::TOAST_LINES).child(message)),
+                            .child(div().overflow_hidden().text_ellipsis().line_clamp(crate::notify_ui::TOAST_LINES).child(message))),
                     )
-                    .with_priority(3),
+                    .with_priority(if over_dialog { 9 } else { 3 }),
                 )
             })
             .children(frames::last_mark())

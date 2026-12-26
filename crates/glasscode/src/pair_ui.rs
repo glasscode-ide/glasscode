@@ -366,7 +366,7 @@ impl Workspace {
 
     /// The "Glasses" part of the Server dialog.
     pub fn render_pairing(&self, cx: &mut Context<Self>) -> AnyElement {
-        let mut section = div().flex().flex_col().gap_2().child(ui::caps_label("GLASSES"));
+        let mut section = crate::dialog_frame::section("Glasses");
         section = section.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(
             "The Glasscode app on your iPhone, with your Ray-Ban Display, talks to the manager here and on this server, over Tailscale. Its key cannot use a shell, start a session or change a setting.",
         ));
@@ -379,7 +379,7 @@ impl Workspace {
         let mut section = div().flex().flex_col().gap_2();
         match &self.pairing {
             None => {
-                section = section.child(div().flex().child(ui::primary_button("pair-iphone", "Pair glasses").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_pairing(cx)))));
+                section = section.child(div().flex().child(ui::button("pair-iphone", "Pair glasses").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.start_pairing(cx)))));
             }
             Some(pairing) => {
                 // Whole pixels at each scale: modules of 5.75 px leave seams that a scanner can

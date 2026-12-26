@@ -173,7 +173,6 @@ impl Workspace {
     /// Show the page, and read the list again.
     pub fn show_films(&mut self, cx: &mut Context<Self>) {
         self.enter(View::Films);
-        self.menu_open = false;
         self.films.menu = None;
         self.films_look(cx);
         cx.notify();
@@ -419,7 +418,7 @@ impl Workspace {
                     Some(chapter) => format!("{} ({})", shelved.film.title, chapter.part().words()),
                     None => shelved.film.title,
                 };
-                self.modal = Some(crate::dialogs::Modal::ConfirmDeleteFilm { id: id.into(), title, there: shelved.path.is_some(), storyboard });
+                self.open_modal(crate::dialogs::Modal::ConfirmDeleteFilm { id: id.into(), title, there: shelved.path.is_some(), storyboard }, cx);
             }
         }
     }

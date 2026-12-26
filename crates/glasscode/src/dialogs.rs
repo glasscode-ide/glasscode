@@ -2,16 +2,15 @@
 
 use std::path::PathBuf;
 
-use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FontWeight, SharedString, Window, deferred, div,
-    prelude::*, px,
-};
+use gpui::{AnyElement, App, ClickEvent, Context, Entity, FontWeight, SharedString, Window, div, prelude::*};
 use glasscode_core::agents;
 use glasscode_core::git;
 use glasscode_core::handoff::{self, HandoffOptions};
 use glasscode_core::history::{self, PastConversation};
 use glasscode_core::model::{Account, AgentKind, Session, new_id, now};
 
+use crate::dialog_frame::{self, Answers, Field, Frame, MainAction, Width, section};
+use crate::icons;
 use crate::terminal::{SpawnSpec, TerminalView};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -48,7 +47,7 @@ pub enum Modal {
     /// "Always allow this in <project>" (M21.2): the policy change in plain words, which the person
     /// confirms a second time; then the card that asked is approved too.
     AlwaysAllow { approval: u64, project: glasscode_core::gate::ProjectKey, op: String, lines: Vec<String>, policy: glasscode_core::gate::Policy },
-    /// A change of trust in Settings, previewed: written only with "Confirm" (M53).
+    /// A change of trust in Settings, previewed: written only once the person confirms it (M53).
     TrustChange(Box<glasscode_core::trust::Pending>),
 }
 
@@ -79,7 +78,6 @@ pub struct NewSessionForm {
     pub name: Entity<TextInput>,
     pub agent: AgentKind,
     pub account_id: Option<String>,
-    pub account_open: bool,
     pub busy: bool,
     pub error: Option<String>,
     /// Earlier conversations of the chosen worktree and agent (`None` while looking).
@@ -112,6 +110,8 @@ pub struct NewSessionForm {
 
 pub struct HandoffForm {
     pub session_id: String,
+    /// The agent the session has now.
+    pub from_agent: AgentKind,
     pub to_agent: AgentKind,
     pub to_account: Option<String>,
     pub include_terminal: bool,
@@ -119,7 +119,6 @@ pub struct HandoffForm {
     pub include_transcript: bool,
     pub new_tab: bool,
     pub note: Entity<TextInput>,
-    pub account_open: bool,
 }
 
 pub struct AccountsForm {
@@ -170,7 +169,7 @@ impl Modal {
         cx: &mut Context<Workspace>,
     ) -> Modal {
         let branch = cx.new(|cx| TextInput::new("Branch name", cx).mono().with_text(default_branch_name()));
-        let name = cx.new(|cx| TextInput::new("e.g. Fix flaky login test (optional)", cx));
+        let name = cx.new(|cx| TextInput::new("Fix flaky login test", cx));
         let pr_query = cx.new(|cx| TextInput::new("Find a pull request: number, title, branch or author", cx));
         cx.subscribe_in(&pr_query, window, |this: &mut Workspace, _, event, window, cx| match event {
             InputEvent::Submit => {
@@ -180,10 +179,11 @@ impl Modal {
                 };
                 match first {
                     Some(hit) => this.pick_pr(Some(hit), cx),
-                    None => this.create_session_from_form(window, cx),
+                    None => this.modal_go(window, cx),
                 }
             }
-            InputEvent::Cancel => this.close_modal(window, cx),
+            // Esc closes the dialog before the field feels it (`Workspace::escape`).
+            InputEvent::Cancel => {}
             InputEvent::Changed => {
                 with_new_session_form(this, |f| f.pr_picked = None);
                 this.pr_search_soon(cx);
@@ -192,9 +192,8 @@ impl Modal {
         .detach();
         for input in [&branch, &name] {
             cx.subscribe_in(input, window, |this: &mut Workspace, _, event, window, cx| match event {
-                InputEvent::Submit => this.create_session_from_form(window, cx),
-                InputEvent::Cancel => this.close_modal(window, cx),
-                InputEvent::Changed => {}
+                InputEvent::Submit => this.modal_go(window, cx),
+                InputEvent::Cancel | InputEvent::Changed => {}
             })
             .detach();
         }
@@ -217,7 +216,6 @@ impl Modal {
             name,
             agent,
             account_id,
-            account_open: false,
             busy: false,
             error: None,
             history: None,
@@ -252,17 +250,17 @@ impl Modal {
     ) -> Modal {
         let to_agent = to_agent.unwrap_or(session.agent.other());
         let to_account = to_account.or_else(|| pick_account(ws, session, to_agent));
-        let note = cx.new(|cx| TextInput::new("Anything the next agent should know (optional)", cx));
+        let note = cx.new(|cx| TextInput::new("Anything the next agent should know", cx));
         cx.subscribe_in(&note, window, |this: &mut Workspace, _, event, window, cx| match event {
-            InputEvent::Submit => this.perform_handoff(window, cx),
-            InputEvent::Cancel => this.close_modal(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Submit => this.modal_go(window, cx),
+            InputEvent::Cancel | InputEvent::Changed => {}
         })
         .detach();
         crate::text_input::focus(&note, window, cx);
         let _ = ws;
         Modal::Handoff(HandoffForm {
             session_id: session.id.clone(),
+            from_agent: session.agent,
             to_agent,
             to_account,
             include_terminal: true,
@@ -270,7 +268,6 @@ impl Modal {
             include_transcript: true,
             new_tab: false,
             note,
-            account_open: false,
         })
     }
 
@@ -278,9 +275,8 @@ impl Modal {
         let input = cx.new(|cx| TextInput::new("What this session is about", cx));
         input.update(cx, |i, cx| i.set_text(current.to_string(), cx));
         cx.subscribe_in(&input, window, |this: &mut Workspace, _, event, window, cx| match event {
-            InputEvent::Submit => this.rename_from_form(window, cx),
-            InputEvent::Cancel => this.close_modal(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Submit => this.modal_go(window, cx),
+            InputEvent::Cancel | InputEvent::Changed => {}
         })
         .detach();
         crate::text_input::focus(&input, window, cx);
@@ -288,16 +284,15 @@ impl Modal {
     }
 
     pub fn add_cli(window: &mut Window, cx: &mut Context<Workspace>) -> Modal {
-        let npm_package = cx.new(|cx| TextInput::new("npm package, e.g. prettier or @scope/name", cx));
-        let npm_bin = cx.new(|cx| TextInput::new("Command it installs (optional, if it differs)", cx));
-        let name = cx.new(|cx| TextInput::new("Name, e.g. ripgrep", cx));
-        let install = cx.new(|cx| TextInput::new(format!("Install command, e.g. {}", crate::platform::install_example()), cx));
-        let version = cx.new(|cx| TextInput::new("Version command, e.g. rg --version", cx));
+        let npm_package = cx.new(|cx| TextInput::new("prettier or @scope/name", cx));
+        let npm_bin = cx.new(|cx| TextInput::new("Same as the package", cx));
+        let name = cx.new(|cx| TextInput::new("ripgrep", cx));
+        let install = cx.new(|cx| TextInput::new(crate::platform::install_example(), cx));
+        let version = cx.new(|cx| TextInput::new("rg --version", cx));
         for input in [&npm_package, &npm_bin, &name, &install, &version] {
             cx.subscribe_in(input, window, |this: &mut Workspace, _, event, window, cx| match event {
-                InputEvent::Submit => this.add_cli_from_form(window, cx),
-                InputEvent::Cancel => this.close_modal(window, cx),
-                InputEvent::Changed => {}
+                InputEvent::Submit => this.modal_go(window, cx),
+                InputEvent::Cancel | InputEvent::Changed => {}
             })
             .detach();
         }
@@ -350,343 +345,368 @@ impl AccountsForm {
     }
 }
 
+/// What a dialog shows in its frame, besides its main button.
+struct Parts {
+    title: SharedString,
+    subtitle: SharedString,
+    width: Width,
+    body: AnyElement,
+    notice: Option<AnyElement>,
+    aside: Option<AnyElement>,
+    quiet: Vec<AnyElement>,
+}
+
 impl Modal {
+    /// The text fields it shows now, from its top.
+    fn fields(&self, ws: &Workspace) -> Vec<Field> {
+        let line = |input: &Entity<TextInput>| Field::Line(input.clone());
+        match self {
+            Modal::NewSession(f) => {
+                let branch = (f.new_worktree && !f.from_pr && !f.review_mode).then(|| line(&f.branch));
+                let search = (f.from_pr || f.review_mode).then(|| line(&f.pr_query));
+                let name = (!f.review_mode).then(|| line(&f.name));
+                branch.into_iter().chain(search).chain(name).collect()
+            }
+            Modal::Handoff(f) if f.to_agent != f.from_agent => vec![line(&f.note)],
+            Modal::Rename(f) => vec![line(&f.input)],
+            Modal::StartTicket(f) if f.reviewing => Vec::new(),
+            Modal::StartTicket(f) => {
+                let branch = f.existing.is_none().then(|| line(&f.branch));
+                branch.into_iter().chain([Field::Area(f.prompt.clone())]).collect()
+            }
+            Modal::AddCli(f) if f.custom => vec![line(&f.name), line(&f.install), line(&f.version)],
+            Modal::AddCli(f) => vec![line(&f.npm_package), line(&f.npm_bin)],
+            Modal::Server(f) => {
+                let relay = ws.server.config.as_ref().is_some_and(|config| config.relay.is_some());
+                let account = f.new_account.filter(|_| ws.server.connected()).map(|_| line(&f.account_label));
+                (!relay).then(|| line(&f.target)).into_iter().chain(account).collect()
+            }
+            Modal::MoveIn => ws.movein.as_ref().and_then(|f| f.answer.as_ref()).map(line).into_iter().collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// It does something now that must not be left half done: Esc and a press beside it do nothing.
+    pub(crate) fn busy(&self) -> bool {
+        match self {
+            Modal::NewSession(form) => form.busy,
+            Modal::StartTicket(form) => form.busy,
+            Modal::RemoveWorktrees(form) => form.busy,
+            _ => false,
+        }
+    }
+
+    /// The sign-in terminal of the Server dialog has the keyboard.
+    pub(crate) fn terminal_has_keys(&self, window: &Window, cx: &App) -> bool {
+        matches!(self, Modal::Server(form) if form.login.as_ref().is_some_and(|(_, terminal)| terminal.read(cx).focus_handle_clone().is_focused(window)))
+    }
+
+    /// Whether a press beside it closes it: not while words of the person's own are in it, or what
+    /// they ticked, and not when it is a question that came by itself.
+    pub(crate) fn closes_beside(&self, ws: &Workspace, cx: &App) -> bool {
+        !self.keeps_answers() && !self.fields(ws).iter().any(|field| field.touched(cx))
+    }
+
+    /// What the person did in it, besides typing, is lost with it; or it came by itself.
+    fn keeps_answers(&self) -> bool {
+        match self {
+            Modal::PolicyChanged { .. } | Modal::MoveIn => true,
+            Modal::RemoveWorktrees(form) => !form.single && form.items.iter().any(|item| item.selected),
+            Modal::Server(form) => form.login.is_some(),
+            _ => false,
+        }
+    }
+
+    /// The one filled button at its foot. None: it has none, or draws its own (moving in).
+    pub(crate) fn main_action(&self, ws: &Workspace, cx: &App) -> Option<MainAction> {
+        let written = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
+        Some(match self {
+            Modal::NewSession(form) => new_session_action(form),
+            Modal::Handoff(form) => handoff_action(ws, form),
+            Modal::RemoveWorktrees(form) => crate::worktree_dialog::remove_action(form),
+            Modal::Switch => crate::switch_ui::switch_action(ws, ws.switch.as_ref()?),
+            Modal::Rename(_) => MainAction::new("Rename"),
+            Modal::StartTicket(form) => crate::tickets_ui::start_action(form),
+            Modal::AddCli(form) => {
+                let can = if form.custom { [&form.name, &form.install, &form.version].into_iter().all(written) } else { written(&form.npm_package) };
+                MainAction::new("Add CLI").when(can)
+            }
+            _ => return self.question(),
+        })
+    }
+
+    /// The main button of a dialog that only asks.
+    fn question(&self) -> Option<MainAction> {
+        Some(match self {
+            // The folder stays, and so nothing is lost. Sessions that close deserve a click.
+            Modal::ConfirmRemoveProject { sessions: 0, .. } => MainAction::new("Remove project"),
+            Modal::ConfirmRemoveProject { .. } => MainAction::new("Remove project").by_click(),
+            Modal::ConfirmDeleteFilm { there: false, storyboard: false, .. } => MainAction::new("Remove from the list"),
+            Modal::ConfirmDeleteFilm { .. } => MainAction::danger("Delete film"),
+            Modal::PolicyChanged { .. } => MainAction::new("Import this change").by_click(),
+            Modal::ConfirmUninstall { blocked, .. } => MainAction::danger("Uninstall").when(!blocked),
+            Modal::AlwaysAllow { .. } => MainAction::new("Always allow").by_click(),
+            Modal::TrustChange(pending) => MainAction::new(trust_words(&pending.change)).by_click(),
+            _ => return None,
+        })
+    }
+
+    /// The id of the main button.
+    fn main_id(&self) -> &'static str {
+        match self {
+            Modal::NewSession(_) => "ns-start",
+            Modal::Handoff(_) => "ho-go",
+            Modal::RemoveWorktrees(_) => "rm-go",
+            Modal::Switch => "switch-go",
+            Modal::Rename(_) => "rename-go",
+            Modal::StartTicket(_) => "start-go",
+            Modal::ConfirmRemoveProject { .. } => "remove-project-go",
+            Modal::ConfirmDeleteFilm { .. } => "delete-film-go",
+            Modal::AddCli(_) => "add-cli-go",
+            Modal::PolicyChanged { .. } => "policy-import",
+            Modal::ConfirmUninstall { .. } => "uninstall-go",
+            Modal::AlwaysAllow { .. } => "always-confirm",
+            Modal::TrustChange(_) => "trust-confirm",
+            Modal::Server(_) | Modal::Browser | Modal::MoveIn => "dialog-go",
+        }
+    }
 
     pub fn render(&self, ws: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
-        let heading = match self {
-            Modal::StartTicket(form) => Some((crate::tickets_ui::start_title(form), crate::tickets_ui::start_subtitle(ws, form))),
-            _ => None,
+        let main = self.main_action(ws, cx).map(|main| main.button(self.main_id(), cx.listener(|this, _: &ClickEvent, window, cx| this.modal_go(window, cx))).into_any_element());
+        let Parts { title, subtitle, width, body, notice, aside, quiet } = self.parts(ws, window, cx);
+        let frame = Frame { id: "modal", title, subtitle, width, body, notice, aside, buttons: quiet.into_iter().chain(main).collect(), layer: 5 };
+        let weak = cx.weak_entity();
+        let press = |act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> crate::dialog_frame::Press {
+            let weak = weak.clone();
+            std::rc::Rc::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| act(this, window, cx));
+            })
         };
-        let (title, subtitle, body, footer, wide) = match self {
-            Modal::StartTicket(form) => ("", "", crate::tickets_ui::render_start(ws, form, cx), crate::tickets_ui::start_footer(form, cx), false),
-            Modal::NewSession(form) => (
-                "New session",
-                "Pick what you are doing, where it runs and who drives it.",
-                render_new_session(ws, form, cx),
-                new_session_footer(form, cx),
-                false,
-            ),
-            Modal::Handoff(form) => (
-                "Continue with another agent or account",
-                "Glasscode packs up this session's context and starts the next one with it.",
-                render_handoff(ws, form, cx),
-                handoff_footer(ws, form, cx),
-                false,
-            ),
-            Modal::RemoveWorktrees(form) => (
-                if form.single { "Remove worktree" } else { "Clean up worktrees" },
-                if form.single {
-                    "Deletes the worktree's folder. Glasscode checks first what would be lost."
-                } else {
-                    "Select the worktrees you no longer need. Each one is checked for unsaved work."
-                },
-                crate::worktree_dialog::render_remove(ws, form, cx),
-                crate::worktree_dialog::remove_footer(form, cx),
-                !form.single,
-            ),
-            Modal::Switch => match ws.switch.as_ref() {
-                Some(form) => (
-                    if form.direction == crate::switch_ui::Direction::ToServer { "Server mode" } else { "Laptop mode" },
-                    if form.direction == crate::switch_ui::Direction::ToServer {
-                        crate::platform::fixed_text!("Move every session to the server, so it keeps running while {} is closed.", crate::platform::this_computer())
-                    } else {
-                        crate::platform::fixed_text!("Bring every session back from the server to {}.", crate::platform::this_computer())
-                    },
-                    crate::switch_ui::render_switch(ws, form, cx),
-                    crate::switch_ui::switch_footer(ws, form, cx),
-                    true,
-                ),
-                None => ("Server mode", "", div().into_any_element(), div().into_any_element(), false),
+        let answers = Answers {
+            close: press(|this, window, cx| this.close_modal(window, cx)),
+            beside: press(Workspace::press_beside_dialog),
+            enter: press(|this, window, cx| {
+                let enters = this.modal.as_ref().and_then(|modal| modal.main_action(this, cx)).is_some_and(|main| main.takes_enter());
+                if enters {
+                    this.modal_go(window, cx);
+                }
+            }),
+        };
+        frame.render(&ws.dialog, self.fields(ws), answers, window, cx)
+    }
+
+    fn parts(&self, ws: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> Parts {
+        let quiet = |id: &'static str, label: &'static str, cx: &mut Context<Workspace>| ui::button(id, label).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))).into_any_element();
+        let problem = |error: &Option<String>| error.clone().map(|error| ui::notice(ui::Tone::Bad, error, None, Vec::new()).into_any_element());
+        let parts = |title: SharedString, subtitle: SharedString, width: Width, body: AnyElement, quiet: Vec<AnyElement>| Parts { title, subtitle, width, body, notice: None, aside: None, quiet };
+        // The lines of a question, each a paragraph.
+        let lines = |lines: &[String]| {
+            let line = |line: &String| div().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(ws.with_project_names(line));
+            div().flex().flex_col().gap_2().children(lines.iter().map(line)).into_any_element()
+        };
+        let about = |name: &str, more: Option<String>| {
+            let name = div().text_size(theme::sz(13.)).font_weight(FontWeight::MEDIUM).text_color(theme::text_strong()).child(name.to_string());
+            let more = more.map(|more| div().text_size(theme::sz(13.)).text_color(theme::muted()).child(more));
+            div().flex().flex_col().gap_1().child(name).children(more).into_any_element()
+        };
+        match self {
+            Modal::StartTicket(form) => Parts {
+                notice: problem(&form.error),
+                ..parts(crate::tickets_ui::start_title(form).into(), crate::tickets_ui::start_subtitle(ws, form).into(), Width::Form, crate::tickets_ui::render_start(ws, form, cx), vec![quiet("start-cancel", "Cancel", cx)])
             },
-            Modal::Rename(form) => (
-                "Rename session",
-                "A name you give stays: Glasscode does not rename it. Leave it empty to let Glasscode name it again.",
-                div().child(form.input.clone()).into_any_element(),
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(ui::button("rename-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-                    .child(ui::primary_button("rename-go", "Rename").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.rename_from_form(window, cx))))
-                    .into_any_element(),
-                false,
+            Modal::NewSession(form) => Parts {
+                notice: problem(&form.error),
+                ..parts("New session".into(), "".into(), Width::Large, render_new_session(ws, form, cx), vec![quiet("ns-cancel", "Cancel", cx)])
+            },
+            Modal::Handoff(form) => parts(
+                "Continue with another agent or account".into(),
+                "Glasscode packs up this session's context and starts the next one with it.".into(),
+                Width::Form,
+                render_handoff(ws, form, cx),
+                vec![quiet("ho-cancel", "Cancel", cx)],
             ),
-            Modal::Browser => (
-                "Browser",
-                crate::platform::fixed_text!("The browser the agents on {} use, signed in once by you.", crate::platform::this_computer()),
+            Modal::RemoveWorktrees(form) => Parts {
+                aside: crate::worktree_dialog::remove_aside(form, cx),
+                ..parts(
+                    if form.single { "Remove worktree" } else { "Clean up worktrees" }.into(),
+                    if form.single { "Its folder is deleted. Glasscode checks first what would be lost." } else { "Pick the worktrees you no longer need. Their folders are deleted." }.into(),
+                    if form.single { Width::Form } else { Width::Wide },
+                    crate::worktree_dialog::render_remove(form, cx),
+                    vec![quiet("rm-cancel", "Cancel", cx)],
+                )
+            },
+            Modal::Switch => match ws.switch.as_ref() {
+                Some(form) => {
+                    let to_server = form.direction == crate::switch_ui::Direction::ToServer;
+                    let here = crate::platform::this_computer();
+                    Parts {
+                        aside: form.running.then(|| dialog_frame::hint("You can close this. Moving goes on in the background.").into_any_element()),
+                        ..parts(
+                            if to_server { "Server mode" } else { "Laptop mode" }.into(),
+                            if to_server { format!("Move every session to the server, so it keeps running while {here} is closed.") } else { format!("Bring every session back from the server to {here}.") }.into(),
+                            Width::Wide,
+                            crate::switch_ui::render_switch(ws, form, cx),
+                            if form.done() { Vec::new() } else { vec![quiet("switch-cancel", if form.running { "Hide" } else { "Cancel" }, cx)] },
+                        )
+                    }
+                }
+                None => parts("Server mode".into(), "".into(), Width::Confirm, div().into_any_element(), Vec::new()),
+            },
+            Modal::Rename(form) => parts(
+                "Rename session".into(),
+                "Glasscode keeps the name you give. Leave it empty and it names the session itself.".into(),
+                Width::Confirm,
+                form.input.clone().into_any_element(),
+                vec![quiet("rename-cancel", "Cancel", cx)],
+            ),
+            Modal::Browser => parts(
+                "Browser".into(),
+                format!("The browser that the agents on {} use, signed in once by you.", crate::platform::this_computer()).into(),
+                Width::Wide,
                 crate::browser_ui::render_browser_dialog(ws, window, cx),
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(ui::primary_button("browser-done", "Done").on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| this.close_modal(window, cx),
-                    )))
-                    .into_any_element(),
-                true,
+                vec![quiet("browser-done", "Done", cx)],
             ),
-            Modal::ConfirmRemoveProject { project_id, name, sessions } => {
-                let (id, closing) = (project_id.clone(), *sessions);
-                (
-                    "Remove project from Glasscode?",
-                    "Its folder and worktrees stay on disk; only Glasscode forgets it.",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(div().text_color(theme::text_strong()).child(name.clone()))
-                        .when(closing > 0, |d| d.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(format!("{} open here will close.", if closing == 1 { "1 session".to_string() } else { format!("{closing} sessions") }))))
-                        .into_any_element(),
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::button("remove-project-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-                        .child(ui::danger_button("remove-project-go", "Remove project").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.close_modal(window, cx);
-                            this.remove_project(&id, cx);
-                            this.show_toast("Removed the project from Glasscode. Its folder stays on disk.", cx);
-                        })))
-                        .into_any_element(),
-                    false,
+            Modal::ConfirmRemoveProject { name, sessions, .. } => parts(
+                "Remove project from Glasscode?".into(),
+                "Its folder and worktrees stay on disk. Only Glasscode forgets it.".into(),
+                Width::Confirm,
+                about(name, (*sessions > 0).then(|| format!("{} open here will close.", if *sessions == 1 { "1 session".to_string() } else { format!("{sessions} sessions") }))),
+                vec![quiet("remove-project-cancel", "Cancel", cx)],
+            ),
+            Modal::ConfirmDeleteFilm { title, there, storyboard, .. } => parts(
+                if *there || *storyboard { "Delete this film?" } else { "Remove this film from the list?" }.into(),
+                if *there { "Its file goes from this computer. A copy you saved elsewhere stays." } else { "Its file is gone already. This takes it off the list." }.into(),
+                Width::Confirm,
+                about(title, storyboard.then(|| "It is the only film of a session that is still open. The storyboard it was made from goes too, so that session cannot change the film any more.".to_string())),
+                vec![quiet("delete-film-cancel", "Cancel", cx)],
+            ),
+            Modal::PolicyChanged { lines: changed, .. } => {
+                let unknown = ["The file differs from what you approved, or could not be read.".to_string()];
+                let keep = ui::button("policy-keep", "Keep what I approved").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.close_modal(window, cx);
+                    this.control_answer_policy(None, cx);
+                }));
+                parts(
+                    "The policy was changed outside Glasscode".into(),
+                    "Until you import the change, every project counts as Careful at most, and what you approved before still holds.".into(),
+                    Width::Form,
+                    lines(if changed.is_empty() { &unknown } else { changed }),
+                    vec![keep.into_any_element()],
                 )
             }
-            Modal::ConfirmDeleteFilm { id, title, there, storyboard } => {
-                let id = id.clone();
-                (
-                    "Delete this film?",
-                    if *there { "Its file goes from this computer. A copy you saved elsewhere stays." } else { "Its file is gone already. This takes it off the list." },
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(div().text_color(theme::text_strong()).child(title.clone()))
-                        .when(*storyboard, |d| d.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child("It is the only film of a session that is still open. The storyboard it was made from goes too, so that session cannot change the film any more.")))
-                        .into_any_element(),
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::button("delete-film-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-                        .child(ui::danger_button("delete-film-go", "Delete film").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.close_modal(window, cx);
-                            this.film_delete(&id, window, cx);
-                        })))
-                        .into_any_element(),
-                    false,
+            Modal::AlwaysAllow { project, op, lines: changed, .. } => {
+                let what = div().text_size(theme::sz(13.)).text_color(theme::text_soft()).child(ws.with_project_names(&format!("{op} in {project}, from now on, without asking:")));
+                parts(
+                    "Always allow this?".into(),
+                    format!("This changes the project's policy. Glasscode still asks before something leaves {} or removes work.", crate::platform::this_computer()).into(),
+                    Width::Form,
+                    div().flex().flex_col().gap_2().child(what).child(lines(changed)).into_any_element(),
+                    vec![quiet("always-cancel", "Cancel", cx)],
                 )
             }
-            Modal::PolicyChanged { lines, live } => {
-                let live = live.clone();
-                (
-                    "The policy was changed outside Glasscode",
-                    "Until you import the change, every project counts as Careful at most, and what you approved before still holds.",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .children(if lines.is_empty() { vec!["The file differs from what you approved, or could not be read.".to_string()] } else { lines.clone() }.into_iter().map(|line| div().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(line)))
-                        .into_any_element(),
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::button("policy-keep", "Keep what I approved").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.close_modal(window, cx);
-                            this.control_answer_policy(None, cx);
-                        })))
-                        .child(ui::danger_button("policy-import", "Import this change").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.close_modal(window, cx);
-                            this.control_answer_policy(Some(live.clone()), cx);
-                        })))
-                        .into_any_element(),
-                    false,
-                )
-            }
-            Modal::AlwaysAllow { approval, project, op, lines, policy } => {
-                let (id, policy) = (*approval, policy.clone());
-                (
-                    "Always allow this?",
-                    "This changes the project's policy. Cards for what leaves this Mac or removes work still show.",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_size(theme::sz(13.)).text_color(theme::text_soft()).child(format!("{op} in {project}, from now on, without asking:")))
-                        .children(lines.clone().into_iter().map(|line| div().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(line)))
-                        .into_any_element(),
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::button("always-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-                        .child(ui::primary_button("always-confirm", "Allow always").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.close_modal(window, cx);
-                            this.control_always_confirmed(id, policy.clone(), window, cx);
-                        })))
-                        .into_any_element(),
-                    false,
-                )
-            }
-            Modal::TrustChange(pending) => {
-                let pending = (**pending).clone();
-                let lines = pending.lines.clone();
-                (
-                    "Change trust?",
-                    "Nothing changes until you confirm.",
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_size(theme::sz(13.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(pending.title.clone()))
-                        .children(lines.into_iter().map(|line| div().text_size(theme::sz(13.)).text_color(theme::text()).child(line)))
-                        .into_any_element(),
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::button("trust-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-                        .child(ui::primary_button("trust-confirm", "Confirm").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.close_modal(window, cx);
-                            this.trust_confirm(pending.clone(), cx);
-                        })))
-                        .into_any_element(),
-                    false,
-                )
-            }
+            Modal::TrustChange(pending) => parts(ws.with_project_names(&pending.title).into(), "".into(), Width::Form, lines(&pending.lines), vec![quiet("trust-cancel", "Cancel", cx)]),
             Modal::MoveIn => match ws.movein.as_ref() {
                 Some(form) => {
                     let (title, subtitle) = crate::movein_ui::heading(form);
-                    (title, subtitle, crate::movein_ui::render(form, cx), crate::movein_ui::footer(form, cx), true)
+                    parts(title.into(), subtitle.into(), Width::Wide, crate::movein_ui::render(form, cx), crate::movein_ui::buttons(form, cx))
                 }
-                None => ("Move in", "", div().into_any_element(), div().into_any_element(), false),
+                None => parts("Move in".into(), "".into(), Width::Confirm, div().into_any_element(), Vec::new()),
             },
-            Modal::ConfirmUninstall { lines, blocked } => {
-                let blocked = *blocked;
-                (
-                    "Uninstall Glasscode?",
-                    if blocked { "A worktree has work that is nowhere else: push or remove it first." } else { "This removes the Glasscode folder: memory, settings, accounts' logins. Export first to keep your memory." },
-                    div().flex().flex_col().gap_1().children(lines.clone().into_iter().map(|line| div().text_size(theme::sz(12.5)).text_color(theme::text_strong()).child(line))).into_any_element(),
-                    div()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(ui::button("uninstall-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-                        .when(!blocked, |d| {
-                            d.child(ui::danger_button("uninstall-go", "Uninstall").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.close_modal(window, cx);
-                                this.data_uninstall_now(cx);
-                            })))
-                        })
-                        .into_any_element(),
-                    true,
-                )
-            }
-            Modal::AddCli(form) => (
-                "Add a CLI",
-                "Claude Code and Codex are always here. Add any other CLI on top — from npm, or your own install.",
+            Modal::ConfirmUninstall { lines: removed, blocked } => parts(
+                "Uninstall Glasscode?".into(),
+                if *blocked { "A worktree has work that is nowhere else: push or remove it first." } else { "This removes the Glasscode folder: memory, settings, accounts' logins. Export first to keep your memory." }.into(),
+                Width::Wide,
+                lines(removed),
+                vec![quiet("uninstall-cancel", "Cancel", cx)],
+            ),
+            Modal::AddCli(form) => parts(
+                "Add a CLI".into(),
+                "Claude Code and Codex are always here. Add any other CLI from npm, or with your own install command.".into(),
+                Width::Form,
                 render_add_cli(form, cx),
-                add_cli_footer(cx),
-                false,
+                vec![quiet("add-cli-cancel", "Cancel", cx)],
             ),
-            Modal::Server(form) => (
-                "Server",
-                crate::platform::fixed_text!("Your always-on machine. Sessions there keep running when {} is closed or asleep.", crate::platform::this_computer()),
+            Modal::Server(form) => parts(
+                "Server".into(),
+                format!("Your always-on Linux machine. Sessions there keep running when {} is closed or asleep.", crate::platform::this_computer()).into(),
+                Width::Wide,
                 crate::server_ui::render_server_dialog(ws, form, cx),
-                div()
-                    .flex()
-                    .justify_end()
-                    .child(ui::primary_button("server-done", "Done").on_click(cx.listener(
-                        |this, _: &ClickEvent, window, cx| this.close_modal(window, cx),
-                    )))
-                    .into_any_element(),
-                true,
+                vec![quiet("server-done", "Done", cx)],
             ),
-        };
-        let (title, subtitle): (SharedString, SharedString) = match heading {
-            Some((t, s)) => (t.into(), s.into()),
-            None => (title.into(), subtitle.into()),
-        };
-        // One question about one film: a small box in the middle, off the page's own toolbar.
-        let small = matches!(self, Modal::ConfirmDeleteFilm { .. });
-        deferred(
-            div()
-                .id("modal-overlay")
-                .occlude()
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full()
-                .flex()
-                .justify_center()
-                .map(|d| if small { d.items_center().pt(theme::sz(16.)) } else { d.items_start().pt(theme::sz(56.)) })
-                .pb(theme::sz(16.))
-                .bg(theme::overlay())
-                .child(
-                    // At most 760 px, and never taller than the window: in a short window the
-                    // body scrolls and the footer's buttons stay on screen. Never wider than the
-                    // window either (the wide one is 884 px at 130 %).
-                    div().flex().flex_col().h_full().max_h(theme::sz(760.)).max_w_full().when(small, |d| d.justify_center()).child(
-                    div()
-                        .id("modal")
-                        .flex()
-                        .flex_col()
-                        .w(theme::sz(if small { 440. } else if wide { 680. } else { 620. }))
-                        .max_w_full()
-                        .min_h_0()
-                        .max_h(gpui::relative(1.))
-                        .rounded_xl()
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::dialog())
-                        .shadow_lg()
-                        .child(
-                            div()
-                                .flex()
-                                .items_start()
-                                .gap_3()
-                                .px_5()
-                                .pt_4()
-                                .pb_2()
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_1()
-                                        .child(div().text_size(theme::sz(17.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                                        .child(div().text_color(theme::muted()).child(subtitle)),
-                                )
-                                .child(ui::icon_button("modal-close", "×").on_click(cx.listener(
-                                    |this, _: &ClickEvent, window, cx| this.close_modal(window, cx),
-                                ))),
-                        )
-                        .child(
-                            div()
-                                .id("modal-body")
-                                .flex()
-                                .flex_col()
-                                .gap_4()
-                                .px_5()
-                                .py_3()
-                                .flex_1()
-                                .min_h_0()
-                                .overflow_y_scroll()
-                                .child(body),
-                        )
-                        .child(
-                            div()
-                                .px_5()
-                                .py_3p5()
-                                .border_t_1()
-                                .border_color(theme::border())
-                                .child(footer),
-                        ),
-                    ),
-                ),
-        )
-        .with_priority(5)
-        .into_any_element()
+        }
+    }
+}
+
+/// What the main button of a change of trust says: the change itself.
+fn trust_words(change: &glasscode_core::trust::Change) -> String {
+    use glasscode_core::trust::Change;
+    match change {
+        Change::Level { level, .. } => return format!("Set to {}", level.label()),
+        Change::AddCondition { .. } => "Add condition",
+        Change::RemoveCondition { .. } => "Remove condition",
+        Change::Intake { off: true, .. } => "Stop picking work",
+        Change::Intake { .. } => "Change how it picks work",
+        Change::AddDelegation { .. } => "Let the manager answer",
+        Change::RemoveDelegation { .. } => "Take it back",
+        Change::AddBrowserSite { .. } => "Allow this site",
+        Change::RemoveBrowserSite { .. } => "Remove this site",
+        Change::Playbook { on: true, .. } | Change::Schedule { on: true, .. } => "Switch on",
+        Change::Playbook { .. } | Change::Schedule { .. } => "Switch off",
+        Change::ApprovePlaybook { .. } | Change::ApproveSchedule { .. } => "Approve",
+    }
+    .to_string()
+}
+
+impl Workspace {
+    /// `text` of the policy with each project's name where it has the project's key.
+    fn with_project_names(&self, text: &str) -> String {
+        let named = self.control.project_keys.iter().filter_map(|(id, key)| Some((key.to_string(), self.state.project(id)?.name.clone())));
+        named.fold(text.to_string(), |text, (key, name)| text.replace(&key, &name))
+    }
+
+    /// The main button of the open dialog.
+    fn modal_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(modal) = self.modal.as_ref().filter(|modal| modal.main_action(self, cx).is_some_and(|main| main.can)) else { return };
+        match modal {
+            Modal::NewSession(_) => self.create_session_from_form(window, cx),
+            Modal::Handoff(_) => self.perform_handoff(window, cx),
+            Modal::RemoveWorktrees(_) => self.remove_selected_worktrees(window, cx),
+            Modal::Switch => self.switch_go(window, cx),
+            Modal::Rename(_) => self.rename_from_form(window, cx),
+            Modal::StartTicket(_) => self.start_from_ticket(window, cx),
+            Modal::AddCli(_) => self.add_cli_from_form(window, cx),
+            Modal::ConfirmRemoveProject { project_id, .. } => {
+                let id = project_id.clone();
+                self.close_modal(window, cx);
+                self.remove_project(&id, cx);
+                self.show_toast("Removed the project from Glasscode. Its folder stays on disk.", cx);
+            }
+            Modal::ConfirmDeleteFilm { id, .. } => {
+                let id = id.clone();
+                self.close_modal(window, cx);
+                self.film_delete(&id, window, cx);
+            }
+            Modal::PolicyChanged { live, .. } => {
+                let live = live.clone();
+                self.close_modal(window, cx);
+                self.control_answer_policy(Some(live), cx);
+            }
+            Modal::ConfirmUninstall { .. } => {
+                self.close_modal(window, cx);
+                self.data_uninstall_now(cx);
+            }
+            Modal::AlwaysAllow { approval, policy, .. } => {
+                let (id, policy) = (*approval, policy.clone());
+                self.close_modal(window, cx);
+                self.control_always_confirmed(id, policy, window, cx);
+            }
+            Modal::TrustChange(pending) => {
+                let pending = (**pending).clone();
+                self.close_modal(window, cx);
+                self.trust_confirm(pending, cx);
+            }
+            Modal::Server(_) | Modal::Browser | Modal::MoveIn => {}
+        }
     }
 }
 
@@ -713,127 +733,72 @@ fn worktree_label(path: &std::path::Path, branch: &str) -> String {
     }
 }
 
-/// A labelled part of a dialog, the label as a quiet sentence above it (as in the redesign).
-fn section(label: &str) -> gpui::Div {
-    div().flex().flex_col().gap_2().child(div().text_size(theme::sz(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::muted()).child(label.to_string()))
-}
+/// The list of accounts of the dialogs that pick one (`Keeps::list`).
+const ACCOUNTS: &str = "dialog-accounts";
 
 fn account_dropdown(
     ws: &Workspace,
     agent: AgentKind,
     selected: Option<&String>,
-    open: bool,
     current: Option<&String>,
-    on_toggle: impl Fn(&mut Workspace) + 'static,
     on_pick: impl Fn(&mut Workspace, String) + Clone + 'static,
     cx: &mut Context<Workspace>,
 ) -> AnyElement {
-    let selected_account = selected.and_then(|id| ws.state.account(id));
-    let label = selected_account
-        .map(|a| a.display())
-        .unwrap_or_else(|| format!("No {} account — add one", agent.name()));
-    let mut options: Vec<AnyElement> = Vec::new();
-    if open {
-        for account in ws.state.accounts_for(agent) {
+    let label = selected.and_then(|id| ws.state.account(id)).map(|a| a.display()).unwrap_or_else(|| format!("No {} account yet", agent.name()));
+    let list = (ws.dialog.list() == Some(ACCOUNTS)).then(|| {
+        let accounts = ws.state.accounts_for(agent).map(|account| {
             let id = account.id.clone();
-            let is_selected = selected == Some(&account.id);
-            let is_default = ws.state.defaults.for_agent(agent) == Some(&account.id);
-            let is_current = current == Some(&account.id);
+            let notes = [
+                account.plan.clone().filter(|plan| !plan.is_empty()),
+                (ws.state.defaults.for_agent(agent) == Some(&account.id)).then(|| "default".to_string()),
+                (current == Some(&account.id)).then(|| "in use here".to_string()),
+            ];
+            let notes = notes.into_iter().flatten().collect::<Vec<_>>().join(" · ");
             let pick = on_pick.clone();
-            options.push(
-                div()
-                    .id(SharedString::from(format!("opt-{}", account.id)))
-                    .flex()
-                    .items_center()
-                    .gap_2p5()
-                    .h(theme::sz(34.))
-                    .px_2p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .when(is_selected, |d| d.bg(theme::selected()))
-                    .hover(|s| s.bg(theme::hover()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        pick(this, id.clone());
-                        cx.notify();
-                    }))
-                    .child(ui::dot(theme::agent_color(agent)))
-                    .child(account.label.clone())
-                    .child(div().text_size(theme::sz(11.5)).text_color(theme::muted()).child(account.plan.clone().unwrap_or_default()))
-                    .when(is_default, |d| d.child(ui::badge("Default", theme::muted())))
-                    .when(is_current, |d| d.child(ui::badge("In use here", theme::muted())))
-                    .when(is_selected, |d| d.child(div().ml_auto().text_color(theme::accent()).child("✓")))
-                    .into_any_element(),
-            );
-        }
-        options.push(div().h(px(1.)).my_1p5().bg(theme::border_strong()).into_any_element());
-        options.push(
-            div()
-                .id("opt-add")
-                .flex()
-                .items_center()
-                .h(theme::sz(34.))
-                .px_2p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_color(theme::text_soft())
-                .hover(|s| s.bg(theme::hover()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_accounts(window, cx);
-                    if let Some(form) = this.settings.form.as_mut() {
-                        form.adding = Some(agent);
-                        crate::text_input::focus(&form.label, window, cx);
-                    }
-                }))
-                .child(format!("+  Add another {} account", agent.name()))
-                .into_any_element(),
-        );
-    }
-    div()
-        .relative()
-        .child(
-            div()
-                .id(SharedString::from(format!("dropdown-{}", agent.name())))
-                .flex()
-                .items_center()
-                .gap_2p5()
-                .h(theme::sz(38.))
-                .px_3()
-                .rounded_md()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::input())
-                .cursor_pointer()
-                .hover(|s| s.border_color(theme::faint()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    on_toggle(this);
-                    cx.notify();
-                }))
-                .child(ui::dot(theme::agent_color(agent)))
-                .child(label)
-                .child(div().ml_auto().text_color(theme::muted()).child("▾")),
-        )
-        .when(open, |d| {
-            d.child(
-                deferred(
-                    div()
-                        .id("dropdown-list")
-                        .occlude()
-                        .absolute()
-                        .top(theme::sz(42.))
-                        .left_0()
-                        .right_0()
-                        .p_1p5()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::subtle())
-                        .shadow_lg()
-                        .children(options),
-                )
-                .with_priority(6),
-            )
-        })
-        .into_any_element()
+            ui::menu_row(SharedString::from(format!("opt-{}", account.id)), account.label.clone(), (!notes.is_empty()).then(|| notes.into()), selected == Some(&account.id), true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                pick(this, id.clone());
+                this.dialog.set_list(None);
+                cx.notify();
+            }))
+        });
+        let accounts: Vec<_> = accounts.collect();
+        ui::menu_box("dropdown-list")
+            .w_full()
+            .on_mouse_down_out(cx.listener(Workspace::press_beside_list))
+            .when(!accounts.is_empty(), |d| d.children(accounts).child(ui::menu_line()))
+            .child(ui::menu_row("opt-add", format!("Add another {} account…", agent.name()), None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // In Settings, and so the dialog closes.
+                this.open_accounts(window, cx);
+                if let Some(form) = this.settings.form.as_mut() {
+                    form.adding = Some(agent);
+                    crate::text_input::focus(&form.label, window, cx);
+                }
+            })))
+            .into_any_element()
+    });
+    let field = div()
+        .id(SharedString::from(format!("dropdown-{}", agent.name())))
+        .flex()
+        .flex_1()
+        .min_w_0()
+        .items_center()
+        .gap_2p5()
+        .h(theme::sz(34.))
+        .px_3()
+        .rounded_md()
+        .border_1()
+        .border_color(if list.is_some() { theme::accent() } else { theme::border_strong() })
+        .bg(theme::input())
+        .cursor_pointer()
+        .when(list.is_none(), |d| d.hover(|s| s.border_color(theme::faint())))
+        .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+            this.toggle_list(ACCOUNTS, click);
+            cx.notify();
+        }))
+        .child(ui::dot(theme::agent_color(agent)))
+        .child(div().flex_1().min_w_0().truncate().child(label))
+        .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::muted()));
+    ui::list_below(field, list).into_any_element()
 }
 
 fn with_new_session_form(ws: &mut Workspace, f: impl FnOnce(&mut NewSessionForm)) {
@@ -1040,7 +1005,6 @@ fn render_new_session(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Wo
             with_new_session_form(this, |f| {
                 f.agent = agent;
                 f.account_id = account;
-                f.account_open = false;
             });
             this.load_resume_list(cx);
             cx.notify();
@@ -1196,7 +1160,7 @@ fn render_new_session(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Wo
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_size(theme::sz(12.)).text_color(theme::text_soft()).child("Branch name"))
+                    .child(dialog_frame::label("Branch name"))
                     .child(form.branch.clone()),
             )
         })
@@ -1272,23 +1236,16 @@ fn render_new_session(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Wo
                     .into_any_element()
                 })
                 .collect();
-            d.child(section(&format!("{} account on {}", agent.name(), ws.server.name())).child(div().flex().flex_wrap().gap_1p5().children(chips)))
+            d.child(section(format!("{} account on {}", agent.name(), ws.server.name())).child(div().flex().flex_wrap().gap_1p5().children(chips)))
         })
         .when(form.agent.uses_accounts() && server.is_none(), |d| {
             let agent = form.agent;
-            d.child(section(&format!("{} account", agent.name())).child(account_dropdown(
+            d.child(section(format!("{} account", agent.name())).child(account_dropdown(
                 ws,
                 agent,
                 form.account_id.as_ref(),
-                form.account_open,
                 None,
-                |this| with_new_session_form(this, |f| f.account_open = !f.account_open),
-                |this, id| {
-                    with_new_session_form(this, |f| {
-                        f.account_id = Some(id);
-                        f.account_open = false;
-                    })
-                },
+                |this, id| with_new_session_form(this, |f| f.account_id = Some(id)),
                 cx,
             )))
         })
@@ -1298,7 +1255,7 @@ fn render_new_session(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Wo
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(div().text_size(theme::sz(12.)).text_color(theme::text_soft()).child("Session name (optional)"))
+                    .child(dialog_frame::label("Session name (optional)"))
                     .child(form.name.clone()),
             )
         })
@@ -1314,9 +1271,6 @@ fn render_new_session(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Wo
                 .child(new_session_note(ws, form, &project_list)),
         )
         .child(command_preview(preview))
-        .when_some(form.error.clone(), |d, error| {
-            d.child(div().text_color(theme::removed()).child(error))
-        })
         .into_any_element()
 }
 
@@ -1465,7 +1419,6 @@ fn render_resume_list(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Wo
                             let picked = picked.clone();
                             with_new_session_form(this, |f| {
                                 f.account_id = Some(picked.account_id.clone());
-                                f.account_open = false;
                                 f.resume = Some(picked);
                             });
                             cx.notify();
@@ -1530,7 +1483,7 @@ fn command_preview(lines: Vec<String>) -> AnyElement {
         .border_1()
         .border_color(theme::border())
         .bg(theme::bg())
-        .child(ui::caps_label("GLASSCODE WILL RUN"))
+        .child(dialog_frame::label("Glasscode will run"))
         .children(lines.into_iter().map(|line| {
             div()
                 .font_family(theme::MONO_FONT)
@@ -1541,39 +1494,22 @@ fn command_preview(lines: Vec<String>) -> AnyElement {
         .into_any_element()
 }
 
-fn new_session_footer(form: &NewSessionForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let label = if form.busy {
-        if form.review_mode || form.from_pr { "Fetching the pull request…".to_string() } else { "Creating worktree…".to_string() }
-    } else if form.review_mode {
-        match &form.pr_picked {
-            Some(pr) => format!("Start review of #{}", pr.number),
-            None => "Pick a pull request".to_string(),
-        }
-    } else if form.from_pr {
-        match &form.pr_picked {
-            Some(pr) => format!("Start {} on #{}", form.agent.name(), pr.number),
-            None => "Pick a pull request".to_string(),
-        }
-    } else if form.agent == AgentKind::Shell {
-        "Open terminal".to_string()
-    } else if form.resume.is_some() && !form.new_worktree {
-        format!("Resume {} conversation", form.agent.name())
-    } else if form.on_server {
-        format!("Start {} on the server", form.agent.name())
-    } else {
-        format!("Start {} session", form.agent.name())
+fn new_session_action(form: &NewSessionForm) -> MainAction {
+    let pull_request = form.review_mode || form.from_pr;
+    if form.busy {
+        return MainAction::new(if pull_request { "Fetching the pull request…" } else { "Creating the worktree…" }).when(false);
+    }
+    let agent = form.agent.name();
+    let label = match (&form.pr_picked, pull_request) {
+        (None, true) => return MainAction::new("Pick a pull request").when(false),
+        (Some(pr), true) if form.review_mode => format!("Start review of #{}", pr.number),
+        (Some(pr), true) => format!("Start {agent} on #{}", pr.number),
+        _ if form.agent == AgentKind::Shell => "Open terminal".to_string(),
+        _ if form.resume.is_some() && !form.new_worktree => format!("Resume {agent} conversation"),
+        _ if form.on_server => format!("Start {agent} on the server"),
+        _ => format!("Start {agent} session"),
     };
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .child(ui::button("ns-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.close_modal(window, cx)
-        })))
-        .child(ui::primary_button("ns-start", label).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.create_session_from_form(window, cx)
-        })))
-        .into_any_element()
+    MainAction::new(label)
 }
 
 fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace>) -> AnyElement {
@@ -1606,7 +1542,6 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
                 with_handoff_form(this, |f| {
                     f.to_agent = agent;
                     f.to_account = account;
-                    f.account_open = false;
                 });
                 cx.notify();
             }))
@@ -1637,6 +1572,8 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
                 div()
                     .flex()
                     .flex_col()
+                    .flex_1()
+                    .min_w_0()
                     .child(div().text_color(theme::text()).child(title.to_string()))
                     .child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(detail)),
             )
@@ -1649,45 +1586,42 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
         .child(
             div()
                 .flex()
-                .flex_wrap()
                 .items_center()
                 .gap_2p5()
-                .p_3()
+                .px_3()
+                .py_2()
                 .rounded_lg()
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::input())
-                .child(ui::caps_label("FROM"))
+                .child(dialog_frame::label("From").flex_none())
                 .child(ui::dot(theme::agent_color(session.agent)))
                 .child(
-                    div().font_weight(FontWeight::SEMIBOLD).child(format!(
+                    div().max_w(gpui::relative(0.5)).truncate().font_weight(FontWeight::SEMIBOLD).child(format!(
                         "{} · {}",
                         session.agent.name(),
                         from_account.map(|a| a.display()).unwrap_or_default()
                     )),
                 )
+                .child(icons::icon(icons::BRANCH, theme::sz(13.), theme::sz(13.), theme::muted()))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .font_family(theme::MONO_FONT)
                         .text_size(theme::sz(11.5))
                         .text_color(theme::muted())
-                        .child(format!("⎇ {}", session.branch)),
+                        .child(session.branch.clone()),
                 ),
         )
         .child(section("Continue with").child(div().flex().gap_2().children(agents)))
-        .child(section(&format!("{} account", form.to_agent.name())).child(account_dropdown(
+        .child(section(format!("{} account", form.to_agent.name())).child(account_dropdown(
             ws,
             form.to_agent,
             form.to_account.as_ref(),
-            form.account_open,
             session.account_id.as_ref(),
-            |this| with_handoff_form(this, |f| f.account_open = !f.account_open),
-            |this, id| {
-                with_handoff_form(this, |f| {
-                    f.to_account = Some(id);
-                    f.account_open = false;
-                })
-            },
+            |this, id| with_handoff_form(this, |f| f.to_account = Some(id)),
             cx,
         )))
         .when(same_agent, |d| {
@@ -1707,7 +1641,7 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
                         "ho-transcript",
                         form.include_transcript,
                         "Previous conversation",
-                        "The next agent gets the transcript file and reads what it needs".into(),
+                        "The next agent reads what it needs from it".into(),
                         |f| f.include_transcript = !f.include_transcript,
                         cx,
                     ))
@@ -1715,7 +1649,11 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
                         "ho-diff",
                         form.include_diff,
                         "Uncommitted changes",
-                        format!("{changes} changed file(s) in this worktree"),
+                        match changes {
+                            0 => "Nothing has changed in this worktree".to_string(),
+                            1 => "1 changed file in this worktree".to_string(),
+                            _ => format!("{changes} changed files in this worktree"),
+                        },
                         |f| f.include_diff = !f.include_diff,
                         cx,
                     ))
@@ -1726,9 +1664,9 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
                         "Recent output, so it sees where things stopped".into(),
                         |f| f.include_terminal = !f.include_terminal,
                         cx,
-                    ))
-                    .child(form.note.clone()),
+                    )),
             )
+            .child(section("Note for the next agent (optional)").child(form.note.clone()))
             .child(
                 section("Open in").child(
                     div()
@@ -1754,34 +1692,18 @@ fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace
         .into_any_element()
 }
 
-fn handoff_footer(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let session = ws.state.session(&form.session_id);
-    let same_account = session.is_some_and(|s| s.account_id == form.to_account && s.agent == form.to_agent);
-    let missing = form.to_account.is_none();
-    let label = if same_account {
-        "Already on this account".to_string()
-    } else if missing {
-        format!("Add a {} account first", form.to_agent.name())
-    } else if session.is_some_and(|s| s.agent == form.to_agent) {
-        "Switch account".to_string()
+fn handoff_action(ws: &Workspace, form: &HandoffForm) -> MainAction {
+    let Some(session) = ws.state.session(&form.session_id) else { return MainAction::new("This session is gone").when(false) };
+    let same_agent = session.agent == form.to_agent;
+    if form.to_account.is_none() {
+        MainAction::new(format!("Add a {} account first", form.to_agent.name())).when(false)
+    } else if same_agent && session.account_id == form.to_account {
+        MainAction::new("Already on this account").when(false)
+    } else if same_agent {
+        MainAction::new("Switch account")
     } else {
-        format!("Hand off to {}", form.to_agent.name())
-    };
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .child(ui::button("ho-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-            this.close_modal(window, cx)
-        })))
-        .child(if same_account || missing {
-            ui::disabled_button("ho-go", label)
-        } else {
-            ui::primary_button("ho-go", label).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.perform_handoff(window, cx)
-            }))
-        })
-        .into_any_element()
+        MainAction::new(format!("Hand off to {}", form.to_agent.name()))
+    }
 }
 
 /// The Claude and Codex accounts, one card each, with adding another.
@@ -2013,15 +1935,15 @@ pub(crate) fn accounts_terminal(form: &AccountsForm, cx: &mut Context<Workspace>
     })
 }
 
-/// The approved CLI versions, each with its install button when it is missing or off.
+/// A field of the form that adds a CLI: its name over it, and under it what it is for.
 fn add_cli_field(label: &str, hint: &str, input: Entity<TextInput>) -> AnyElement {
     div()
         .flex()
         .flex_col()
-        .gap_1()
-        .child(div().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(label.to_string()))
+        .gap(theme::sz(6.))
+        .child(dialog_frame::label(label.to_string()))
         .child(input)
-        .when(!hint.is_empty(), |d| d.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(hint.to_string())))
+        .child(dialog_frame::hint(hint.to_string()))
         .into_any_element()
 }
 
@@ -2033,13 +1955,14 @@ pub(crate) fn render_add_cli(form: &AddCliForm, cx: &mut Context<Workspace>) -> 
         .gap_4()
         .child(
             ui::segmented()
+                .self_start()
                 .child(
                     ui::segment("add-cli-npm", !custom, "From npm")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_add_cli_mode(false, cx))),
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_add_cli_mode(false, window, cx))),
                 )
                 .child(
                     ui::segment("add-cli-custom", custom, "Custom")
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.set_add_cli_mode(true, cx))),
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.set_add_cli_mode(true, window, cx))),
                 ),
         )
         .map(|d| {
@@ -2060,16 +1983,6 @@ pub(crate) fn render_add_cli(form: &AddCliForm, cx: &mut Context<Workspace>) -> 
                     ))
             }
         })
-        .into_any_element()
-}
-
-fn add_cli_footer(cx: &mut Context<Workspace>) -> AnyElement {
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .child(ui::button("add-cli-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-        .child(ui::primary_button("add-cli-go", "Add CLI").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.add_cli_from_form(window, cx))))
         .into_any_element()
 }
 
@@ -2796,14 +2709,16 @@ impl Workspace {
 
     /// Open the "add a CLI" modal.
     pub fn open_add_cli(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.modal = Some(Modal::add_cli(window, cx));
-        cx.notify();
+        let modal = Modal::add_cli(window, cx);
+        self.open_modal(modal, cx);
     }
 
     /// Switch the add-CLI modal between npm and custom modes.
-    pub fn set_add_cli_mode(&mut self, custom: bool, cx: &mut Context<Self>) {
+    pub fn set_add_cli_mode(&mut self, custom: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(Modal::AddCli(form)) = self.modal.as_mut() {
             form.custom = custom;
+            let first = if custom { &form.name } else { &form.npm_package };
+            crate::text_input::focus(first, window, cx);
             cx.notify();
         }
     }
@@ -2912,4 +2827,90 @@ impl Workspace {
 fn upper_first(text: &str) -> String {
     let mut letters = text.chars();
     letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::worktree_dialog::{RemoveForm, RemoveItem};
+    use glasscode_core::gate::{Level, Policy, ProjectKey};
+    use glasscode_core::trust::{Change, Pending};
+
+    fn removing(single: bool, selected: bool, busy: bool) -> Modal {
+        let item = RemoveItem { worktree: Default::default(), label: String::new(), check: None, selected, sessions: 0, programs: Vec::new(), result: None };
+        Modal::RemoveWorktrees(RemoveForm { project_id: "p".into(), single, items: vec![item], delete_branches: false, branch_touched: false, protected_branches: Vec::new(), busy })
+    }
+
+    fn project() -> ProjectKey {
+        ProjectKey::parse("github.com-example-shop").expect("a safe name")
+    }
+
+    fn trust(change: Change) -> Modal {
+        Modal::TrustChange(Box::new(Pending { change, title: String::new(), lines: Vec::new(), policy: None, playbook: None, schedule: None }))
+    }
+
+    /// Every dialog that only asks.
+    fn questions() -> Vec<Modal> {
+        let project = project();
+        vec![
+            Modal::ConfirmRemoveProject { project_id: "p".into(), name: "shop".into(), sessions: 0 },
+            Modal::ConfirmRemoveProject { project_id: "p".into(), name: "shop".into(), sessions: 2 },
+            Modal::ConfirmDeleteFilm { id: "f".into(), title: "t".into(), there: true, storyboard: false },
+            Modal::ConfirmDeleteFilm { id: "f".into(), title: "t".into(), there: false, storyboard: false },
+            Modal::PolicyChanged { lines: Vec::new(), live: Policy::default() },
+            Modal::ConfirmUninstall { lines: Vec::new(), blocked: false },
+            Modal::AlwaysAllow { approval: 1, project: project.clone(), op: "git.push".into(), lines: Vec::new(), policy: Policy::default() },
+            trust(Change::Level { project: project.clone(), level: Level::Autopilot }),
+            trust(Change::RemoveCondition { project: project.clone(), index: 0 }),
+            trust(Change::AddBrowserSite { project, host: "example.com".into() }),
+            trust(Change::Playbook { id: "p".into(), on: false }),
+            trust(Change::ApproveSchedule { id: "s".into() }),
+        ]
+    }
+
+    #[test]
+    fn the_button_of_a_question_says_what_it_does() {
+        for modal in questions() {
+            let main = modal.question().expect("a question has a main button");
+            let label = main.label.to_string();
+            assert!(!["Confirm", "OK", "Yes", ""].contains(&label.as_str()), "{label:?}");
+        }
+        let level = trust(Change::Level { project: project(), level: Level::Autopilot });
+        assert_eq!(level.question().expect("it has one").label, "Set to Autopilot");
+    }
+
+    #[test]
+    fn red_is_for_what_does_not_come_back() {
+        let danger = |modal: &Modal| modal.question().expect("a question has a main button").danger;
+        let red: Vec<bool> = questions().iter().map(danger).collect();
+        // The film's file and the whole of Glasscode's folder; not a project whose folder stays.
+        assert_eq!(red, [false, false, true, false, false, true, false, false, false, false, false, false]);
+    }
+
+    #[test]
+    fn enter_answers_only_the_harmless_questions() {
+        let enters = |modal: &Modal| modal.question().expect("a question has a main button").takes_enter();
+        let which: Vec<bool> = questions().iter().map(enters).collect();
+        assert_eq!(which, [true, false, false, true, false, false, false, false, false, false, false, false]);
+        assert!(!Modal::ConfirmUninstall { lines: Vec::new(), blocked: true }.question().expect("it has one").can);
+    }
+
+    #[test]
+    fn a_press_beside_a_dialog_never_takes_an_answer_with_it() {
+        assert!(Modal::PolicyChanged { lines: Vec::new(), live: Policy::default() }.keeps_answers(), "it came by itself");
+        assert!(removing(false, true, false).keeps_answers(), "worktrees are ticked");
+        assert!(!removing(false, false, false).keeps_answers());
+        // One worktree is ticked by the app.
+        assert!(!removing(true, true, false).keeps_answers());
+        assert!(!Modal::Browser.keeps_answers() && !Modal::Switch.keeps_answers());
+    }
+
+    #[test]
+    fn esc_leaves_a_dialog_that_works() {
+        assert!(removing(true, true, true).busy());
+        assert!(!removing(true, true, false).busy());
+        // Moving goes on without its dialog.
+        assert!(!Modal::Switch.busy());
+        assert!(questions().iter().all(|modal| !modal.busy()));
+    }
 }

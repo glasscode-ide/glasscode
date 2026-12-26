@@ -2327,8 +2327,7 @@ impl Workspace {
             let plan = task.await;
             let _ = this.update(cx, |ws, cx| {
                 let blocked = plan.iter().any(|m| m.blocks.is_some());
-                ws.modal = Some(crate::dialogs::Modal::ConfirmUninstall { lines: uninstall_lines(&plan), blocked });
-                cx.notify();
+                ws.open_modal(crate::dialogs::Modal::ConfirmUninstall { lines: uninstall_lines(&plan), blocked }, cx);
             });
         })
         .detach();

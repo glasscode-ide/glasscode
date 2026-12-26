@@ -123,8 +123,7 @@ impl Workspace {
         let world = trust::World { policy: &policy, book: book.as_ref(), schedules: schedules.as_ref(), forge: &forge };
         match trust::prepare(change, &world) {
             Ok(pending) => {
-                self.modal = Some(crate::dialogs::Modal::TrustChange(Box::new(pending)));
-                cx.notify();
+                self.open_modal(crate::dialogs::Modal::TrustChange(Box::new(pending)), cx);
             }
             Err(why) => self.show_toast(why, cx),
         }

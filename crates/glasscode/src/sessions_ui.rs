@@ -156,8 +156,8 @@ impl Workspace {
     pub fn open_rename(&mut self, session_id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(session) = self.state.session(session_id).cloned() else { return };
         let current = self.session_title(&session);
-        self.modal = Some(crate::dialogs::Modal::rename(session_id, &current, window, cx));
-        cx.notify();
+        let modal = crate::dialogs::Modal::rename(session_id, &current, window, cx);
+        self.open_modal(modal, cx);
     }
 
     /// The Rename dialog's name: the person's from now on (empty: Glasscode names it again).
@@ -336,7 +336,7 @@ impl Workspace {
                             this.open_new_session(Some(add.clone()), None, window, cx)
                         }))),
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_row_menu(menu.clone(), None, event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.toggle_row_menu(menu.clone(), None, None, event, cx))),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_row_menu(right.clone(), None, event.position, cx))),
                         )),
                         close: None,
@@ -370,7 +370,10 @@ impl Workspace {
                         click,
                         add: Some(Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_new_session(Some(add_project.clone()), Some(add_path.clone()), window, cx)))),
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_session_menu(&menu_id, &menu_project, &menu_path, event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                this.last_in_worktree.insert(menu_path.clone(), menu_id.clone());
+                                this.toggle_row_menu(menu_project.clone(), Some(menu_path.clone()), Some(menu_id.clone()), event, cx)
+                            })),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_session_menu(&right_id, &right_project, &right_path, event.position, cx))),
                         )),
                         close,
@@ -391,7 +394,10 @@ impl Workspace {
                         click: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_session(&open_id, window, cx))),
                         add: None,
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_session_menu(&menu_id, &menu_project, &menu_path, event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                this.last_in_worktree.insert(menu_path.clone(), menu_id.clone());
+                                this.toggle_row_menu(menu_project.clone(), Some(menu_path.clone()), Some(menu_id.clone()), event, cx)
+                            })),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_session_menu(&right_id, &right_project, &right_path, event.position, cx))),
                         )),
                         close: Some(Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_session(&close_id, window, cx)))),
@@ -432,7 +438,7 @@ impl Workspace {
                         click: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_new_session(Some(new_project.clone()), Some(new_path.clone()), window, cx))),
                         add: None,
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_row_menu(menu_project.clone(), Some(menu_path.clone()), event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.toggle_row_menu(menu_project.clone(), Some(menu_path.clone()), None, event, cx))),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_row_menu(right_project.clone(), Some(right_path.clone()), event.position, cx))),
                         )),
                         close: None,

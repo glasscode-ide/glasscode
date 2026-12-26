@@ -71,7 +71,7 @@ impl Workspace {
     pub fn open_browser_dialog(&mut self, cx: &mut Context<Self>) {
         self.browser.confirm_reset = false;
         self.browser.error = None;
-        self.modal = Some(Modal::Browser);
+        self.open_modal(Modal::Browser, cx);
         self.browser_refresh(cx);
         cx.notify();
     }
@@ -158,10 +158,10 @@ impl Workspace {
 /// The Browser dialog: the parts below, as Settings › Browser shows them in its cards.
 pub fn render_browser_dialog(ws: &Workspace, _window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
     let note = |t: String| div().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(t);
-    let section = |title: &str| div().flex().flex_col().gap_2().child(ui::caps_label(title.to_uppercase()));
+    use crate::dialog_frame::section;
     let body = [
         section("Glasscode Browser")
-            .child(note(format!("A {name} window of its own that the agents on {} use. Your own {name} is not touched.", crate::platform::this_computer(), name = browser::NAME)))
+            .child(note(format!("It has a {name} window of its own. Your own {name} is not touched.", name = browser::NAME)))
             .child(browser_state(ws, cx)),
         section("Agents")
             .child(
@@ -170,7 +170,7 @@ pub fn render_browser_dialog(ws: &Workspace, _window: &mut Window, cx: &mut Cont
                     .items_center()
                     .gap_2()
                     .child(agents_switch(cx))
-                    .child(div().text_size(theme::sz(12.5)).child(format!("New Claude and Codex sessions on {} can use it (each in its own tab, without asking)", crate::platform::this_computer()))),
+                    .child(div().flex_1().min_w_0().text_size(theme::sz(12.5)).child(format!("New Claude and Codex sessions on {} can use it (each in its own tab, without asking)", crate::platform::this_computer()))),
             )
             .child(note("Agents work in background tabs, many at once, and never bring the browser forward: carry on with your work. Show brings a tab to the front for you. Sessions started before this keep what they had; open a new one for the change.".into()))
             .children(browser_tabs(ws, cx)),
@@ -201,7 +201,8 @@ pub(crate) fn browser_state(ws: &Workspace, cx: &mut Context<Workspace>) -> AnyE
             div()
                 .flex()
                 .gap_2()
-                .child(ui::primary_button("browser-open", "Open browser").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                // While the red button asks to forget it all, that is the filled one.
+                .child(if b.confirm_reset { ui::button("browser-open", "Open browser") } else { ui::primary_button("browser-open", "Open browser") }.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.browser_do("Opening…", || open_tab("about:blank"), cx);
                 })))
                 .when(status.running.is_some(), |d| {

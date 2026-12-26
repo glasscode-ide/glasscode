@@ -1044,7 +1044,7 @@ impl Workspace {
             let approved = self.control.authority.approved.clone().unwrap_or_default();
             let live = self.control.authority.live.clone().unwrap_or_default();
             let lines = gate::diff(&approved, &live);
-            self.modal = Some(crate::dialogs::Modal::PolicyChanged { lines, live });
+            self.open_modal(crate::dialogs::Modal::PolicyChanged { lines, live }, cx);
         }
         // What a wake may be told follows the policy (its Careful projects, D17's accounts).
         self.lanes_projects_refresh();
@@ -1515,8 +1515,7 @@ impl Workspace {
         let op = pending.op_name().to_string();
         let changed = gate::with_always_allowed(&approved, &key, &op);
         let lines = gate::diff(&approved, &changed);
-        self.modal = Some(crate::dialogs::Modal::AlwaysAllow { approval: id, project: key, op, lines, policy: changed });
-        cx.notify();
+        self.open_modal(crate::dialogs::Modal::AlwaysAllow { approval: id, project: key, op, lines, policy: changed }, cx);
     }
 
     /// The second confirmation: the changed policy is approved, and the card that asked is approved.

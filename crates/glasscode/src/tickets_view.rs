@@ -1199,7 +1199,7 @@ impl Workspace {
                                             Key::Ticket(id) => this.tickets.ticket(id).cloned().and_then(|t| this.idle_worktrees_for(&t).into_iter().next()),
                                             _ => None,
                                         };
-                                        this.open_start_ticket(key_act.clone(), existing, window, cx);
+                                        this.open_start_ticket(key_act.clone(), existing, cx);
                                     }
                                 }
                             })),
@@ -1464,7 +1464,7 @@ impl Workspace {
                             .child(div().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_strong()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(branch))
                             .child(div().text_size(theme::sz(11.5)).text_color(theme::muted()).child("A worktree with no session")),
                     )
-                    .child(ui::button(SharedString::from(format!("idle-start-{i}")), "Start here").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_start_ticket(key.clone(), Some(pick.clone()), window, cx))))
+                    .child(ui::button(SharedString::from(format!("idle-start-{i}")), "Start here").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_start_ticket(key.clone(), Some(pick.clone()), cx))))
                     .into_any_element()
             }))
             .when(primary, |d| d.child(div().px_3().pb_2().text_color(theme::text_soft()).child(if reviewing { "No session is looking at it yet." } else { "No session is working on this yet." })))
@@ -1479,9 +1479,9 @@ impl Workspace {
                     .border_color(theme::border())
                     .bg(theme::panel())
                     .child(if primary {
-                        ui::primary_button("reader-start", start_label).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_start_ticket(key_start.clone(), None, window, cx))).into_any_element()
+                        ui::primary_button("reader-start", start_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_start_ticket(key_start.clone(), None, cx))).into_any_element()
                     } else {
-                        ui::button("reader-start", start_label).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_start_ticket(key_start.clone(), None, window, cx))).into_any_element()
+                        ui::button("reader-start", start_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_start_ticket(key_start.clone(), None, cx))).into_any_element()
                     })
                     .child(div().flex_1().min_w_0().text_size(theme::sz(11.5)).text_color(theme::muted()).child(start_note)),
             )
@@ -1923,6 +1923,7 @@ fn select(id: &'static str, lead: Option<AnyElement>, value: String, open: bool,
             let row = div()
                 .id(SharedString::from(format!("{id}-opt-{i}")))
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap(theme::sz(10.))
                 .min_h(theme::sz(34.))
@@ -1948,7 +1949,7 @@ fn select(id: &'static str, lead: Option<AnyElement>, value: String, open: bool,
                 )
                 .when(on, |d| d.child(icons::icon(icons::CHECK, theme::sz(14.), theme::sz(14.), theme::accent())));
             if rule {
-                div().flex().flex_col().gap(theme::sz(4.)).pt(theme::sz(4.)).child(div().h(px(1.)).bg(theme::border())).child(row).into_any_element()
+                div().flex().flex_col().flex_none().gap(theme::sz(4.)).pt(theme::sz(4.)).child(div().h(px(1.)).bg(theme::border())).child(row).into_any_element()
             } else {
                 row.into_any_element()
             }
@@ -1966,8 +1967,8 @@ fn select(id: &'static str, lead: Option<AnyElement>, value: String, open: bool,
                 .cursor_pointer()
                 .when(open, |d| d.border_color(theme::faint()))
                 .hover(|s| s.border_color(theme::faint()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.tickets.picker = if this.tickets.picker == Some(id) { None } else { Some(id) };
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    this.tickets.picker = this.menu_opens(id, click).then_some(id);
                     cx.notify();
                 }))
                 .children(lead)
@@ -1975,29 +1976,10 @@ fn select(id: &'static str, lead: Option<AnyElement>, value: String, open: bool,
                 .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::faint())),
         )
         .when(open, |d| {
-            d.child(
-                deferred(
-                    div()
-                        .id(SharedString::from(format!("{id}-list")))
-                        .occlude()
-                        .absolute()
-                        .top(theme::sz(CONTROL + 4.))
-                        .when(list_right, |d| d.right_0())
-                        .when(!list_right, |d| d.left_0())
-                        .w(theme::sz(300.))
-                        .max_h(theme::sz(320.))
-                        .overflow_y_scroll()
-                        .p(theme::sz(4.))
-                        .rounded(theme::sz(10.))
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::dialog())
-                        .shadow_lg()
-                        .text_size(theme::sz(13.))
-                        .children(rows),
-                )
-                .with_priority(2),
-            )
+            let list = ui::menu_box(SharedString::from(format!("{id}-list"))).w(theme::sz(300.)).max_h(theme::sz(320.)).text_size(theme::sz(13.));
+            let list = list.on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).children(rows).into_any_element();
+            let place = ui::MenuPlace { right: list_right, up: false };
+            d.child(deferred(crate::menus::hang(list, place, false)).with_priority(ui::MENU_LAYER))
         })
         .into_any_element()
 }

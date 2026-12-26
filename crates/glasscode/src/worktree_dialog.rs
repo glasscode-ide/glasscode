@@ -7,12 +7,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, FontWeight, Pixels, Point, SharedString, Window, anchored,
-    deferred, div, prelude::*, px,
+    AnyElement, ClickEvent, ClipboardItem, Context, Pixels, Point, SharedString, Window, anchored, deferred, div,
+    prelude::*, relative,
 };
 use glasscode_core::git::{self, Worktree, WorktreeCheck};
 
+use crate::dialog_frame::MainAction;
 use crate::dialogs::Modal;
+use crate::icons;
 use crate::theme;
 use crate::ui;
 use crate::workspace::Workspace;
@@ -24,6 +26,13 @@ pub struct RowMenu {
     /// The session whose row it was opened from.
     pub session: Option<String>,
     pub position: Point<Pixels>,
+}
+
+impl RowMenu {
+    /// Which row it is of, among the menus of the window.
+    pub fn name(&self) -> String {
+        format!("row:{}:{:?}:{:?}", self.project_id, self.worktree, self.session)
+    }
 }
 
 pub struct RemoveForm {
@@ -146,28 +155,25 @@ impl Workspace {
     // ----- ⋯ menus ---------------------------------------------------------------------------
 
     pub fn open_row_menu(&mut self, project_id: String, worktree: Option<PathBuf>, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.close_menus();
         self.row_menu = Some(RowMenu { project_id, worktree, session: None, position });
         cx.notify();
     }
 
-    pub fn render_row_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// A click on a row's ⋯: its menu opens there, or shuts when it was open.
+    pub fn toggle_row_menu(&mut self, project_id: String, worktree: Option<PathBuf>, session: Option<String>, click: &ClickEvent, cx: &mut Context<Self>) {
+        let menu = RowMenu { project_id, worktree, session, position: click.position() };
+        if self.menu_opens(&menu.name(), click) {
+            self.row_menu = Some(menu);
+        }
+        cx.notify();
+    }
+
+    pub fn render_row_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.row_menu.as_ref()?;
         let project_id = menu.project_id.clone();
         let mut items: Vec<AnyElement> = Vec::new();
-        let item = |id: &'static str, label: String, danger: bool| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .h(theme::sz(28.))
-                .px_2p5()
-                .rounded_md()
-                .cursor_pointer()
-                .text_size(theme::sz(12.5))
-                .text_color(if danger { theme::removed() } else { theme::text() })
-                .hover(|s| s.bg(theme::hover()))
-                .child(label)
-        };
+        let item = |id: &'static str, label: String, danger: bool| ui::menu_row(id, label, None, false, true).when(danger, |d| d.text_color(theme::removed()));
         match &menu.worktree {
             Some(path) => {
                 let is_main = self
@@ -241,23 +247,15 @@ impl Workspace {
                         }))
                         .into_any_element(),
                 );
-                items.push(div().h(px(1.)).my_1().bg(theme::border()).into_any_element());
+                items.push(ui::menu_line().into_any_element());
                 if is_main {
-                    items.push(
-                        div()
-                            .px_2p5()
-                            .py_1p5()
-                            .text_size(theme::sz(12.))
-                            .text_color(theme::faint())
-                            .child("The main checkout can't be removed")
-                            .into_any_element(),
-                    );
+                    items.push(ui::menu_row("menu-wt-main", "The main checkout can't be removed", None, false, false).into_any_element());
                 } else {
                     items.push(
                         item("menu-wt-remove", "Remove worktree…".into(), true)
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.row_menu = None;
-                                this.open_remove_worktrees(id4.clone(), Some(p4.clone()), window, cx);
+                                this.open_remove_worktrees(id4.clone(), Some(p4.clone()), cx);
                             }))
                             .into_any_element(),
                     );
@@ -299,49 +297,28 @@ impl Workspace {
                             .into_any_element(),
                     );
                 }
-                items.push(div().h(px(1.)).my_1().bg(theme::border()).into_any_element());
+                items.push(ui::menu_line().into_any_element());
                 items.push(
                     item("menu-project-cleanup", format!("Clean up worktrees… ({count})"), false)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.row_menu = None;
-                            this.open_remove_worktrees(id2.clone(), None, window, cx);
+                            this.open_remove_worktrees(id2.clone(), None, cx);
                         }))
                         .into_any_element(),
                 );
                 let remove_id = project_id.clone();
                 items.push(
-                    item("menu-project-remove", "Remove project from Glasscode…".into(), true)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    item("menu-project-remove", "Remove project from Glasscode…".into(), false)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             this.row_menu = None;
-                            this.confirm_remove_project(remove_id.clone(), window, cx);
+                            this.confirm_remove_project(remove_id.clone(), cx);
                         }))
                         .into_any_element(),
                 );
             }
         }
-        Some(
-            deferred(
-                anchored().position(menu.position).snap_to_window_with_margin(theme::sz(8.)).child(
-                    div()
-                        .id("row-menu")
-                        .occlude()
-                        .w(theme::sz(230.))
-                        .p_1()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::dialog())
-                        .shadow_lg()
-                        .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                            this.row_menu = None;
-                            cx.notify();
-                        }))
-                        .children(items),
-                ),
-            )
-            .with_priority(4)
-            .into_any_element(),
-        )
+        let list = ui::menu("row-menu", 230.).max_h(crate::menus::tallest(window)).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(items);
+        Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(theme::sz(8.)).child(list)).with_priority(4).into_any_element())
     }
 
     /// Developer aid (GLASSCODE_DEBUG_OPEN=wt-…): step 0 opens, step 1 acts.
@@ -356,8 +333,8 @@ impl Workspace {
         match (verb, step) {
             ("wt-menu", 0) => self.open_row_menu(project_id, path, gpui::point(theme::sz(250.), theme::sz(200.)), cx),
             ("wt-project-menu", 0) => self.open_row_menu(project_id, None, gpui::point(theme::sz(250.), theme::sz(130.)), cx),
-            ("wt-remove" | "wt-remove-go", 0) => self.open_remove_worktrees(project_id, path, window, cx),
-            ("wt-cleanup" | "wt-cleanup-go", 0) => self.open_remove_worktrees(project_id, None, window, cx),
+            ("wt-remove" | "wt-remove-go", 0) => self.open_remove_worktrees(project_id, path, cx),
+            ("wt-cleanup" | "wt-cleanup-go", 0) => self.open_remove_worktrees(project_id, None, cx),
             ("wt-remove-go", 1) => self.remove_selected_worktrees(window, cx),
             ("wt-cleanup-go", 1) => {
                 with_form(self, |form| {
@@ -375,7 +352,7 @@ impl Workspace {
     // ----- dialog ------------------------------------------------------------------------------
 
     /// Open the remove dialog for one worktree (`only`) or the clean-up list of a project.
-    pub fn open_remove_worktrees(&mut self, project_id: String, only: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_remove_worktrees(&mut self, project_id: String, only: Option<PathBuf>, cx: &mut Context<Self>) {
         let Some(project) = self.state.project(&project_id).cloned() else { return };
         let repo_name = project.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let list = self.worktrees.get(&project_id).cloned().unwrap_or_default();
@@ -401,7 +378,7 @@ impl Workspace {
             .collect();
         let mut protected_branches = vec![git::default_branch(&project.root)];
         protected_branches.extend(list.iter().filter(|w| w.is_main).map(|w| w.branch.clone()));
-        self.modal = Some(Modal::RemoveWorktrees(RemoveForm {
+        self.open_modal(Modal::RemoveWorktrees(RemoveForm {
             project_id,
             single: only.is_some(),
             items,
@@ -409,10 +386,8 @@ impl Workspace {
             branch_touched: false,
             protected_branches,
             busy: false,
-        }));
+        }), cx);
         self.load_worktree_checks(cx);
-        window.focus(&self.focus_handle_ref().clone(), cx);
-        cx.notify();
     }
 
     /// Check every worktree in the dialog on a few threads; rows update as results arrive
@@ -502,7 +477,7 @@ impl Workspace {
         .detach();
     }
 
-    fn remove_selected_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn remove_selected_worktrees(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal::RemoveWorktrees(form)) = self.modal.as_mut() else { return };
         if form.busy {
             return;
@@ -621,7 +596,7 @@ impl Workspace {
 
 // ----- rendering -------------------------------------------------------------------------------
 
-pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
+pub fn render_remove(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
     if form.single {
         return render_single(form, cx);
     }
@@ -657,7 +632,7 @@ pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Worksp
                     });
                     cx.notify();
                 }))
-                .child(if removed { div().w(theme::sz(15.)).text_color(theme::added()).child("✓").into_any_element() } else { ui::checkbox(SharedString::from(format!("rm-check-{index}")), item.selected).into_any_element() })
+                .child(if removed { div().flex_none().w(theme::sz(16.)).child(icons::icon(icons::CHECK, theme::sz(13.), theme::sz(13.), theme::added())).into_any_element() } else { ui::checkbox(SharedString::from(format!("rm-check-{index}")), item.selected).into_any_element() })
                 .child(
                     div()
                         .flex_1()
@@ -669,7 +644,7 @@ pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Worksp
                         .child(
                             div()
                                 .flex_none()
-                                .max_w(theme::sz(300.))
+                                .max_w(relative(0.62))
                                 .overflow_hidden()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
@@ -680,12 +655,11 @@ pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Worksp
                         )
                         .child(
                             div()
+                                .flex_1()
                                 .min_w_0()
-                                .overflow_hidden()
-                                .whitespace_nowrap()
-                                .text_ellipsis()
+                                .truncate()
                                 .text_size(theme::sz(11.5))
-                                .text_color(theme::faint())
+                                .text_color(theme::muted())
                                 .child(detail),
                         ),
                 )
@@ -693,7 +667,8 @@ pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Worksp
                 .child(
                     div()
                         .flex_none()
-                        .w(theme::sz(84.))
+                        .min_w(theme::sz(84.))
+                        .whitespace_nowrap()
                         .text_size(theme::sz(11.5))
                         .text_color(theme::muted())
                         .child(ago(item.check.as_ref().and_then(|c| c.last_commit))),
@@ -706,14 +681,9 @@ pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Worksp
         .flex_col()
         .gap_3()
         .child(
-            div().text_size(theme::sz(12.5)).text_color(theme::text_soft()).child(
-                "Removing a worktree deletes its folder. Branches stay unless you tick the box below. \
-                 Red ones have work that exists nowhere else; they are removed only if you select them.",
-            ),
-        )
-        .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .child(
@@ -736,7 +706,7 @@ pub fn render_remove(_ws: &Workspace, form: &RemoveForm, cx: &mut Context<Worksp
                         .ml_auto()
                         .text_size(theme::sz(12.))
                         .text_color(theme::muted())
-                        .child(format!("{} besides the main checkout", plural(form.items.len(), "worktree", "worktrees"))),
+                        .child(format!("{}. Red ones have work that is nowhere else.", plural(form.items.len(), "worktree", "worktrees"))),
                 ),
         )
         .child(div().flex().flex_col().gap_0p5().children(rows))
@@ -752,7 +722,7 @@ fn render_single(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
             .items_start()
             .gap_2()
             .child(div().flex_none().w(theme::sz(14.)).text_color(color).child(glyph))
-            .child(div().flex_1().text_color(theme::text()).child(text))
+            .child(div().flex_1().min_w_0().text_color(theme::text()).child(text))
             .into_any_element()
     };
     let mut lines: Vec<AnyElement> = Vec::new();
@@ -805,10 +775,10 @@ fn render_single(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
                 .border_1()
                 .border_color(theme::border())
                 .bg(theme::raised())
-                .child(div().font_family(theme::MONO_FONT).text_color(theme::text_strong()).child(item.label.clone()))
-                .child(div().mt_1().font_family(theme::MONO_FONT).text_size(theme::sz(11.5)).text_color(theme::muted()).child(home_relative(&wt.path)))
+                .child(div().truncate().font_family(theme::MONO_FONT).text_color(theme::text_strong()).child(item.label.clone()))
+                .child(div().mt_1().line_clamp(2).font_family(theme::MONO_FONT).text_size(theme::sz(11.5)).text_color(theme::muted()).child(home_relative(&wt.path)))
                 .child(
-                    div().mt_1().text_size(theme::sz(12.)).text_color(theme::muted()).child(
+                    div().mt_1().line_clamp(2).text_size(theme::sz(12.)).text_color(theme::muted()).child(
                         [
                             if wt.is_detached() { format!("detached @ {}", &wt.head[..7.min(wt.head.len())]) } else { format!("branch {}", wt.branch) },
                             item.check.as_ref().and_then(|c| c.last_commit).map(|t| format!("last commit {}", ago(Some(t)))).unwrap_or_default(),
@@ -842,8 +812,10 @@ fn render_single(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
                         div()
                             .flex()
                             .flex_col()
+                            .flex_1()
+                            .min_w_0()
                             .gap_0p5()
-                            .child(div().text_color(theme::text()).child(format!("Also delete the local branch {}", wt.branch)))
+                            .child(div().line_clamp(2).text_color(theme::text()).child(format!("Also delete the local branch {}", wt.branch)))
                             .child(div().text_size(theme::sz(12.)).text_color(if branch_only > 0 { theme::removed() } else { theme::muted() }).child(if branch_only > 0 {
                                 format!("{} only on this branch and would be lost.", plural(branch_only, "commit exists", "commits exist"))
                             } else {
@@ -858,59 +830,79 @@ fn render_single(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
         .into_any_element()
 }
 
-pub fn remove_footer(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
+/// What the main button does. Red: folders are deleted, with work in some that is nowhere else.
+pub fn remove_action(form: &RemoveForm) -> MainAction {
     let selected: Vec<&RemoveItem> = form.items.iter().filter(|i| i.selected && !i.removed()).collect();
-    let checking = selected.iter().any(|i| i.check.is_none() && !i.worktree.prunable);
     let risky = selected.iter().filter(|i| i.risky()).count();
-    let label = if form.busy {
-        "Removing…".to_string()
-    } else if checking {
-        "Checking…".to_string()
-    } else if form.single {
-        if risky > 0 { "Remove anyway".into() } else { "Remove worktree".into() }
-    } else if risky > 0 {
-        format!("Remove {} ({} with unsaved work)", selected.len(), risky)
-    } else {
-        format!("Remove {}", plural(selected.len(), "worktree", "worktrees"))
-    };
-    let enabled = !form.busy && !checking && !selected.is_empty();
-    let button = if !enabled {
-        ui::disabled_button("rm-go", label)
-    } else if risky > 0 {
-        ui::danger_button("rm-go", label)
-    } else {
-        ui::primary_button("rm-go", label)
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .when(!form.single, |d| {
-            d.child(
-                // It gives way to the buttons and wraps (the dialog at 130 % in a 900 px window).
-                div()
-                    .id("rm-branches")
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .text_size(theme::sz(12.))
-                    .text_color(theme::text_soft())
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        with_form(this, |form| form.delete_branches = !form.delete_branches);
-                        cx.notify();
-                    }))
-                    .child(ui::checkbox("rm-branches-check", form.delete_branches))
-                    .child(div().min_w_0().child("Also delete their local branches when every commit is on the remote")),
-            )
-        })
-        // Without the label, the buttons go to the right on their own.
-        .when(form.single, |d| d.child(div().flex_1()))
-        .child(ui::button("rm-cancel", "Cancel").flex_none().on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-        .child(button.flex_none().font_weight(FontWeight::SEMIBOLD).when(enabled, |b| {
-            b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.remove_selected_worktrees(window, cx)))
-        }))
-        .into_any_element()
+    if form.busy {
+        return MainAction::danger("Removing…").when(false);
+    }
+    if selected.is_empty() {
+        return MainAction::danger("Remove worktrees").when(false);
+    }
+    if selected.iter().any(|i| i.check.is_none() && !i.worktree.prunable) {
+        return MainAction::danger("Checking…").when(false);
+    }
+    if selected.iter().all(|i| i.worktree.prunable) {
+        // Their folders are gone already: nothing is lost.
+        return MainAction::new("Remove from git's list");
+    }
+    MainAction::danger(match (form.single, risky) {
+        (true, 0) => "Remove worktree".to_string(),
+        (true, _) => "Remove anyway".to_string(),
+        (false, 0) => format!("Remove {}", plural(selected.len(), "worktree", "worktrees")),
+        (false, _) => format!("Remove {} ({risky} with unsaved work)", selected.len()),
+    })
+}
+
+/// Beside the buttons of the clean-up list: what goes with the folders.
+pub fn remove_aside(form: &RemoveForm, cx: &mut Context<Workspace>) -> Option<AnyElement> {
+    if form.single {
+        return None;
+    }
+    let words = div().flex_1().min_w_0().line_clamp(2).child("Delete their local branches too, if all commits are on the remote");
+    let toggle = cx.listener(|this, _: &ClickEvent, _, cx| {
+        with_form(this, |form| form.delete_branches = !form.delete_branches);
+        cx.notify();
+    });
+    let line = div().id("rm-branches").flex().items_center().gap_2().cursor_pointer().text_size(theme::sz(12.)).line_height(theme::sz(16.)).text_color(theme::text_soft());
+    Some(line.on_click(toggle).child(ui::checkbox("rm-branches-check", form.delete_branches)).child(words).into_any_element())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(selected: bool, check: Option<WorktreeCheck>) -> RemoveItem {
+        RemoveItem { worktree: Worktree::default(), label: "feat/cache".into(), check, selected, sessions: 0, programs: Vec::new(), result: None }
+    }
+
+    fn form(single: bool, items: Vec<RemoveItem>) -> RemoveForm {
+        RemoveForm { project_id: "p".into(), single, items, delete_branches: false, branch_touched: false, protected_branches: Vec::new(), busy: false }
+    }
+
+    #[test]
+    fn the_remove_button_is_off_until_a_checked_worktree_is_ticked() {
+        let clean = || Some(WorktreeCheck::default());
+        let none = remove_action(&form(false, vec![item(false, clean()), item(false, clean())]));
+        assert!(!none.can);
+        assert_eq!(none.label, "Remove worktrees", "never of 0 worktrees");
+        assert!(!remove_action(&form(false, vec![item(true, None)])).can, "not checked yet");
+        assert!(!remove_action(&RemoveForm { busy: true, ..form(false, vec![item(true, clean())]) }).can);
+
+        let one = remove_action(&form(false, vec![item(true, clean()), item(false, clean())]));
+        assert!(one.can && one.danger && !one.takes_enter());
+        assert_eq!(one.label, "Remove 1 worktree");
+        let unsaved = Some(WorktreeCheck { changed: 2, ..Default::default() });
+        assert_eq!(remove_action(&form(false, vec![item(true, clean()), item(true, unsaved)])).label, "Remove 2 (1 with unsaved work)");
+    }
+
+    #[test]
+    fn it_is_red_only_when_a_folder_goes() {
+        let mut gone = item(true, None);
+        gone.worktree.prunable = true;
+        let action = remove_action(&form(true, vec![gone]));
+        assert!(action.can && !action.danger);
+        assert!(remove_action(&form(true, vec![item(true, Some(WorktreeCheck::default()))])).danger);
+    }
 }

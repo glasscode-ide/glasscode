@@ -166,7 +166,14 @@ pub struct Workspace {
     pub commit_input: Entity<TextInput>,
     pub modal: Option<Modal>,
     pub row_menu: Option<crate::worktree_dialog::RowMenu>,
+    /// The account menu in the session's header is open.
     pub menu_open: bool,
+    /// The press that closed a menu from outside it (`menus`).
+    pub(crate) menu_shut: Option<crate::menus::ShutBy>,
+    /// What the open dialog keeps from frame to frame, and what the question about unsaved files
+    /// does, which can lie over a dialog.
+    pub(crate) dialog: crate::dialog_frame::Keeps,
+    pub(crate) unsaved_dialog: crate::dialog_frame::Keeps,
     pub toast: Option<(String, Instant)>,
     pub cli_status: Vec<versions::CliStatus>,
     /// The argument contract of each built-in CLI's installed version (alt-m4, M22), by name:
@@ -356,6 +363,9 @@ impl Workspace {
             modal: None,
             row_menu: None,
             menu_open: false,
+            menu_shut: None,
+            dialog: crate::dialog_frame::Keeps::new(cx),
+            unsaved_dialog: crate::dialog_frame::Keeps::new(cx),
             toast: None,
             cli_status: Vec::new(),
             cli_contracts: HashMap::new(),
@@ -461,6 +471,15 @@ impl Workspace {
         cx.observe_window_display(window, |this, window, cx| this.main_display = window.display(cx).map(|display| display.id())).detach();
         // Whatever puts another session on the screen says so to the window, or it would not show.
         cx.observe_self(Self::visit_look).detach();
+        // Esc closes what is open over the page before a field, a terminal or the page feels it.
+        let (own, workspace) = (window.window_handle(), cx.weak_entity());
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            if key.key == "escape" && !key.modifiers.modified() && window.window_handle() == own && workspace.update(cx, |this, cx| this.escape(window, cx)).unwrap_or(false) {
+                cx.stop_propagation();
+            }
+        })
+        .detach();
         // Sessions start as their project's GitHub account (from the first one on).
         this.configure_github(cx);
         this.github_accounts_refresh(cx);
@@ -638,12 +657,12 @@ impl Workspace {
                     let comment = how == "tickets-comment";
                     cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor().timer(Duration::from_secs(3)).await;
-                        let _ = this.update_in(cx, |this, window, cx| {
+                        let _ = this.update_in(cx, |this, _, cx| {
                             if comment {
                                 this.tickets.comment.update(cx, |c, cx| c.set_text("Tested on a Workspace site with a visitor account: the button is hidden.", cx));
                                 this.ticket_comment(cx);
                             } else {
-                                this.open_start_ticket(key, None, window, cx);
+                                this.open_start_ticket(key, None, cx);
                             }
                         });
                         if go {
@@ -1401,7 +1420,7 @@ impl Workspace {
         self.state.active_session = Some(session_id.to_string());
         self.attention.remove(session_id);
         self.finish_seen(session_id);
-        self.menu_open = false;
+        self.close_menus();
         if let Some(worktree) = self.state.session(session_id).map(|s| s.worktree.clone()) {
             self.last_in_worktree.insert(worktree, session_id.to_string());
         }
@@ -1593,16 +1612,14 @@ impl Workspace {
     }
 
     /// Ask before removing a project from Glasscode (the ⋯ menu's "Remove project").
-    pub fn confirm_remove_project(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn confirm_remove_project(&mut self, project_id: String, cx: &mut Context<Self>) {
         // Its files with unsaved changes come first (U20); this question follows the answer.
         if self.ask_before_removing_project(&project_id, true, cx) {
             return;
         }
         let Some(name) = self.state.project(&project_id).map(|p| p.name.clone()) else { return };
         let sessions = self.state.sessions.iter().filter(|s| s.project_id == project_id).count();
-        self.modal = Some(crate::dialogs::Modal::ConfirmRemoveProject { project_id, name, sessions });
-        let _ = window;
-        cx.notify();
+        self.open_modal(crate::dialogs::Modal::ConfirmRemoveProject { project_id, name, sessions }, cx);
     }
 
     pub fn remove_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
@@ -2109,8 +2126,8 @@ impl Workspace {
             self.prompt_add_project(window, cx);
             return;
         };
-        self.menu_open = false;
-        self.modal = Some(Modal::new_session(self, project_id, worktree, window, cx));
+        let modal = Modal::new_session(self, project_id, worktree, window, cx);
+        self.open_modal(modal, cx);
         self.load_resume_list(cx);
         self.new_session_fetch_base(cx);
         cx.notify();
@@ -2129,15 +2146,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.active_session().cloned() else { return };
-        self.menu_open = false;
         let modal = Modal::handoff(self, &session, to_agent, to_account, window, cx);
-        self.modal = Some(modal);
-        cx.notify();
+        self.open_modal(modal, cx);
     }
 
     pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.modal = None;
-        self.focus_active(window, cx);
+        self.leave_modal();
+        self.keyboard_back(window, cx);
         cx.notify();
     }
 

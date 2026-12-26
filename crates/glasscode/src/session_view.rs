@@ -2,12 +2,13 @@
 //! me how (`video_tab.rs`) and for each file open in it (`file_view.rs`), the Chat and Terminal control, and the session in a column
 //! with a short header, over the backdrop. With no session, the empty state.
 
-use gpui::{AnyElement, ClickEvent, Context, Focusable, FontWeight, ScrollHandle, SharedString, Stateful, Window, deferred, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Focusable, FontWeight, ScrollHandle, SharedString, Stateful, Window, div, prelude::*};
 use glasscode_core::agents::AgentActivity;
 use glasscode_core::model::{AgentKind, Session, SessionView};
 
 use crate::backdrop;
 use crate::icons;
+use crate::menus;
 use crate::shell::CenterTab;
 use crate::sidebar;
 use crate::theme;
@@ -635,6 +636,7 @@ impl Workspace {
             SessionView::Chat => SessionView::Terminal,
             SessionView::Terminal => SessionView::Chat,
         });
+        let more = self.session_more.then(|| self.render_session_more(session, switch_to, fit.words, cx));
         // The project and branch wrap rather than end in "…" when the line is short.
         let place = div()
             .flex()
@@ -656,15 +658,16 @@ impl Workspace {
             })
             .child(header_button("handoff", icons::HANDOFF, "Hand off…", fit.words).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_handoff(Some(other), None, window, cx))))
             .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(header_button("session-more", icons::MORE, "More", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.session_more = !this.session_more;
+                ui::below(
+                    header_button("session-more", icons::MORE, "More", false).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                        this.session_more = this.menu_opens(menus::MORE, click);
                         cx.notify();
-                    }))),
+                    })),
+                    more,
+                    ui::MenuPlace { right: true, up: false },
+                )
+                .flex_none(),
             );
-        let more = self.session_more.then(|| self.render_session_more(session, switch_to, fit.words, cx));
         div()
             .relative()
             .flex()
@@ -680,10 +683,7 @@ impl Workspace {
             .child(place)
             .when_some(account, |d, account| {
                 d.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
+                    ui::below(
                             div()
                                 .id("account-menu")
                                 .flex()
@@ -697,14 +697,17 @@ impl Workspace {
                                 .text_color(theme::text_soft())
                                 .cursor_pointer()
                                 .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.menu_open = !this.menu_open;
+                                .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                                    this.menu_open = this.menu_opens(menus::ACCOUNT, click);
                                     cx.notify();
                                 }))
                                 // The plan only where the buttons have their words too.
                                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if fit.words { account.display() } else { account.label.clone() }))
                                 .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(11.), theme::sz(11.), theme::card_soft_text())),
-                        ),
+                            menu,
+                            ui::MenuPlace::default(),
+                    )
+                    .flex_none(),
                 )
             })
             // A narrow header leaves the state to the dot of the tab right above it.
@@ -772,52 +775,17 @@ impl Workspace {
             .child(actions.ml_auto())
             // The menus hang from the header and keep inside its width: in a narrow centre one
             // that reached over the left sidebar did not get the clicks on that part.
-            .when_some(menu, |d, menu| d.child(menu))
-            .children(more)
             .into_any_element()
     }
 
     /// The header's ⋯ menu: what is done with a session less often.
     fn render_session_more(&self, session: &Session, switch_to: Option<SessionView>, words: bool, cx: &mut Context<Self>) -> AnyElement {
-        // One line each: the menu is no wider than the header, which is narrow in a small window.
-        let item = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .px_2p5()
-                .py_2()
-                .rounded_md()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(theme::sz(13.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .child(label)
-        };
+        let item = |id: &'static str, label: String| ui::menu_row(id, label, None, false, true);
         let (move_id, close_id, view_id) = (session.id.clone(), session.id.clone(), session.id.clone());
         let (film_project, film_worktree, film_id) = (session.project_id.clone(), session.worktree.clone(), session.id.clone());
         let conversation = session.agent_session_id.clone();
-        deferred(
-            div()
-                .id("session-more-menu")
-                .occlude()
-                .absolute()
-                .top(gpui::relative(1.))
-                .right_0()
-                .w(theme::sz(240.))
-                .max_w(gpui::relative(1.))
-                .p_1()
-                .flex()
-                .flex_col()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::dialog())
-                .shadow_lg()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.session_more = false;
-                    cx.notify();
-                }))
+        ui::menu("session-more-menu", 240.)
+                .on_mouse_down_out(cx.listener(Self::press_beside_menu))
                 .when_some(switch_to, |d, view| {
                     let label = if view == SessionView::Terminal { "Show the terminal" } else { "Show the chat" };
                     d.child(item("more-view", label.to_string()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -847,61 +815,35 @@ impl Workspace {
                         this.show_toast("Conversation id copied".to_string(), cx);
                     })))
                 })
-                .child(div().h(px(1.)).my_1().bg(theme::border()))
+                .child(ui::menu_line())
                 .child(item("more-close", "Close session…".to_string()).text_color(theme::removed()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.session_more = false;
                     this.close_session(&close_id, window, cx)
-                }))),
-        )
-        .with_priority(5)
+                })))
         .into_any_element()
     }
 
     fn render_account_menu(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
         let mut items: Vec<AnyElement> = Vec::new();
         for agent in [AgentKind::Claude, AgentKind::Codex] {
-            items.push(
-                div()
-                    .px_2()
-                    .pt_2()
-                    .pb_1()
-                    .child(ui::caps_label(format!("{} ACCOUNTS", agent.name().to_uppercase())))
-                    .into_any_element(),
-            );
+            items.push(ui::menu_title(format!("{} accounts", agent.name())).into_any_element());
             let accounts: Vec<_> = self.state.accounts_for(agent).cloned().collect();
             if accounts.is_empty() {
-                items.push(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_size(theme::sz(12.))
-                        .text_color(theme::faint())
-                        .child("None yet")
-                        .into_any_element(),
-                );
+                items.push(ui::menu_row(("menu-none", agent as usize), "None yet", None, false, false).into_any_element());
             }
             for account in accounts {
                 let current = session.account_id.as_deref() == Some(account.id.as_str());
                 let same_agent = agent == session.agent;
-                let hint = if current {
-                    "Current"
-                } else if same_agent {
-                    "Switch"
-                } else {
-                    "Hand off →"
+                // The tick says which one it is now.
+                let does = match (current, same_agent) {
+                    (true, _) => None,
+                    (_, true) => Some("Switch".to_string()),
+                    _ => Some("Hand off".to_string()),
                 };
+                let note = account.plan.clone().filter(|plan| !plan.is_empty()).into_iter().chain(does).collect::<Vec<_>>().join(" · ");
                 let account_id = account.id.clone();
                 items.push(
-                    div()
-                        .id(SharedString::from(format!("menu-{}", account.id)))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(theme::sz(32.))
-                        .px_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
+                    ui::menu_row(SharedString::from(format!("menu-{}", account.id)), account.label.clone(), (!note.is_empty()).then(|| note.into()), current, true)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.menu_open = false;
                             if current {
@@ -912,60 +854,20 @@ impl Workspace {
                                 this.open_handoff(Some(agent), Some(account_id.clone()), window, cx);
                             }
                         }))
-                        .child(ui::dot(theme::agent_color(agent)))
-                        .child(account.label.clone())
-                        .child(
-                            div()
-                                .text_size(theme::sz(11.))
-                                .text_color(theme::muted())
-                                .child(account.plan.clone().unwrap_or_default()),
-                        )
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_size(theme::sz(11.))
-                                .text_color(if current { theme::accent() } else { theme::muted() })
-                                .child(hint),
-                        )
                         .into_any_element(),
                 );
             }
         }
-        items.push(div().h(px(1.)).my_1p5().bg(theme::border_strong()).into_any_element());
+        items.push(ui::menu_line().into_any_element());
         items.push(
-            div()
-                .id("menu-manage")
-                .flex()
-                .items_center()
-                .h(theme::sz(32.))
-                .px_2()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .text_color(theme::text_soft())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_accounts(window, cx)))
-                .child("Manage accounts…")
+            ui::menu_row("menu-manage", "Manage accounts…", None, false, true)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.menu_open = false;
+                    this.open_accounts(window, cx)
+                }))
                 .into_any_element(),
         );
-        deferred(
-            div()
-                .id("account-menu-popover")
-                .occlude()
-                .absolute()
-                .top(gpui::relative(1.))
-                .left_0()
-                .w(theme::sz(320.))
-                .max_w(gpui::relative(1.))
-                .p_1p5()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::subtle())
-                .shadow_lg()
-                .children(items),
-        )
-        .with_priority(2)
-        .into_any_element()
+        ui::menu("account-menu-popover", 320.).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(items).into_any_element()
     }
 }
 

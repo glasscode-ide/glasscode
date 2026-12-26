@@ -390,7 +390,7 @@ impl Workspace {
         })
         .detach();
         crate::text_input::focus(&input, window, cx);
-        self.menu_open = false;
+        self.close_menus();
         // A folder without git has no Files tab to open a file in.
         let root = self.active_session().filter(|s| self.is_git_project(&s.project_id)).map(|s| s.worktree.clone());
         self.palette = Some(Palette { input, selected: 0, scroll: ScrollHandle::new(), root: root.clone(), files: None, file_hits: Vec::new(), file_total: 0 });

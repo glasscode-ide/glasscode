@@ -71,6 +71,8 @@ pub struct TextInput {
     typing: glasscode_core::words::Typed,
     /// A paste is being put in (its text is not typed).
     pasting: bool,
+    /// The person changed the text since the app last set it.
+    touched: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
@@ -99,6 +101,7 @@ impl TextInput {
             is_selecting: false,
             typing: Default::default(),
             pasting: false,
+            touched: false,
         }
     }
 
@@ -154,6 +157,7 @@ impl TextInput {
 
     /// Text the app puts in the box counts as not typed by the person.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.touched = false;
         self.content = text.into();
         self.typing.set(self.content.len(), false);
         self.selected_range = self.content.len()..self.content.len();
@@ -164,6 +168,16 @@ impl TextInput {
 
     pub fn focus_handle_clone(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// There is text in it that the person changed: more is lost with it than what the app put there.
+    pub fn touched(&self) -> bool {
+        self.touched && !self.content.is_empty()
+    }
+
+    /// Where its text was painted last, in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -470,6 +484,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         self.typing.edit(range.clone(), new_text.len(), !self.pasting);
+        self.touched = true;
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
@@ -493,6 +508,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
         // An input method's text, while it composes: typed.
         self.typing.edit(range.clone(), new_text.len(), true);
+        self.touched = true;
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.marked_range = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());

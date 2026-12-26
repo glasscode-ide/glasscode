@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*};
 use glasscode_core::github_accounts::{self, GhAccount};
 
 use crate::theme;
@@ -181,28 +181,15 @@ impl Workspace {
         let Some(list) = self.github.list.as_ref().filter(|l| l.len() > 1) else { return Vec::new() };
         let chosen = self.github_account_for(project_id);
         let default = self.state.github.default.clone();
-        let mut items = vec![div().h(px(1.)).my_1().bg(theme::border()).into_any_element(), div().px_2p5().pt_1().pb_0p5().child(ui::caps_label("GitHub account")).into_any_element()];
+        let mut items = vec![ui::menu_line().into_any_element(), ui::menu_title("GitHub account").into_any_element()];
         for (i, account) in list.iter().enumerate() {
             let login = account.login.clone();
             let selected = chosen.as_deref() == Some(login.as_str());
             let is_default = default.as_deref() == Some(login.as_str());
             let project_id = project_id.to_string();
+            let note = if account.ok { is_default.then(|| "default".into()) } else { Some("signed out".into()) };
             items.push(
-                div()
-                    .id(("menu-project-github", i))
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .h(theme::sz(28.))
-                    .px_2p5()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(theme::sz(12.5))
-                    .hover(|s| s.bg(theme::hover()))
-                    .child(div().w(theme::sz(12.)).text_color(theme::accent()).child(if selected { "✓" } else { "" }))
-                    .child(div().text_color(theme::text()).child(login.clone()))
-                    .when(is_default, |d| d.child(div().text_size(theme::sz(11.)).text_color(theme::muted()).child("default")))
-                    .when(!account.ok, |d| d.child(div().text_size(theme::sz(11.)).text_color(theme::removed()).child("signed out")))
+                ui::menu_row(("menu-project-github", i), login.clone(), note, selected, true)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.row_menu = None;
                         this.set_project_github(&project_id, Some(login.clone()), cx);

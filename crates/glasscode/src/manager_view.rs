@@ -426,7 +426,7 @@ impl Workspace {
         }
         if let Some(id) = show.session.as_deref() {
             if self.state.session(id).is_some_and(|s| !self.state.session_hidden(s)) {
-                self.menu_open = false;
+                self.close_menus();
                 // Taken there at the person's asking: `open_session` shows Sessions and puts the
                 // place left on the back list once.
                 if self.view != View::Sessions || self.state.active_session.as_deref() != Some(id) || self.center != Center::Session {
@@ -434,7 +434,6 @@ impl Workspace {
                 }
             } else if self.server.session(id).is_some() {
                 self.enter(View::Sessions);
-                self.menu_open = false;
                 self.open_server_session(id, window, cx);
             } else {
                 // The session is gone: there is nothing to show.

@@ -15,7 +15,9 @@ use glasscode_core::github_tickets;
 use glasscode_core::linear::{self, Detail, Person, ProjectOption, Snapshot, Ticket};
 use glasscode_core::model::{AgentKind, Provider, Session, new_id, now};
 
+use crate::dialog_frame::{self, MainAction, section};
 use crate::dialogs::Modal;
+use crate::icons;
 use crate::shell::View;
 use crate::sidebar::RowState;
 use crate::text_area::TextArea;
@@ -678,7 +680,6 @@ impl Workspace {
 
     pub fn show_tickets(&mut self, cx: &mut Context<Self>) {
         self.enter(View::Board);
-        self.menu_open = false;
         self.tickets_load_projects(cx);
         if self.tickets.last_fetch.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             self.tickets_refresh(cx);
@@ -779,7 +780,6 @@ impl Workspace {
     /// Usage or Settings in the main area.
     pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.enter(view);
-        self.menu_open = false;
         cx.notify();
     }
 
@@ -952,7 +952,7 @@ impl Workspace {
 
     // ----- starting a session --------------------------------------------------------------
 
-    pub fn open_start_ticket(&mut self, key: Key, existing: Option<(String, PathBuf, String)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_start_ticket(&mut self, key: Key, existing: Option<(String, PathBuf, String)>, cx: &mut Context<Self>) {
         let ticket = match &key {
             Key::Ticket(id) => self.tickets.ticket(id).cloned(),
             Key::Pr(repo, number) => self.tickets.review(repo, *number).and_then(|r| linear::identifiers_in(&format!("{} {}", r.hit.title, r.hit.head)).into_iter().find_map(|id| self.tickets.ticket(&id).cloned())),
@@ -982,7 +982,7 @@ impl Workspace {
         // The project's default agent wins over Linear's "who drives a ticket's session".
         let agent = self.default_agent(&project_id, true).0;
         let can_move = !reviewing && ticket.as_ref().is_some_and(|t| matches!(t.status.kind.as_str(), "triage" | "backlog" | "unstarted"));
-        self.modal = Some(Modal::StartTicket(StartForm {
+        self.open_modal(Modal::StartTicket(StartForm {
             key,
             ticket,
             reviewing,
@@ -995,9 +995,7 @@ impl Workspace {
             can_move,
             busy: false,
             error: None,
-        }));
-        let _ = window;
-        cx.notify();
+        }), cx);
     }
 
     /// The project a session for a ticket starts in: the one of its pull request's repository,
@@ -1328,14 +1326,15 @@ pub fn start_title(form: &StartForm) -> String {
 
 pub fn start_subtitle(ws: &Workspace, form: &StartForm) -> String {
     match (&form.key, &form.ticket) {
-        (_, Some(t)) => format!("{} · {}", t.identifier, t.title),
-        (Key::Pr(repo, n), None) => ws.tickets.review(repo, *n).map(|r| format!("{repo}#{n} · {}", r.hit.title)).unwrap_or_default(),
+        // A review names the pull request in the title, and so its ticket here.
+        (Key::Pr(..), Some(t)) => format!("{} · {}", t.identifier, t.title),
+        (Key::Ticket(_), Some(t)) => t.title.clone(),
+        (Key::Pr(repo, n), None) => ws.tickets.review(repo, *n).map(|r| format!("{repo} · {}", r.hit.title)).unwrap_or_default(),
         _ => String::new(),
     }
 }
 
 pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let label = |text: &str| ui::caps_label(text.to_uppercase());
     let agents = [AgentKind::Claude, AgentKind::Codex].into_iter().map(|agent| {
         ui::chip(SharedString::from(format!("start-agent-{}", agent.name())), form.agent == agent, agent.name()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             with_start_form(this, |f| f.agent = agent);
@@ -1411,29 +1410,21 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
         .flex()
         .flex_col()
         .gap_4()
-        .child(div().flex().flex_col().gap_2().child(label("Who drives it")).child(div().flex().flex_wrap().gap_2().children(agents)))
-        .when(projects.len() > 1, |d| d.child(div().flex().flex_col().gap_2().child(label("Project")).child(div().flex().flex_wrap().gap_2().children(projects))))
+        .child(section("Agent").child(div().flex().flex_wrap().gap_2().children(agents)))
+        .when(projects.len() > 1, |d| d.child(section("Project").child(div().flex().flex_wrap().gap_2().children(projects))))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(label("Where"))
+            section("Where")
                 .child(div().flex().flex_wrap().gap_2().children(places))
                 .when(form.existing.is_none() && !form.reviewing, |d| {
                     d.child(form.branch.clone())
                 })
-                .child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(branch_note)),
+                .child(dialog_frame::hint(branch_note)),
         )
         .when(!form.reviewing, |d| {
             d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label("First message"))
+                section("First message")
                     .child(form.prompt.clone())
-                    .when_some(ticket_size, |d, note| d.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(note))),
+                    .when_some(ticket_size, |d, note| d.child(dialog_frame::hint(note))),
             )
         })
         .when(form.reviewing, |d| {
@@ -1455,32 +1446,18 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
                         cx.notify();
                     }))
                     .child(ui::checkbox("start-move-box", form.move_status))
-                    .child(format!("Move {id} to In Progress in Linear")),
+                    .child(div().flex_1().min_w_0().child(format!("Move {id} to In Progress in Linear"))),
             )
         })
-        .when_some(form.error.clone(), |d, e| d.child(div().text_color(theme::removed()).child(e)))
         .into_any_element()
 }
 
-pub fn start_footer(form: &StartForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let label = if form.busy {
-        "Starting…"
-    } else if form.reviewing {
-        "Start review"
-    } else {
-        "Start session"
-    };
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .child(ui::button("start-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-        .child(if form.busy {
-            ui::disabled_button("start-go", label).into_any_element()
-        } else {
-            ui::primary_button("start-go", label).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_from_ticket(window, cx))).into_any_element()
-        })
-        .into_any_element()
+pub fn start_action(form: &StartForm) -> MainAction {
+    match (form.busy, form.reviewing) {
+        (true, _) => MainAction::new("Starting…").when(false),
+        (_, true) => MainAction::new("Start review"),
+        _ => MainAction::new("Start session"),
+    }
 }
 
 // ----- Settings › Integrations › Linear -------------------------------------------------------
@@ -1493,6 +1470,7 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
             div()
                 .id(SharedString::from(format!("{id}-opt-{i}")))
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_2p5()
                 .min_h(theme::sz(34.))
@@ -1503,8 +1481,8 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
                 .when(on, |d| d.bg(theme::selected()))
                 .hover(|s| s.bg(theme::hover()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
-                .child(div().flex().flex_col().flex_1().min_w_0().child(label).when(!detail.is_empty(), |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::muted()).child(detail))))
-                .when(on, |d| d.child(div().text_color(theme::accent()).child("✓")))
+                .child(div().flex().flex_col().flex_1().min_w_0().child(div().truncate().child(label)).when(!detail.is_empty(), |d| d.child(div().truncate().text_size(theme::sz(11.5)).text_color(theme::muted()).child(detail))))
+                .when(on, |d| d.child(icons::icon(icons::CHECK, theme::sz(14.), theme::sz(14.), theme::accent())))
                 .into_any_element()
         })
         .collect();
@@ -1525,34 +1503,17 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
                 .bg(theme::bg())
                 .cursor_pointer()
                 .hover(|s| s.border_color(theme::faint()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.tickets.picker = if this.tickets.picker == Some(id) { None } else { Some(id) };
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    this.tickets.picker = this.menu_opens(id, click).then_some(id);
                     cx.notify();
                 }))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value))
-                .child(div().text_color(theme::muted()).child("▾")),
+                .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::muted())),
         )
         .when(open, |d| {
-            d.child(
-                deferred(
-                    div()
-                        .id(SharedString::from(format!("{id}-list")))
-                        .absolute()
-                        .top(theme::sz(36.))
-                        .right_0()
-                        .w(theme::sz(320.))
-                        .max_h(theme::sz(320.))
-                        .overflow_y_scroll()
-                        .p_1()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::dialog())
-                        .shadow_lg()
-                        .children(rows),
-                )
-                .with_priority(2),
-            )
+            let list = ui::menu_box(SharedString::from(format!("{id}-list"))).w(theme::sz(320.)).max_h(theme::sz(320.)).text_size(theme::sz(13.));
+            let list = list.on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).children(rows).into_any_element();
+            d.child(deferred(crate::menus::hang(list, ui::MenuPlace { right: true, up: false }, false)).with_priority(ui::MENU_LAYER))
         })
         .into_any_element()
 }

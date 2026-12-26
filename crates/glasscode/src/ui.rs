@@ -163,7 +163,9 @@ pub fn chip(id: impl Into<ElementId>, selected: bool, label: impl Into<SharedStr
         .text_size(theme::sz(13.))
         .cursor_pointer()
         .hover(|s| s.border_color(theme::faint()))
-        .child(label.into())
+        // A long name is cut inside the chip.
+        .max_w_full()
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 /// A segment of a segmented control (put several in [`segmented`]).
@@ -467,28 +469,39 @@ pub struct MenuPlace {
     pub up: bool,
 }
 
+/// Where a menu lies among what is over the window: over the page and under a dialog.
+pub const MENU_LAYER: usize = 2;
+/// The layer of a list that a dialog opens: over the dialog.
+pub const DIALOG_LIST_LAYER: usize = 6;
+
 /// `trigger` with its `menu` under it (over it: `place.up`), so that it never covers what opened it.
+/// Where the window has no room there it goes to the other side, or is cut and scrolls (`menus::hangs`).
 pub fn below(trigger: impl IntoElement, menu: Option<AnyElement>, place: MenuPlace) -> Div {
-    let corner = match (place.right, place.up) {
-        (false, false) => gpui::Anchor::TopLeft,
-        (true, false) => gpui::Anchor::TopRight,
-        (false, true) => gpui::Anchor::BottomLeft,
-        (true, true) => gpui::Anchor::BottomRight,
-    };
-    div().relative().flex().min_w_0().child(trigger).children(menu.map(|menu| {
-        let at = div().absolute().map(|d| if place.right { d.right_0() } else { d.left_0() }).map(|d| if place.up { d.bottom(relative(1.)).mb(theme::sz(4.)) } else { d.top(relative(1.)).mt(theme::sz(4.)) });
-        gpui::deferred(at.child(gpui::anchored().anchor(corner).snap_to_window_with_margin(px(8.)).child(menu))).with_priority(2)
-    }))
+    let menu = menu.map(|menu| gpui::deferred(crate::menus::hang(menu, place, false)).with_priority(MENU_LAYER));
+    div().relative().flex().min_w_0().child(trigger).children(menu)
+}
+
+/// [`below`] for a list that opens inside a dialog: over the dialog, and as wide as its field.
+/// `Workspace::toggle_list` opens it, and Esc closes it before the dialog.
+pub fn list_below(field: impl IntoElement, list: Option<AnyElement>) -> Div {
+    let place = MenuPlace { right: false, up: false };
+    let list = list.map(|list| gpui::deferred(crate::menus::hang(list, place, true)).with_priority(DIALOG_LIST_LAYER));
+    div().relative().flex().min_w_0().child(field).children(list)
 }
 
 /// The box of a menu, `width` wide. Its rows are [`menu_row`]s.
 pub fn menu(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+    menu_box(id).w(theme::sz(width))
+}
+
+/// The box of a menu whose width is its caller's. Where it is higher than its place it scrolls.
+pub fn menu_box(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
         .flex()
         .flex_col()
-        .w(theme::sz(width))
+        .overflow_y_scroll()
         .p(theme::sz(4.))
         .rounded(theme::sz(10.))
         .border_1()
@@ -503,7 +516,7 @@ pub fn menu(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
 
 /// What a menu is of.
 pub fn menu_title(words: impl Into<SharedString>) -> Div {
-    div().px(theme::sz(8.)).pt(theme::sz(4.)).pb(theme::sz(3.)).text_size(theme::sz(11.)).text_color(theme::muted()).child(words.into())
+    div().flex_none().px(theme::sz(8.)).pt(theme::sz(4.)).pb(theme::sz(3.)).text_size(theme::sz(11.)).text_color(theme::muted()).child(words.into())
 }
 
 /// A line of a menu: its name, a `note` in the quiet colour at its end, and a tick when it is the
@@ -512,6 +525,7 @@ pub fn menu_row(id: impl Into<ElementId>, label: impl Into<SharedString>, note: 
     let row = div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .gap(theme::sz(8.))
         .min_h(theme::sz(COMPACT))
@@ -530,7 +544,7 @@ pub fn menu_row(id: impl Into<ElementId>, label: impl Into<SharedString>, note: 
 
 /// Between the lines of a menu: what is under it is of another kind.
 pub fn menu_line() -> Div {
-    div().h(px(1.)).my(theme::sz(4.)).mx(theme::sz(4.)).bg(theme::border())
+    div().flex_none().h(px(1.)).my(theme::sz(4.)).mx(theme::sz(4.)).bg(theme::border())
 }
 
 /// How a [`notice`] is meant.
@@ -711,7 +725,6 @@ const THUMB_MIN: f32 = 24.;
 /// grows in a flex parent and can shrink below its content); the content is laid out as a
 /// column at the area's width.
 pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl IntoElement) -> AnyElement {
-    let handle = handle.clone();
     div()
         .id(id)
         .relative()
@@ -719,17 +732,34 @@ pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, content: imp
         .min_w_0()
         .min_h_0()
         .size_full()
-        .child(div().id("scroll-area-content").size_full().flex().flex_col().overflow_y_scroll().track_scroll(&handle).child(content))
-        .child(
-            canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, cx| {
-                paint_thumb(bounds, hitbox, handle, window, cx)
-            })
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
+        .child(div().id("scroll-area-content").size_full().flex().flex_col().overflow_y_scroll().track_scroll(handle).child(content))
+        .child(thumb_layer(handle))
         .into_any_element()
+}
+
+/// [`scroll_area`] in a column that is as high as what is in it, up to a limit (a dialog): the area
+/// is as high as its content while there is the room, and scrolls when there is not.
+pub fn scroll_box(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl IntoElement) -> AnyElement {
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(div().id("scroll-area-content").flex().flex_col().min_h_0().overflow_y_scroll().track_scroll(handle).child(content))
+        .child(thumb_layer(handle))
+        .into_any_element()
+}
+
+fn thumb_layer(handle: &ScrollHandle) -> impl IntoElement + use<> {
+    let handle = handle.clone();
+    canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, cx| {
+        paint_thumb(bounds, hitbox, handle, window, cx)
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Where the thumb goes, as in the prototype: its top (from the top of the area) and its

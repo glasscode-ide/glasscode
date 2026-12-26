@@ -365,7 +365,6 @@ impl Workspace {
 
     pub fn show_today(&mut self, cx: &mut Context<Self>) {
         self.enter(crate::shell::View::Today);
-        self.menu_open = false;
         let today = day::iso(day::today());
         if self.today.board.seen.as_deref() != Some(today.as_str()) {
             self.today.board.seen = Some(today);
@@ -691,12 +690,12 @@ impl Workspace {
             }
         }
         if let Some(id) = item.key.strip_prefix("linear:").or_else(|| item.key.strip_prefix("linear-review:")) {
-            self.open_start_ticket(crate::tickets_ui::Key::Ticket(id.to_string()), None, window, cx);
+            self.open_start_ticket(crate::tickets_ui::Key::Ticket(id.to_string()), None, cx);
             return;
         }
         if let Some(rest) = item.key.strip_prefix("review:") {
             if let Some((repo, n)) = rest.rsplit_once('#').and_then(|(r, n)| Some((r.to_string(), n.parse::<u64>().ok()?))) {
-                self.open_start_ticket(crate::tickets_ui::Key::Pr(repo, n), None, window, cx);
+                self.open_start_ticket(crate::tickets_ui::Key::Pr(repo, n), None, cx);
             }
             return;
         }

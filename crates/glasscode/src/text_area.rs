@@ -44,6 +44,8 @@ pub struct TextArea {
     rows: usize,
     bare: bool,
     is_selecting: bool,
+    /// The person changed the text since the app last set it.
+    touched: bool,
 }
 
 impl EventEmitter<InputEvent> for TextArea {}
@@ -64,6 +66,7 @@ impl TextArea {
             rows: rows.max(2),
             bare: false,
             is_selecting: false,
+            touched: false,
         }
     }
 
@@ -88,6 +91,16 @@ impl TextArea {
         self.content.to_string()
     }
 
+    /// There is text in it that the person changed: more is lost with it than what the app put there.
+    pub fn touched(&self) -> bool {
+        self.touched && !self.content.is_empty()
+    }
+
+    /// Where its text was painted last, in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
     /// What the empty field says, when that depends on something else on the page.
     pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
         self.placeholder = placeholder.into();
@@ -95,6 +108,7 @@ impl TextArea {
     }
 
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.touched = false;
         self.content = text.into();
         self.selected_range = 0..0;
         self.scroll_y = px(0.);
@@ -353,6 +367,7 @@ impl EntityInputHandler for TextArea {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        self.touched = true;
         self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
@@ -366,6 +381,7 @@ impl EntityInputHandler for TextArea {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        self.touched = true;
         self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.marked_range = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         self.selected_range = new_selected
