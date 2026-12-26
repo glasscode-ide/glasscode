@@ -581,6 +581,14 @@ pub fn muted() -> Hsla {
 pub fn faint() -> Hsla {
     get(|p| p.faint)
 }
+/// The edge of an empty checkbox and of a switch that is off: all there is to see of them, so it
+/// stands out from the surface (3:1 or more).
+pub fn control_edge() -> Hsla {
+    get(control_edge_of)
+}
+fn control_edge_of(p: &Palette) -> u32 {
+    p.faint
+}
 pub fn accent() -> Hsla {
     get(|p| p.accent)
 }
@@ -1048,6 +1056,16 @@ mod tests {
             }
             let action = contrast(c(p.on_action), c(p.action));
             assert!(action >= 4.5, "{}: on_action on action is {action:.2}", p.name);
+        }
+    }
+
+    #[test]
+    fn an_empty_checkbox_is_plain_to_see_in_each_palette() {
+        for p in PALETTES {
+            for (name, surface) in [("dialog", p.dialog), ("raised", p.raised), ("panel", p.panel), ("input", p.input), ("selected", p.selected)] {
+                let edge = contrast(c(control_edge_of(p)), c(surface));
+                assert!(edge >= 3.0, "{}: the edge on {name} is {edge:.2}", p.name);
+            }
         }
     }
 

@@ -198,13 +198,10 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
         .size(theme::sz(16.))
         .rounded(theme::sz(4.))
         .border_1()
-        .border_color(if checked { theme::accent() } else { theme::border_strong() })
+        .border_color(if checked { theme::accent() } else { theme::control_edge() })
         .bg(if checked { theme::accent() } else { theme::input() })
-        .text_color(theme::on_accent())
-        .text_size(theme::sz(10.5))
-        .font_weight(FontWeight::BOLD)
         .cursor_pointer()
-        .when(checked, |d| d.child("✓"))
+        .when(checked, |d| d.child(icons::icon(icons::CHECK, theme::sz(11.), theme::sz(11.), theme::on_accent())))
 }
 
 /// An on/off switch, as in Settings. The knob slides when the switch changes: a spring that
@@ -226,7 +223,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .rounded_full()
         .bg(if on { theme::accent() } else { theme::selected() })
         .border_1()
-        .border_color(if on { theme::accent() } else { theme::border_strong() })
+        .border_color(if on { theme::accent() } else { theme::control_edge() })
         .cursor_pointer()
         .child(knob.with_spring("knob", spring, move |knob, at: f32| knob.ml(travel * at.clamp(0., 1.))))
 }
