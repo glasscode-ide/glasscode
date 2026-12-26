@@ -74,6 +74,8 @@ becomes the text of the GitHub release.
 - Windows: a notification is whole on one screen. With two screens of different scale it could come
   out too large, half on the one and half on the other. It also comes on the screen Glasscode's
   window is on, no longer always on the main one.
+- Windows: with two screens of different scale, the window opens at its right size, also when
+  Glasscode is started from the taskbar of the other screen. It could open larger than the screen.
 - A long text in a notification or in the message at the foot of the window is cut with "…". The
   message could grow over the whole window and past its border; it now has four lines at most.
 - Windows: a message that Glasscode types into a Claude session (from the manager, `session send`,
