@@ -258,9 +258,10 @@ impl Workspace {
                 if let Some(session) = active {
                     self.keep_keys_on_screen(&session, window, cx);
                 }
+                self.film_tab_keys(&worktree, window, cx);
                 let place = self.film_tabs.get(&worktree).map(|tab| (tab.project().to_string(), worktree.clone()));
                 let strip = place.map(|place| self.render_tab_strip(place, None, fit, window, cx));
-                (strip, self.render_film_tab(&worktree, cx))
+                (strip, self.render_film_tab(&worktree, window, cx))
             }
             (None, Some(session)) => {
                 self.sync_tabs(&session);
@@ -272,7 +273,8 @@ impl Workspace {
                     }
                     Some(CenterTab::Video(worktree)) => {
                         self.keep_keys_on_screen(&session, window, cx);
-                        self.render_film_tab(&worktree, cx)
+                        self.film_tab_keys(&worktree, window, cx);
+                        self.render_film_tab(&worktree, window, cx)
                     }
                     _ => self.render_session(session, fit, window, cx),
                 };
@@ -351,11 +353,14 @@ impl Workspace {
                     None,
                     FILE_TAB_MIN,
                 ),
-                // Its × shows as a file's, and a dot in its place says that a film is being made.
+                // Its × shows as a file's, and a dot in its place says that a film is being made, or
+                // waits for the person, as on the tab of its session.
                 CenterTab::Video(worktree) => {
                     let mark = icons::icon(icons::FILM, theme::sz(14.), theme::sz(14.), theme::muted()).into_any_element();
-                    match self.film_stage(worktree).goes_on() {
-                        true => (mark, FILM_TITLE.into(), ui::dot(theme::added()).into_any_element(), Some(close), FILE_TAB_MIN),
+                    let stage = self.film_stage(worktree);
+                    let waits = matches!(stage, glasscode_core::video::tab::Stage::Asks | glasscode_core::video::tab::Stage::YourTurn);
+                    match stage.goes_on() {
+                        true => (mark, FILM_TITLE.into(), ui::dot(if waits { theme::attention() } else { theme::added() }).into_any_element(), Some(close), FILE_TAB_MIN),
                         false => (mark, FILM_TITLE.into(), close, None, FILE_TAB_MIN),
                     }
                 }

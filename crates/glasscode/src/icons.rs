@@ -90,9 +90,19 @@ pub const ACTIVITY: &[u8] = include_bytes!("../assets/icons/activity.svg");
 pub const ASSISTANT: &[u8] = include_bytes!("../assets/icons/assistant.svg");
 pub const THUMB_UP: &[u8] = include_bytes!("../assets/icons/thumb-up.svg");
 pub const THUMB_DOWN: &[u8] = include_bytes!("../assets/icons/thumb-down.svg");
+/// Beside a notice: what is worth knowing (i), and what went wrong or waits (a triangle).
+pub const INFO: &[u8] = include_bytes!("../assets/icons/info.svg");
+pub const WARNING: &[u8] = include_bytes!("../assets/icons/warning.svg");
+/// For what is done with a film: copy its path, save a copy of it (an arrow onto a line), and make
+/// one where there is none yet (the film with a plus).
+pub const COPY: &[u8] = include_bytes!("../assets/icons/copy.svg");
+pub const SAVE_COPY: &[u8] = include_bytes!("../assets/icons/save-copy.svg");
+pub const FILM_ADD: &[u8] = include_bytes!("../assets/icons/film-add.svg");
+/// Who reads it aloud.
+pub const VOLUME: &[u8] = include_bytes!("../assets/icons/volume.svg");
 
 /// Every icon with its name: the kit page shows them, the tests parse them.
-pub const ALL: [(&str, &[u8]); 60] = [
+pub const ALL: [(&str, &[u8]); 66] = [
     ("logo", LOGO),
     ("sessions", SESSIONS),
     ("tickets", TICKETS),
@@ -153,6 +163,12 @@ pub const ALL: [(&str, &[u8]); 60] = [
     ("assistant", ASSISTANT),
     ("thumb up", THUMB_UP),
     ("thumb down", THUMB_DOWN),
+    ("info", INFO),
+    ("warning", WARNING),
+    ("copy", COPY),
+    ("save a copy", SAVE_COPY),
+    ("film add", FILM_ADD),
+    ("volume", VOLUME),
 ];
 
 /// An icon `w`×`h` in `color`.

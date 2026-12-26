@@ -156,15 +156,20 @@ pub fn subject(film: &Film, session: Option<&str>) -> String {
 /// "1:07 · shop · Yesterday", and of a walkthrough "3 chapters · 8:12 · shop · Yesterday". It is as
 /// new as its newest chapter.
 pub fn facts(card: &[&Shelved], project: Option<&str>, today: Day) -> String {
-    let made = day::local(card.iter().map(|one| one.film.created).max().unwrap_or_default() as i64);
+    let when = when(card.iter().map(|one| one.film.created).max().unwrap_or_default(), today);
+    [chapters(card), Some(answers::length(seconds(card))), project.map(str::to_string), Some(when)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
+/// The day a film was `made`: "Today", "Yesterday", "23 Dec", and of another year "21 Nov 2025".
+pub fn when(made: u64, today: Day) -> String {
+    let made = day::local(made as i64);
     let ((year, ..), (this_year, ..)) = (day::to_civil(made), day::to_civil(today));
-    let when = match today - made {
+    match today - made {
         0 => "Today".into(),
         1 => "Yesterday".into(),
         _ if year == this_year => day::short(made),
         _ => format!("{} {year}", day::short(made)),
-    };
-    [chapters(card), Some(answers::length(seconds(card))), project.map(str::to_string), Some(when)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
 }
 
 /// What can be done with a film.
@@ -186,9 +191,9 @@ impl Deed {
             Deed::Play => "Play",
             Deed::ShowInFolder => "Show in folder",
             Deed::CopyPath => "Copy path",
-            Deed::CopySmallPath => "Copy path of the small one",
+            Deed::CopySmallPath => "Copy path of the compact file",
             Deed::SaveCopy => "Save a copy…",
-            Deed::OpenSession => "Open its session",
+            Deed::OpenSession => "See its session",
             Deed::Delete => "Delete…",
         }
     }

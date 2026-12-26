@@ -932,6 +932,11 @@ impl Workspace {
         self.show_view(crate::shell::View::Settings, cx);
     }
 
+    /// The end of the section: its last card.
+    pub(crate) fn settings_to_the_end(&self) {
+        self.settings.scroll.scroll_to_bottom();
+    }
+
     /// Count the copies of unsaved text for Advanced, in the background (a folder read).
     fn settings_count_unsaved(&mut self, cx: &mut Context<Self>) {
         let task = cx.background_spawn(async move { glasscode_core::save::kept_copies(&glasscode_core::paths::unsaved_dir()) });

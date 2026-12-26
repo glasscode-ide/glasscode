@@ -562,6 +562,8 @@ impl Workspace {
 
         // A session's strip and a pull request's film need the list, also with the Films page shut.
         this.films_look(cx);
+        // A control that had the keyboard went from the screen: the page keeps it, or the window.
+        cx.on_focus_lost(window, |this, window, cx| this.films_keep_keys(window, cx)).detach();
 
         // Developer aid for screenshots and UI tests: open a dialog at startup.
         let debug_open = std::env::var("GLASSCODE_DEBUG_OPEN").ok().filter(|_| cfg!(debug_assertions));

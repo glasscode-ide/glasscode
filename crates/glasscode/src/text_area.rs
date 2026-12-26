@@ -42,6 +42,7 @@ pub struct TextArea {
     line_height: Pixels,
     scroll_y: Pixels,
     rows: usize,
+    bare: bool,
     is_selecting: bool,
 }
 
@@ -61,8 +62,26 @@ impl TextArea {
             line_height: theme::sz(19.),
             scroll_y: px(0.),
             rows: rows.max(2),
+            bare: false,
             is_selecting: false,
         }
+    }
+
+    /// No box of its own (it sits in one drawn around it), and the text of the chat's message box.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    /// How high a line is.
+    fn line(&self) -> Pixels {
+        theme::sz(if self.bare { 21. } else { 19. })
+    }
+
+    /// Tab comes to it (`ui::tab_moves`).
+    pub fn reached(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
+        self
     }
 
     pub fn text(&self) -> String {
@@ -398,18 +417,18 @@ impl Element for AreaElement {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let rows = self.area.read(cx).rows;
+        let (rows, line) = (self.area.read(cx).rows, self.area.read(cx).line());
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (theme::sz(19.) * rows as f32).into();
+        style.size.height = (line * rows as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line_height = theme::sz(19.);
         let area = self.area.read(cx);
+        let line_height = area.line();
         let empty = area.content.is_empty();
         let text: SharedString = if empty { area.placeholder.clone() } else { area.content.clone() };
         let color = if empty { theme::faint() } else { theme::text_strong() };
@@ -494,14 +513,14 @@ impl Element for AreaElement {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
-        let focus = self.area.read(cx).focus_handle.clone();
+        let (focus, line_height) = (self.area.read(cx).focus_handle.clone(), self.area.read(cx).line());
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.area.clone()), cx);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for quad in prepaint.selections.drain(..) {
                 window.paint_quad(quad);
             }
             for (origin, line) in &prepaint.lines {
-                let _ = line.paint(*origin, theme::sz(19.), gpui::TextAlign::Left, None, window, cx);
+                let _ = line.paint(*origin, line_height, gpui::TextAlign::Left, None, window, cx);
             }
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
@@ -542,14 +561,17 @@ impl Render for TextArea {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .w_full()
-            .px_3()
-            .py_2()
-            .rounded(theme::sz(8.))
-            .border_1()
-            .border_color(if focused { theme::accent() } else { theme::border_strong() })
-            .bg(theme::input())
-            .text_size(theme::sz(12.5))
-            .line_height(theme::sz(19.))
+            .when(!self.bare, |d| {
+                d.px_3()
+                    .py_2()
+                    .rounded(theme::sz(8.))
+                    .border_1()
+                    .border_color(if focused { theme::accent() } else { theme::border_strong() })
+                    .bg(theme::input())
+                    .text_size(theme::sz(12.5))
+                    .line_height(self.line())
+            })
+            .when(self.bare, |d| d.text_size(theme::sz(14.5)).line_height(self.line()))
             .child(AreaElement { area: cx.entity() })
     }
 }

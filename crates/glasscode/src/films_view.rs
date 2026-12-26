@@ -84,10 +84,15 @@ pub struct FilmsPage {
     /// Why it could not be read the last time.
     error: Option<String>,
     pictures: HashMap<String, (Stamp, Arc<RenderImage>)>,
+    /// The films whose picture was asked for by something that shows it small ([`Workspace::film_thumb`]),
+    /// until the list is read again.
+    asked: std::cell::RefCell<HashSet<String>>,
     /// Counts the looks at the disk.
     look: u64,
     query: Entity<TextInput>,
     project: Option<String>,
+    /// The page's controls, or those of the Show me how tab, were given the keyboard.
+    pub(crate) keys: bool,
     menu: Option<(Menu, Point<Pixels>)>,
     /// The press outside a list that closed it: it may be on the list's own button.
     closed: Option<(Menu, Point<Pixels>)>,
@@ -104,7 +109,7 @@ impl FilmsPage {
             InputEvent::Submit => {}
         })
         .detach();
-        FilmsPage { list: Vec::new(), known: false, error: None, pictures: HashMap::new(), look: 0, query, project: None, menu: None, closed: None, told: HashSet::new() }
+        FilmsPage { list: Vec::new(), known: false, error: None, pictures: HashMap::new(), asked: Default::default(), look: 0, query, project: None, keys: false, menu: None, closed: None, told: HashSet::new() }
     }
 
     fn get(&self, id: &str) -> Option<&Shelved> {
@@ -197,11 +202,70 @@ impl Workspace {
             }
         }
         self.films.known = true;
+        self.films.asked.borrow_mut().clear();
         cx.notify();
         if self.view != View::Films {
             return Vec::new();
         }
         self.films_shown().map(|shelved| (shelved.film.id.clone(), self.films.pictures.get(&shelved.film.id).map(|(stamp, _)| stamp.clone()))).collect()
+    }
+
+    /// The picture of the film `id` as something small shows it: a strip, a tile, the card of a pull
+    /// request. One that was not read yet is read now, in the background, and only once.
+    pub(crate) fn film_thumb(&self, id: &str, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+        if let Some((_, picture)) = self.films.pictures.get(id) {
+            return Some(picture.clone());
+        }
+        if !self.films.asked.borrow_mut().insert(id.to_string()) {
+            return None;
+        }
+        let film = id.to_string();
+        cx.spawn(async move |this, cx| {
+            let id = film.clone();
+            let drawn = cx.background_spawn(async move {
+                let picture = shelf::picture(&paths::root(), &film, None)?;
+                Some((picture.stamp, to_image(&picture.bytes?, PIXELS)?))
+            });
+            let Some(drawn) = drawn.await else { return };
+            let _ = this.update(cx, |ws, cx| {
+                if let Some((_, old)) = ws.films.pictures.insert(id, drawn) {
+                    cx.drop_image(old, None);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        None
+    }
+
+    /// [`Workspace::film_thumb`] in its box, with the sign of a film until it is there.
+    pub(crate) fn film_thumb_box(&self, id: &str, radius: f32, cx: &mut Context<Self>) -> Div {
+        match self.film_thumb(id, cx) {
+            Some(picture) => ui::picture_box(Some(picture), ObjectFit::Cover, radius),
+            None => ui::picture_blank(radius),
+        }
+    }
+
+    /// The films the person sees, a walkthrough as one card.
+    pub(crate) fn films_cards(&self) -> Vec<Vec<&Shelved>> {
+        shelf::cards(&self.films.list).into_iter().filter(|card| self.film_shows(card[0])).collect()
+    }
+
+    /// On the Films page and in the Show me how tab, where the keyboard goes from control to control, one
+    /// that had it can go from the screen: the window takes it, so that the shortcuts go on working.
+    pub(crate) fn films_keep_keys(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let over = self.active_session().map(|session| session.id.clone());
+        let here = self.view == View::Films || (self.view == View::Sessions && self.film_tabs.front(over.as_deref(), self.today.navigated_at).is_some());
+        // Also when the page itself went, after it was given the keyboard.
+        if (std::mem::take(&mut self.films.keys) || here) && self.modal.is_none() && self.palette.is_none() {
+            let to = window.focus_lost_restore_target(cx).unwrap_or_else(|| self.focus_handle_ref().clone());
+            window.focus(&to, cx);
+        }
+    }
+
+    /// Whether the page has the film `id`, so that it can be deleted.
+    pub(crate) fn film_is_listed(&self, id: &str) -> bool {
+        self.films.get(id).is_some()
     }
 
     /// The films the person sees: none of a project that is switched off, as `video.list` has it.
@@ -219,7 +283,7 @@ impl Workspace {
         cx.notify();
         let (menu, closed) = (self.films.menu.take(), self.films.closed.take());
         match act {
-            Act::Make => self.open_film_tab_here(None, window, cx),
+            Act::Make => self.open_film_form(window, cx),
             Act::Menu(which) => {
                 let press = match event {
                     ClickEvent::Mouse(click) => Some(click.down.position),
@@ -244,7 +308,7 @@ impl Workspace {
     }
 
     /// Do `deed` with the film `id`.
-    fn film_do(&mut self, id: &str, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn film_do(&mut self, id: &str, deed: Deed, window: &mut Window, cx: &mut Context<Self>) {
         let Some(shelved) = self.films.get(id).cloned() else { return };
         match deed {
             Deed::Play => self.film_play(id, window, cx),

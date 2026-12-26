@@ -76,6 +76,13 @@ pub struct TextInput {
 impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
+    pub fn set_placeholder(&mut self, placeholder: &str, cx: &mut Context<Self>) {
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.to_string().into();
+            cx.notify();
+        }
+    }
+
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
@@ -98,6 +105,12 @@ impl TextInput {
     /// No box of its own (it sits in one drawn around it), and a larger text.
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    /// Tab comes to it (`ui::tab_moves`).
+    pub fn reached(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
         self
     }
 

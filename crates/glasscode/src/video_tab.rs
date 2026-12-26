@@ -1,6 +1,9 @@
 //! The Show me how tab (docs/show-me-how-design.md, 6.1): a film is asked for here, and watched
 //! while it is made. One tab for each worktree, beside its sessions and its files.
 //!
+//! It shows one thing at a time ([`Screen`]): the form, the work in progress, the storyboard that waits,
+//! the film, or what became of it. What can be done at each is said in one place ([`Offer`]).
+//!
 //! What it says is settled in the core (`glasscode_core::video::tab`), from what this file gathers:
 //! the film session, the jobs of [`crate::video_ops::VideoState`], and what the disk has of its
 //! film, which is read in the background when something changed ([`Workspace::film_tabs_look`]) and
@@ -22,14 +25,14 @@ use glasscode_core::control::{Reply, code};
 use glasscode_core::model::{AgentKind, Session, pr_ref};
 use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::video::catch_up::Missed;
-use glasscode_core::video::films::{CHAPTERS, Length, Part, SubjectKind};
+use glasscode_core::video::films::{CHAPTERS, Film, Length, Part, Subject, SubjectKind};
 use glasscode_core::video::first_look::{Shown, WAITS};
 use glasscode_core::video::shelf::{self, Shelved};
 use glasscode_core::video::start::Left;
 use glasscode_core::video::tab::{self, Agent, Asking, Explain, Facts, Kept, Needs, STEPS, Stage, Stamp};
 use glasscode_core::video::voice::{self, Narrator, NotGemini, Reader};
 use glasscode_core::{ops, paths};
-use gpui::{AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, Focusable as _, FontWeight, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful, Window, deferred, div, img, prelude::*};
+use gpui::{AnyElement, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable as _, FontWeight, KeyDownEvent, ObjectFit, RenderImage, ScrollHandle, SharedString, Stateful, Window, div, prelude::*};
 use serde_json::{Value, json};
 
 use crate::backdrop;
@@ -51,9 +54,6 @@ const STARTS: Duration = Duration::from_secs(45);
 const NODE_PAGE: &str = "https://nodejs.org/en/download";
 /// The form and the film are no wider than this: a line of text stays readable.
 const COLUMN: f32 = 760.;
-const LABEL: f32 = 76.;
-/// Below this width of the centre the names of the fields are above them.
-const NARROW: f32 = 480.;
 /// The most of a picture that is drawn, in pixels.
 const PIXELS: u32 = 1600;
 
@@ -91,12 +91,31 @@ impl InHand {
     }
 }
 
-/// The field whose list is open.
+/// What has a menu: a field of the form, the film's "…", and the "Details" of what is fetched.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Field {
+    Subject,
+    Length,
     Narrator,
     Voice,
     Agent,
+    More,
+    Details,
+}
+
+impl Field {
+    /// At the head of its menu, and when the pointer rests on it.
+    fn name(self) -> &'static str {
+        match self {
+            Field::Subject => "Explain",
+            Field::Length => "Length",
+            Field::Narrator => "Narrator",
+            Field::Voice => "Voice",
+            Field::Agent => "Agent",
+            Field::More => "More",
+            Field::Details => "Details",
+        }
+    }
 }
 
 /// What needs the disk to be known, for the form.
@@ -126,10 +145,12 @@ pub struct FilmTab {
     /// "Show me the storyboard first". None: as Settings say.
     storyboard_first: Option<bool>,
     list: Option<Field>,
+    /// The menu opens over what opened it: that is low in the window.
+    up: bool,
+    /// What opened it with the keyboard, which goes back there.
+    from: Option<FocusHandle>,
     /// The list that a press outside it closed, and when: that press may be on its own button.
     closed: Option<(Field, Instant)>,
-    /// What is still to be said before Make.
-    missing: Option<&'static str>,
     change: Entity<TextInput>,
     /// When the person asked for a change, until there is a film with it.
     changed: Option<Instant>,
@@ -138,14 +159,25 @@ pub struct FilmTab {
     turn: u64,
     /// When the film session was started from here.
     begun: Option<Instant>,
+    /// The person asked for a new film: the form shows, and the film in hand stays for later.
+    composing: bool,
     /// The chapter of a walkthrough that was picked to be shown.
     chapter: Option<u32>,
+    /// The picture of the contact sheet that shows large.
+    large: Option<usize>,
     ground: Option<Ground>,
     kept: Kept,
-    picture: Option<(Stamp, Arc<RenderImage>)>,
+    /// The film's picture, or those of its contact sheet, and the file they came from.
+    picture: Option<(Stamp, Vec<Arc<RenderImage>>)>,
     /// Counts the looks at the disk.
     look: u64,
+    /// The disk was asked about the film in hand.
+    looked: bool,
+    /// Its picture is read, and not drawn yet.
+    drawing: bool,
     scroll: ScrollHandle,
+    /// The keyboard is in the tab, and in no field of it.
+    focus: FocusHandle,
 }
 
 impl FilmTab {
@@ -175,9 +207,24 @@ impl FilmTab {
         self.picture.as_ref().filter(|_| self.kept.picture.is_some()).map(|(stamp, _)| stamp.0.as_path())
     }
 
+    /// Another picture than `old` shows: the window need not keep that one.
+    fn show(&self, old: Option<(Stamp, Vec<Arc<RenderImage>>)>, cx: &mut Context<Workspace>) {
+        for image in old.into_iter().flat_map(|(_, images)| images) {
+            cx.drop_image(image, None);
+        }
+    }
+
+    /// Close the open menu. The keyboard goes back to what opened it. Whether one was open.
+    fn shut(&mut self, window: &mut Window, cx: &mut gpui::App) -> bool {
+        if let Some(from) = self.from.take() {
+            window.focus(&from, cx);
+        }
+        self.list.take().is_some()
+    }
+
     /// What it explains; the empty field says what to write for it.
     fn explain(&mut self, explain: Explain, cx: &mut gpui::App) {
-        (self.explain, self.missing) = (explain, None);
+        self.explain = explain;
         self.words.update(cx, |words, cx| words.set_placeholder(explain.hint(), cx));
     }
 
@@ -186,10 +233,22 @@ impl FilmTab {
         self.turn += 1;
         self.film = film;
         self.kept = Kept::default();
-        (self.changed, self.begun, self.missing, self.chapter) = (None, None, None, None);
+        (self.changed, self.begun, self.chapter, self.large) = (None, None, None, None);
+        (self.looked, self.drawing) = (false, false);
+        self.compose(false);
     }
 
-    fn new(project: String, worktree: PathBuf, words: Entity<TextArea>, change: Entity<TextInput>) -> FilmTab {
+    /// Show the form, or the film in hand again.
+    fn compose(&mut self, composing: bool) {
+        self.composing = composing;
+        self.scroll.set_offset(gpui::Point::default());
+    }
+
+    fn menu_place(&self, right: bool) -> ui::MenuPlace {
+        ui::MenuPlace { right, up: self.up }
+    }
+
+    fn new(project: String, worktree: PathBuf, words: Entity<TextArea>, change: Entity<TextInput>, focus: FocusHandle) -> FilmTab {
         FilmTab {
             project,
             worktree,
@@ -204,19 +263,25 @@ impl FilmTab {
             agent: None,
             storyboard_first: None,
             list: None,
+            up: false,
+            from: None,
             closed: None,
-            missing: None,
             change,
             changed: None,
             film: InHand::None,
             turn: 0,
             begun: None,
+            composing: false,
             chapter: None,
+            large: None,
             ground: None,
             kept: Kept::default(),
             picture: None,
             look: 0,
+            looked: false,
+            drawing: false,
             scroll: ScrollHandle::new(),
+            focus,
         }
     }
 }
@@ -307,7 +372,7 @@ impl FilmTabs {
 pub(crate) enum Act {
     Explain(Explain),
     Length(Length),
-    /// Open or close a field's list.
+    /// Open or close a menu.
     List(Field),
     Narrator(Narrator),
     Voice(Reader),
@@ -315,13 +380,25 @@ pub(crate) enum Act {
     /// Tick "Show me the storyboard first", or take the tick away.
     StoryboardFirst(bool),
     Make,
+    /// Show the form, for a new film.
+    New,
+    /// Show the film in hand again.
+    Back,
+    /// Show the film that this session made before.
+    Earlier(String),
     /// Stop the setting up, or the render.
     Stop,
     /// "Record and render": the person agrees with the storyboard.
     Record,
     /// Show this chapter; None: the storyboard of the next one.
     Chapter(Option<u32>),
+    /// Ask the film's session for a chapter that is missing.
+    MakeChapter(Part),
+    /// Show this picture of the contact sheet large; None: all of them.
+    Large(Option<usize>),
     GetNode,
+    /// Settings, where a Gemini key is saved.
+    AddKey,
     /// Go on without a Gemini key.
     SkipKey,
     SeeIt,
@@ -330,6 +407,7 @@ pub(crate) enum Act {
     CopyPath,
     CopySmallPath,
     SaveCopy,
+    Delete,
     Change,
     /// Render the storyboard once more, as it was asked for or with this computer's voice.
     Again { system: bool },
@@ -338,7 +416,13 @@ pub(crate) enum Act {
 /// `element` does `act` in the tab of `worktree`.
 fn does(element: Stateful<Div>, worktree: &Path, act: Act, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let worktree = worktree.to_path_buf();
-    element.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.film_act(&worktree, act.clone(), window, cx)))
+    element.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+        if let (Act::List(_), Some(tab)) = (&act, this.film_tabs.get_mut(&worktree)) {
+            tab.up = event.position().y > window.viewport_size().height * 0.68;
+            tab.from = window.focused(cx).filter(|_| matches!(event, ClickEvent::Keyboard(_)));
+        }
+        this.film_act(&worktree, act.clone(), window, cx)
+    }))
 }
 
 impl Workspace {
@@ -347,7 +431,7 @@ impl Workspace {
         let Some(tab) = self.film_tabs.get_mut(worktree) else { return };
         cx.notify();
         if !matches!(act, Act::List(_)) {
-            tab.list = None;
+            tab.shut(window, cx);
         }
         match act {
             Act::Explain(explain) => {
@@ -361,8 +445,24 @@ impl Workspace {
             Act::Voice(reader) => tab.voice = Some(reader).filter(|reader| *reader != default),
             Act::Agent(agent) => tab.agent = Some(agent),
             Act::StoryboardFirst(first) => tab.storyboard_first = Some(first),
+            Act::New | Act::Back => {
+                tab.compose(act == Act::New);
+                let to = if act == Act::New { tab.words.read(cx).focus_handle(cx) } else { tab.focus.clone() };
+                window.focus(&to, cx);
+                self.film_ground_look(worktree, cx);
+            }
+            Act::Earlier(session) => {
+                if tab.film_session() == Some(session.as_str()) {
+                    tab.compose(false);
+                } else {
+                    tab.film.give_way();
+                    tab.take(InHand::Session(session));
+                }
+                self.film_tab_look(worktree, cx);
+            }
+            Act::Large(at) => tab.large = at,
             Act::Chapter(number) => {
-                tab.chapter = number;
+                (tab.chapter, tab.large) = (number, None);
                 self.film_tab_look(worktree, cx);
             }
             Act::Record => self.film_record(worktree, cx),
@@ -372,6 +472,12 @@ impl Workspace {
             }
             Act::Make => self.film_make(worktree, window, cx),
             Act::Stop => self.film_stop(worktree),
+            Act::MakeChapter(part) => self.film_change(worktree, format!("Make chapter {} of {} now.", part.number, part.of), window, cx),
+            Act::AddKey => {
+                self.open_settings(crate::settings_ui::Section::Integrations, window, cx);
+                // Its card is the last one there.
+                self.settings_to_the_end();
+            }
             Act::GetNode => crate::center::open_url(NODE_PAGE, cx),
             Act::SkipKey => {
                 if skip_key(&mut tab.voice, &mut self.state.film_defaults.voice) {
@@ -400,7 +506,18 @@ impl Workspace {
                     self.film_save_copy(&title, path, cx);
                 }
             }
-            Act::Change => self.film_change(worktree, window, cx),
+            Act::Delete => {
+                if let Some(id) = tab.shown().map(|shown| shown.film.id.clone()) {
+                    self.film_do(&id, shelf::Deed::Delete, window, cx);
+                }
+            }
+            Act::Change => {
+                let words = tab.change.read(cx).text().trim().to_string();
+                if !words.is_empty() {
+                    tab.change.update(cx, |change, cx| change.set_text("", cx));
+                    self.film_change(worktree, words, window, cx);
+                }
+            }
             Act::Again { system } => self.film_again(worktree, system, window, cx),
         }
     }
@@ -423,16 +540,23 @@ impl Workspace {
         self.film_tab_show(project, &place, asked_in.map(|session| session.id), window, cx);
         let earlier = self.film_session_of(about.as_deref(), &place);
         let Some(tab) = self.film_tabs.get_mut(&place) else { return };
-        (tab.session, tab.pull_request) = (about, None);
+        (tab.session, tab.pull_request, tab.composing) = (about, None, false);
         match film.or(earlier.filter(|_| matches!(tab.film, InHand::None))) {
             Some(film) if tab.film_session() != Some(&film) => tab.take(InHand::Session(film)),
             _ => {}
         }
-        let words = tab.words.clone();
-        if !self.film_stage(&place).goes_on() {
-            window.focus(&words.read(cx).focus_handle(cx), cx);
-        }
+        // The form is ready for words. A film has nothing to type in at first.
+        let to = if matches!(tab.film, InHand::None | InHand::NotStarted(_)) { tab.words.read(cx).focus_handle(cx) } else { tab.focus.clone() };
+        window.focus(&to, cx);
         self.film_tab_look(&place, cx);
+    }
+
+    /// "New film": the form of the tab that "Show me how…" opens here, also when a film is in hand.
+    pub(crate) fn open_film_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_film_tab_here(None, window, cx);
+        if let Some(front) = self.film_tabs.front.as_ref().map(|front| front.worktree.clone()) {
+            self.film_act(&front, Act::New, window, cx);
+        }
     }
 
     /// "Show me how…" in Jump: for the session on screen, else for the first project. `topic` is
@@ -452,6 +576,7 @@ impl Workspace {
             && let Some(tab) = self.film_tabs.get_mut(&front)
         {
             tab.explain(Explain::Topic, cx);
+            tab.compose(true);
             let words = tab.words.clone();
             words.update(cx, |words, cx| {
                 words.set_text(topic, cx);
@@ -481,7 +606,7 @@ impl Workspace {
         let Some(tab) = self.film_tabs.get_mut(&worktree) else { return };
         let starting = tab.film.starts_pull_request(number);
         tab.explain(Explain::PullRequest, cx);
-        tab.pull_request = Some(number);
+        (tab.pull_request, tab.composing) = (Some(number), false);
         if session.is_some() {
             tab.session = session;
         }
@@ -516,23 +641,9 @@ impl Workspace {
 
     /// Start the film the tab's fields say, about `words`.
     fn film_start_plain(&mut self, worktree: &Path, words: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let agent = self.film_agent(worktree);
         let Some(tab) = self.film_tabs.get(worktree) else { return };
-        let defaults = &self.state.film_defaults;
-        let explain = tab.explain.lit(&self.film_choices(tab));
-        let asking = Asking {
-            explain,
-            words,
-            session: self.film_about(tab).map(|session| session.id.as_str()),
-            since_ms: self.film_missed(tab).map(|missed| missed.since_ms),
-            pull_request: self.film_pull(tab),
-            project: &tab.project,
-            length: tab.length.unwrap_or(defaults.length),
-            narrator: tab.narrator.unwrap_or(defaults.narrator),
-            voice: tab.voice,
-            agent: agent_word(agent),
-            storyboard_first: tab.storyboard_first.unwrap_or(defaults.storyboard_first),
-        };
+        let asking = self.film_asking(tab, words);
+        let explain = asking.explain;
         match asking.arguments() {
             Ok(arguments) => {
                 // The strip has nothing more to offer.
@@ -541,12 +652,31 @@ impl Workspace {
                 }
                 self.film_start(worktree, arguments, window, cx);
             }
-            Err(missing) => {
+            // The form says what is missing.
+            Err(_) => {
                 if let Some(tab) = self.film_tabs.get_mut(worktree) {
-                    tab.missing = Some(missing);
+                    tab.compose(true);
                     window.focus(&tab.words.read(cx).focus_handle(cx), cx);
                 }
             }
+        }
+    }
+
+    /// The film that the tab's fields say, about `words`.
+    fn film_asking<'a>(&'a self, tab: &'a FilmTab, words: &'a str) -> Asking<'a> {
+        let defaults = &self.state.film_defaults;
+        Asking {
+            explain: tab.explain.lit(&self.film_choices(tab)),
+            words,
+            session: self.film_about(tab).map(|session| session.id.as_str()),
+            since_ms: self.film_missed(tab).map(|missed| missed.since_ms),
+            pull_request: self.film_pull(tab),
+            project: &tab.project,
+            length: tab.length.unwrap_or(defaults.length),
+            narrator: tab.narrator.unwrap_or(defaults.narrator),
+            voice: tab.voice,
+            agent: agent_word(self.film_agent(&tab.worktree)),
+            storyboard_first: tab.storyboard_first.unwrap_or(defaults.storyboard_first),
         }
     }
 
@@ -610,27 +740,23 @@ impl Workspace {
     }
 
     fn film_tab_new(&self, project: String, worktree: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> FilmTab {
-        let words = cx.new(|cx| TextArea::new(Explain::Session.hint(), 3, cx));
-        let change = cx.new(|cx| TextInput::new("For example: make the ending shorter", cx));
+        let words = cx.new(|cx| TextArea::new(Explain::Session.hint(), 3, cx).bare().reached());
+        let change = cx.new(|cx| TextInput::new(CHANGE, cx).bare().reached());
         let (make, send) = (worktree.clone(), worktree.clone());
         cx.subscribe_in(&words, window, move |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
             InputEvent::Submit => this.film_act(&make, Act::Make, window, cx),
-            InputEvent::Changed => {
-                if let Some(tab) = this.film_tabs.get_mut(&make).filter(|tab| tab.missing.is_some()) {
-                    tab.missing = None;
-                    cx.notify();
-                }
-            }
-            InputEvent::Cancel => {}
+            // Make film waits for the first word of a topic.
+            InputEvent::Changed => cx.notify(),
+            InputEvent::Cancel => this.film_escape(&make, window, cx),
         })
         .detach();
-        cx.subscribe_in(&change, window, move |this: &mut Workspace, _, event: &InputEvent, window, cx| {
-            if matches!(event, InputEvent::Submit) {
-                this.film_act(&send, Act::Change, window, cx);
-            }
+        cx.subscribe_in(&change, window, move |this: &mut Workspace, _, event: &InputEvent, window, cx| match event {
+            InputEvent::Submit => this.film_act(&send, Act::Change, window, cx),
+            InputEvent::Changed => cx.notify(),
+            InputEvent::Cancel => this.film_escape(&send, window, cx),
         })
         .detach();
-        FilmTab::new(project, worktree, words, change)
+        FilmTab::new(project, worktree, words, change, cx.focus_handle())
     }
 
     /// The tab comes in front of the session on screen, and of a file there.
@@ -803,20 +929,15 @@ impl Workspace {
     /// "Change something": to the film session. One that follows the render that waited for the person
     /// hears their words as its answer. Any other gets them as a message, and so does one that asked a
     /// moment ago and does not come for the answer.
-    fn film_change(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
+    fn film_change(&mut self, worktree: &Path, words: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.film_tabs.get(worktree) else { return };
         let Some(id) = tab.film_session().map(str::to_string) else { return };
-        let words = tab.change.read(cx).text().trim().to_string();
-        if words.is_empty() {
-            return;
-        }
         let (message, follower) = match self.film_left(tab) {
             Some(left) => self.video.change(&left.session, &left.folder, &words),
             None => (words.clone(), None),
         };
         let Some(tab) = self.film_tabs.get_mut(worktree) else { return };
         tab.changed = Some(Instant::now());
-        tab.change.update(cx, |change, cx| change.set_text("", cx));
         self.film_start_ends(cx);
         let place = worktree.to_path_buf();
         let Some(job) = follower else { return self.film_change_send(place, id, words, message, window, cx) };
@@ -949,13 +1070,12 @@ impl Workspace {
             let root = paths::root();
             let film = film.or_else(|| tab::earlier(&root, &about?))?;
             let mut kept = tab::kept(&root, &film, left.as_ref(), waits.as_deref(), chapter, had.as_ref());
-            let drawn = kept.picture.as_mut().and_then(|picture| picture.bytes.take()).map(|bytes| to_image(&bytes, PIXELS));
-            kept.unseen |= waits.is_some() && matches!(drawn, Some(None));
-            Some((film, kept, drawn))
+            let bytes = kept.picture.as_mut().and_then(|picture| picture.bytes.take());
+            Some((film, kept, bytes, waits.is_some()))
         });
         let worktree = worktree.to_path_buf();
         cx.spawn(async move |this, cx| {
-            let Some((film, kept, drawn)) = task.await else { return };
+            let Some((film, kept, bytes, waits)) = task.await else { return };
             let _ = this.update(cx, |ws, cx| {
                 let there = ws.state.session(&film).is_some();
                 let Some(tab) = ws.film_tabs.get_mut(&worktree).filter(|tab| tab.look == look && tab.turn == turn) else { return };
@@ -964,6 +1084,7 @@ impl Workspace {
                     tab.take(InHand::None);
                     return cx.notify();
                 }
+                tab.looked = true;
                 if matches!(tab.film, InHand::None) {
                     tab.film = InHand::Session(film);
                 }
@@ -972,16 +1093,31 @@ impl Workspace {
                 if !tab.kept.films.is_empty() && made(&kept) != made(&tab.kept) {
                     tab.changed = None;
                 }
-                let old = match (&kept.picture, drawn) {
-                    // The one on screen is still right.
-                    (Some(_), None) => None,
-                    (Some(picture), Some(Some(image))) => tab.picture.replace((picture.stamp.clone(), image)),
+                // The one before stays until this one is drawn, when it is of the same file.
+                let stays = kept.picture.as_ref().is_some_and(|picture| tab.picture.as_ref().is_some_and(|(stamp, _)| stamp.0 == picture.stamp.0));
+                let old = if stays { None } else { tab.picture.take() };
+                (tab.kept, tab.drawing) = (kept, bytes.is_some());
+                tab.show(old, cx);
+                let words = if tab.kept.films.is_empty() && !tab.kept.sheet { "Tell it how to go on…" } else { CHANGE };
+                tab.change.update(cx, |change, cx| change.set_placeholder(words, cx));
+                cx.notify();
+            });
+            // A large sheet takes a while to draw. What the film is shows before that.
+            let Some(bytes) = bytes else { return };
+            let drawn = cx.background_spawn(async move { to_images(&bytes, PIXELS) }).await;
+            let _ = this.update(cx, |ws, cx| {
+                let Some(tab) = ws.film_tabs.get_mut(&worktree).filter(|tab| tab.look == look && tab.turn == turn) else { return };
+                tab.drawing = false;
+                tab.kept.unseen |= waits && drawn.is_none();
+                let old = match (&tab.kept.picture, drawn) {
+                    (Some(picture), Some(images)) => {
+                        // The large one was of the pictures before.
+                        tab.large = None;
+                        tab.picture.replace((picture.stamp.clone(), images))
+                    }
                     _ => tab.picture.take(),
                 };
-                tab.kept = kept;
-                if let Some((_, image)) = old {
-                    cx.drop_image(image, None);
-                }
+                tab.show(old, cx);
                 cx.notify();
             });
         })
@@ -1112,69 +1248,249 @@ fn started(reply: &Reply) -> InHand {
 /// A PNG file as the window draws it. None when it is none: a session can write the sheet's file.
 /// It is made no larger than `most` pixels a side. This takes a while: call it in the background.
 pub(crate) fn to_image(bytes: &[u8], most: u32) -> Option<Arc<RenderImage>> {
+    Some(drawn(read_png(bytes)?, most))
+}
+
+/// As [`to_image`], and a contact sheet as the pictures that are on it ([`cut`]).
+fn to_images(bytes: &[u8], most: u32) -> Option<Vec<Arc<RenderImage>>> {
+    let picture = read_png(bytes)?;
+    // A sheet has no see-through part, so nothing of it is lost here.
+    let sheet = picture.to_rgba8();
+    Some(match cut(&sheet) {
+        Some(pictures) => pictures.into_iter().map(|picture| drawn(picture.into(), most)).collect(),
+        None => vec![drawn(picture, most)],
+    })
+}
+
+fn read_png(bytes: &[u8]) -> Option<image::DynamicImage> {
     let mut reader = image::ImageReader::with_format(Cursor::new(bytes), image::ImageFormat::Png);
     let mut limits = image::Limits::default();
     (limits.max_image_width, limits.max_image_height) = (Some(16_384), Some(16_384));
     reader.limits(limits);
-    let picture = reader.decode().inspect_err(|error| log::warn!("films: a picture is not shown: {error}")).ok()?;
+    reader.decode().inspect_err(|error| log::warn!("films: a picture is not shown: {error}")).ok()
+}
+
+fn drawn(picture: image::DynamicImage, most: u32) -> Arc<RenderImage> {
     let picture = if picture.width() > most || picture.height() > most { picture.thumbnail(most, most) } else { picture };
     let mut pixels = picture.into_rgba8();
     // The window wants blue first.
     pixels.pixels_mut().for_each(|pixel| pixel.0.swap(0, 2));
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+// ----- what shows -----------------------------------------------------------------------------------
+
+/// What the tab shows. One of them at a time: work in progress and a film never stand under the form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Screen {
+    /// What a new film is to explain.
+    Compose,
+    /// The film in hand is not read from the disk yet.
+    Opening,
+    Working,
+    /// The storyboard waits for the person.
+    YourTurn,
+    Ready,
+    /// Nobody works on it any more, and it is not whole.
+    Ended,
+}
+
+impl Screen {
+    /// `composing`: the person asked for a new film. `looked`: the disk was asked about the one in
+    /// hand, so a film that is not there is not there.
+    fn of(stage: &Stage, composing: bool, looked: bool) -> Screen {
+        if composing {
+            return Screen::Compose;
+        }
+        match stage {
+            Stage::Nothing | Stage::NotStarted(_) => Screen::Compose,
+            Stage::SettingUp(_) | Stage::Writing | Stage::Asks | Stage::Looking | Stage::Drawing(_) | Stage::Making(_) | Stage::Changing => Screen::Working,
+            Stage::YourTurn => Screen::YourTurn,
+            Stage::Ready => Screen::Ready,
+            Stage::Stopped(_) if !looked => Screen::Opening,
+            Stage::Failed { .. } | Stage::Stopped(_) => Screen::Ended,
+        }
+    }
+}
+
+/// What the actions of a stage depend on besides the stage.
+#[derive(Clone, Copy, Debug, Default)]
+struct Have {
+    /// The film's session is not closed.
+    session: bool,
+    /// The film's file is there.
+    file: bool,
+    /// The storyboard that waits is the one the person has before them.
+    before_them: bool,
+    /// The film was asked for in this tab, whose fields still say what for.
+    asked_here: bool,
+}
+
+/// What can be done now: the next step, which has the one filled button, and the quiet ones.
+#[derive(Debug, Default, PartialEq)]
+struct Offer {
+    main: Option<Act>,
+    quiet: Vec<Act>,
+}
+
+impl Offer {
+    fn of(stage: &Stage, have: Have) -> Offer {
+        let see = have.session.then_some(Act::SeeIt);
+        let offer = |main: Option<Act>, quiet: &[Option<Act>]| Offer { main, quiet: quiet.iter().flatten().cloned().collect() };
+        match stage {
+            // The form has Make film.
+            Stage::Nothing | Stage::NotStarted(_) => Offer::default(),
+            Stage::SettingUp(_) => offer(None, &[Some(Act::Stop)]),
+            Stage::Writing | Stage::Looking | Stage::Changing => offer(None, &[see]),
+            Stage::Drawing(_) | Stage::Making(_) => offer(None, &[see, Some(Act::Stop)]),
+            Stage::Asks => offer(see, &[]),
+            // They agree with what they have before them. A film of an earlier chapter can be there.
+            Stage::YourTurn => offer(Some(if have.before_them { Act::Record } else { Act::Chapter(None) }), &[Some(Act::Stop), see]),
+            Stage::Ready => offer(Some(if have.file { Act::Play } else { Act::New }), &[]),
+            // This computer's voice is the way on when Gemini did not read it.
+            Stage::Failed { try_system, .. } => offer(Some(Act::Again { system: *try_system }), &[see, try_system.then_some(Act::Again { system: false })]),
+            Stage::Stopped(_) => offer(Some(see.unwrap_or(if have.asked_here { Act::Make } else { Act::New })), &[]),
+        }
+    }
+}
+
+/// The names of the steps ([`STEPS`]).
+const STEP_NAMES: [&str; STEPS as usize] = ["Set up", "Story", "Draw", "Record"];
+
+/// The step the row of steps is at, from 0. A question, and a change that is written, are of the story.
+fn step_of(stage: &Stage) -> usize {
+    stage.step().unwrap_or(2).clamp(1, STEPS) as usize - 1
+}
+
+/// The voice as its pill says it; the menu has its whole name.
+fn voice_word(reader: Reader) -> &'static str {
+    match reader {
+        Reader::Gemini => "Gemini",
+        Reader::System => "Computer voice",
+        Reader::None => "No voice",
+    }
+}
+
+/// How long a film of `length` gets.
+fn long(length: Length) -> String {
+    let time = match length.seconds() {
+        seconds if seconds < 60 => format!("{seconds} s"),
+        seconds => format!("{} min", seconds / 60),
+    };
+    if length == Length::Walkthrough { format!("up to {time}, or {CHAPTERS} chapters") } else { format!("about {time}") }
 }
 
 // ----- the look ------------------------------------------------------------------------------------
 
-/// One choice of a field's list: its name, why it cannot be picked, whether it is lit, and what a
-/// click does.
+/// One choice of a field's menu: its name, what else is to be said of it, whether it is lit, and what
+/// a click does.
 struct Choice {
-    label: &'static str,
-    note: Option<&'static str>,
+    label: SharedString,
+    note: Option<SharedString>,
     on: bool,
     act: Option<Act>,
+}
+
+impl Choice {
+    fn new(label: impl Into<SharedString>, on: bool, act: Act) -> Choice {
+        Choice { label: label.into(), note: None, on, act: Some(act) }
+    }
 }
 
 pub(crate) fn quiet(words: impl Into<SharedString>) -> Div {
     div().text_size(theme::sz(12.)).line_height(theme::sz(17.)).text_color(theme::card_soft_text()).child(words.into())
 }
 
-/// A field of the form beside its name, which stays with the first line of it; in a `narrow` centre
-/// under its name.
-fn row(label: &'static str, control: impl IntoElement, narrow: bool) -> Div {
-    let name = div().flex().flex_none().items_center().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(label);
-    match narrow {
-        true => div().flex().flex_col().gap(theme::sz(5.)).child(name).child(control),
-        false => div().flex().items_start().gap(theme::sz(10.)).child(name.h(theme::sz(31.)).w(theme::sz(LABEL))).child(control),
-    }
+/// A quiet line under the form, with what can be done about it.
+fn aside(words: impl Into<SharedString>, links: Vec<AnyElement>) -> AnyElement {
+    quiet("").flex().flex_wrap().items_center().gap_x(theme::sz(4.)).px(theme::sz(2.)).child(div().min_w_0().child(words.into())).children(links).into_any_element()
+}
+
+/// The one large line of a stage, what is known of the film under it, and at the right end what leads
+/// away from it.
+fn head(title: impl Into<SharedString>, facts: Option<String>, away: Option<AnyElement>) -> AnyElement {
+    let words = div()
+        .flex()
+        .flex_col()
+        .flex_1()
+        .min_w_0()
+        .gap(theme::sz(2.))
+        .child(div().text_size(theme::sz(17.)).line_height(theme::sz(24.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(title.into()))
+        .children(facts.filter(|facts| !facts.is_empty()).map(quiet));
+    div().flex().items_start().gap(theme::sz(12.)).child(words).children(away).into_any_element()
 }
 
 impl Workspace {
     /// The tab of `worktree`, in the column a session and a file have.
-    pub(crate) fn render_film_tab(&self, worktree: &Path, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_film_tab(&self, worktree: &Path, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self.film_tabs.get(worktree) else { return div().into_any_element() };
         let stage = self.film_stage(worktree);
-        let below = self.film_below(tab, &stage, cx);
-        let body = div()
-            .flex()
-            .flex_col()
-            .w_full()
-            .max_w(theme::sz(COLUMN))
-            .mx_auto()
-            .px(theme::sz(18.))
-            .py(theme::sz(16.))
-            .gap(theme::sz(16.))
-            .child(self.film_form(tab, &stage, cx))
-            .children(below.map(|below| div().flex().flex_col().gap(theme::sz(12.)).pt(theme::sz(16.)).border_t_1().border_color(theme::border()).children(below)));
+        let screen = Screen::of(&stage, tab.composing, tab.looked);
+        let parts = match screen {
+            Screen::Compose => self.film_form(tab, &stage, window, cx),
+            Screen::Opening => vec![crate::motion::skeleton("film-opening-title", 220., 20.).into_any_element(), ui::picture_waits("film-opening", 12.).into_any_element()],
+            Screen::Working | Screen::YourTurn | Screen::Ready | Screen::Ended => self.film_in_hand(tab, &stage, screen, window, cx),
+        };
+        let column = || div().flex().flex_col().w_full().max_w(theme::sz(COLUMN)).mx_auto().px(theme::sz(18.));
+        let body = column().pt(theme::sz(18.)).pb(theme::sz(28.)).gap(theme::sz(16.)).children(parts);
+        // What the person decides stays in view, however long the storyboard is.
+        let dock = (screen == Screen::YourTurn).then(|| div().flex_none().border_t_1().border_color(theme::border()).child(column().py(theme::sz(12.)).gap(theme::sz(8.)).children(self.film_dock(tab, &stage, window, cx))));
+        let place = worktree.to_path_buf();
         backdrop::glass_strong(theme::sz(14.))
             .when(theme::is_light(), |d| d.shadow_md())
+            .track_focus(&tab.focus)
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| this.film_key_down(&place, event, window, cx)))
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
             .child(self.film_head(tab))
-            .child(div().flex().flex_1().min_h_0().child(ui::scroll_area("film-tab", &tab.scroll, body)))
+            .child(div().relative().flex().flex_1().min_h_0().overflow_hidden().child(ui::scroll_area("film-tab", &tab.scroll, crate::motion::fade_in(("film-screen", screen as usize), body))))
+            .children(dock)
             .into_any_element()
+    }
+
+    /// Esc closes the menu that is open, and then the large picture.
+    fn film_escape(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(tab) = self.film_tabs.get_mut(worktree)
+            && (tab.shut(window, cx) || tab.large.take().is_some())
+        {
+            cx.notify();
+        }
+    }
+
+    /// Tab goes from control to control, and the arrows through an open menu, or through the pictures
+    /// while one of them is large.
+    fn film_key_down(&mut self, worktree: &Path, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::tab_moves(event, window, cx) {
+            return;
+        }
+        let Some(tab) = self.film_tabs.get_mut(worktree) else { return };
+        let shown = tab.large.zip(tab.picture.as_ref().map(|(_, pictures)| pictures.len()));
+        match (event.keystroke.key.as_str(), shown) {
+            ("escape", _) if tab.list.is_some() || tab.large.is_some() => self.film_escape(worktree, window, cx),
+            // Only a menu that the keyboard opened has it.
+            ("down", _) if tab.list.is_some() && tab.from.is_some() => window.focus_next(cx),
+            ("up", _) if tab.list.is_some() && tab.from.is_some() => window.focus_prev(cx),
+            ("left", Some((at, _))) if at > 0 => tab.large = Some(at - 1),
+            ("right", Some((at, of))) if at + 1 < of => tab.large = Some(at + 1),
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The keyboard stands in the tab while it is in front, so that Tab moves in it. Fields, menus and
+    /// dialogs that have it keep it.
+    pub(crate) fn film_tab_keys(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.is_none()
+            && self.palette.is_none()
+            && self.focus_handle_ref().is_focused(window)
+            && let Some(tab) = self.film_tabs.get(worktree)
+        {
+            self.films.keys = true;
+            window.focus(&tab.focus, cx);
+        }
     }
 
     /// Where it is: the project and the branch, as over a session.
@@ -1199,102 +1515,240 @@ impl Workspace {
             }))
     }
 
-    fn film_form(&self, tab: &FilmTab, stage: &Stage, cx: &mut Context<Self>) -> Div {
+    /// `act` as a button: the filled one, or a quiet one.
+    fn film_button(&self, tab: &FilmTab, stage: &Stage, act: &Act, main: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (id, glyph, words): (_, Option<&'static [u8]>, _) = match act {
+            Act::SeeIt if *stage == Stage::Asks => ("film-see", None, "Answer in its session"),
+            Act::SeeIt => ("film-see", None, "See its session"),
+            Act::Stop => ("film-stop", None, "Stop"),
+            Act::Record => ("film-record", None, "Record and render"),
+            Act::Chapter(_) => ("film-look", None, "Look at the storyboard"),
+            Act::Play => ("film-play", Some(icons::PLAY), "Play"),
+            Act::New => ("film-new", Some(icons::PLUS), "New film"),
+            Act::Make => ("film-make-again", None, "Make it again"),
+            Act::Again { system: true } => ("film-try-system", None, "Use this computer's voice"),
+            Act::Again { system: false } => ("film-try-again", Some(icons::REFRESH), "Try again"),
+            // The others have controls of their own.
+            _ => return div().into_any_element(),
+        };
+        // Beside the title, and beside the filled button, a narrow tab has room for a sign.
+        let sign = match act {
+            Act::New => Some(icons::PLUS),
+            Act::SeeIt if *stage == Stage::YourTurn => Some(icons::SESSIONS),
+            _ => None,
+        };
+        let button = match sign.filter(|_| self.film_room() < TIGHT) {
+            _ if main => ui::main_button(id, glyph, words),
+            Some(sign) => ui::quiet_icon(id, sign, words).border_color(theme::border()),
+            None => ui::quiet_button(id, glyph, words),
+        };
+        does(button, &tab.worktree, act.clone(), cx).into_any_element()
+    }
+
+    // ----- the form ----------------------------------------------------------------------------------
+
+    /// What a new film is to explain, in one card: what it is about, the words, and under them how it is
+    /// made.
+    fn film_form(&self, tab: &FilmTab, stage: &Stage, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let needs = tab.ground.as_ref().map(|ground| &ground.needs);
+        let mut out = Vec::new();
+        let back = (tab.composing && !matches!(tab.film, InHand::None)).then(|| {
+            let words = if stage.goes_on() { "Back to the film being made" } else { "Back to the film" };
+            let button = if self.film_room() < TIGHT { ui::quiet_icon("film-back", icons::BACK, words).border_color(theme::border()) } else { ui::quiet_button("film-back", Some(icons::BACK), words) };
+            does(button, &tab.worktree, Act::Back, cx).into_any_element()
+        });
+        out.push(head("What should the film explain?", None, back));
+        // Without Node.js nothing can be made, and nothing else matters before that. So it is with an
+        // ffmpeg where there is none to fetch.
+        let first = needs.and_then(Needs::first);
+        if let Some(words) = first {
+            let get = needs.is_some_and(|needs| needs.node.is_some()).then(|| does(ui::main_button("film-node", Some(icons::OPEN_OUTSIDE), "Get Node.js"), &tab.worktree, Act::GetNode, cx).into_any_element());
+            out.push(ui::notice(ui::Tone::Attention, words.to_string(), None, get.into_iter().collect()).into_any_element());
+        } else if let Stage::NotStarted(why) = stage {
+            out.push(ui::notice(ui::Tone::Bad, "The film did not start.", Some(why.clone().into()), Vec::new()).into_any_element());
+        }
+        out.push(self.film_card_of_form(tab, first.is_some(), window, cx));
+        let mut asides = self.film_asides(tab, first.is_some(), cx);
+        if !asides.is_empty() {
+            out.push(div().flex().flex_col().gap(theme::sz(4.)).children(asides.drain(..)).into_any_element());
+        }
+        out.extend(self.film_earlier(tab, cx));
+        out
+    }
+
+    fn film_card_of_form(&self, tab: &FilmTab, blocked: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let defaults = &self.state.film_defaults;
-        let narrow = self.centre_width() < NARROW;
         let choices = self.film_choices(tab);
         let explain = tab.explain.lit(&choices);
-        let (pull, missed) = (self.film_pull(tab), self.film_missed(tab));
-        let pills = choices.into_iter().map(|choice| {
-            let label = match (choice, pull) {
-                (Explain::PullRequest, Some(number)) => format!("{} (#{number})", choice.label()),
-                (Explain::CatchUp, _) => format!("{}{}", choice.label(), missed.map_or(String::new(), |missed| format!(" ({} {})", missed.turns, if missed.turns == 1 { "turn" } else { "turns" }))),
-                _ => choice.label().to_string(),
-            };
-            does(ui::chip(SharedString::from(format!("film-explain-{}", choice.key())), choice == explain, label), &tab.worktree, Act::Explain(choice), cx)
-        });
-        let pills: Vec<_> = pills.collect();
-        let chosen = tab.length.unwrap_or(defaults.length);
-        let lengths: Vec<_> = Length::ALL
-            .into_iter()
-            .map(|length| {
-                let long = if length == Length::Walkthrough { format!("Up to {} seconds, or up to {CHAPTERS} chapters of that length", length.seconds()) } else { format!("About {} seconds", length.seconds()) };
-                let segment = ui::segment(SharedString::from(format!("film-length-{}", length.key())), length == chosen, length.label()).tooltip(ui::tip(long));
-                does(segment, &tab.worktree, Act::Length(length), cx)
+        let named = |choice: Explain| match choice {
+            Explain::PullRequest => self.film_pull(tab).map_or(choice.label().to_string(), |number| format!("{} (#{number})", choice.label())),
+            _ => choice.label().to_string(),
+        };
+        let subjects = choices
+            .iter()
+            .map(|&choice| Choice {
+                note: self.film_missed(tab).filter(|_| choice == Explain::CatchUp).map(|missed| format!("{} {}", missed.turns, if missed.turns == 1 { "turn" } else { "turns" }).into()),
+                ..Choice::new(named(choice), choice == explain, Act::Explain(choice))
             })
             .collect();
+        let glyph = match explain {
+            Explain::Session => icons::SESSIONS,
+            Explain::CatchUp => icons::ACTIVITY,
+            Explain::Branch => icons::BRANCH,
+            Explain::PullRequest => icons::PULL_REQUEST,
+            Explain::Topic => icons::SEARCH,
+        };
+        let mark = |glyph| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft()).into_any_element();
+        let subject = self.film_field(tab, Field::Subject, Some(mark(glyph)), named(explain).into(), subjects, cx);
+
+        let chosen = tab.length.unwrap_or(defaults.length);
+        let lengths = Length::ALL.into_iter().map(|one| Choice { note: Some(long(one).into()), ..Choice::new(one.label(), one == chosen, Act::Length(one)) }).collect();
         let narrator = tab.narrator.unwrap_or(defaults.narrator);
-        let narrators = Narrator::ALL.into_iter().map(|one| Choice { label: one.label(), note: None, on: one == narrator, act: Some(Act::Narrator(one)) }).collect();
+        let narrators = Narrator::ALL.into_iter().map(|one| Choice::new(one.label(), one == narrator, Act::Narrator(one))).collect();
         let (reader, voices) = self.film_voices(tab);
         let agent = self.film_agent(&tab.worktree);
         let agents = self.film_agents();
-        let agents = (agents.len() > 1).then(|| agents.into_iter().map(|one| Choice { label: one.name(), note: None, on: one == agent, act: Some(Act::Agent(one)) }).collect());
-        // More lines in a narrow centre, under the first field and not under its label.
-        let fields = div()
+        // With one agent there is nothing to pick.
+        let agents = (agents.len() > 1).then(|| agents.into_iter().map(|one| Choice::new(one.name(), one == agent, Act::Agent(one))).collect());
+        // In a narrow tab the voice and the agent are a sign each, and the row stays one row.
+        let tight = self.film_room() < TIGHT;
+        let pills = div()
             .flex()
-            .flex_1()
+            .max_w_full()
             .min_w_0()
-            .flex_wrap()
             .items_center()
-            .gap_x(theme::sz(18.))
-            .gap_y(theme::sz(10.))
-            .child(self.film_field(tab, Field::Narrator, narrator.label(), narrators, cx))
-            .child(self.film_named("Voice", self.film_field(tab, Field::Voice, reader.label(), voices, cx)))
-            // With one agent there is nothing to pick.
-            .children(agents.map(|agents| self.film_named("Agent", self.film_field(tab, Field::Agent, agent.name(), agents, cx))));
-        let installs = tab.ground.as_ref().is_some_and(|ground| ground.needs.first().is_some());
-        let make = if matches!(stage, Stage::SettingUp(_)) {
-            ui::disabled_button("film-make", "Starting…")
-        } else if installs {
-            ui::disabled_button("film-make", "Make")
-        } else {
-            does(ui::primary_button("film-make", "Make"), &tab.worktree, Act::Make, cx)
-        };
+            .gap(theme::sz(if tight { 0. } else { 2. }))
+            .child(self.film_field(tab, Field::Length, None, chosen.label().into(), lengths, cx))
+            .child(self.film_field(tab, Field::Narrator, None, narrator.label().into(), narrators, cx))
+            .child(self.film_field(tab, Field::Voice, tight.then(|| mark(icons::VOLUME)), if tight { "" } else { voice_word(reader) }.into(), voices, cx))
+            .children(agents.map(|agents| self.film_field(tab, Field::Agent, Some(icons::brand(icons::agent_brand(agent), 14.)), if tight { "" } else { agent.name() }.into(), agents, cx)));
+
         let first = tab.storyboard_first.unwrap_or(defaults.storyboard_first);
         let tick = div()
             .id("film-storyboard-first")
             .flex()
+            .flex_none()
             .items_center()
-            .gap(theme::sz(8.))
+            .gap(theme::sz(7.))
+            .h(theme::sz(ui::COMPACT))
+            .px(theme::sz(4.))
+            .rounded(theme::sz(6.))
+            .border_1()
+            .border_color(gpui::transparent_black())
             .cursor_pointer()
             .text_size(theme::sz(12.5))
-            .text_color(theme::text())
+            .text_color(theme::text_soft())
+            .hover(|s| s.text_color(theme::text()))
             .tooltip(ui::tip("You see the pictures before anything is recorded, and can ask for a change."))
             .child(ui::checkbox("film-storyboard-first-box", first))
-            .child("Show me the storyboard first");
-        let tick = does(tick, &tab.worktree, Act::StoryboardFirst(!first), cx);
-        let stays = tab.ground.as_ref().is_some_and(|ground| ground.stays_here) && tab.voice.unwrap_or(defaults.voice) == Reader::Gemini;
+            .child("Storyboard first");
+        let tick = does(ui::reach(tick), &tab.worktree, Act::StoryboardFirst(!first), cx);
+        let words = tab.words.read(cx).text();
+        let make = if matches!(tab.film, InHand::Starting { .. }) {
+            ui::main_button_off("film-make", "Starting…").tooltip(ui::tip("Another film starts here now. Try again once its session is there."))
+        } else if blocked {
+            ui::main_button_off("film-make", "Make film").tooltip(ui::tip("Something is missing on this computer first: the line over the form says what."))
+        } else if let Err(missing) = self.film_asking(tab, &words).arguments() {
+            ui::main_button_off("film-make", "Make film").tooltip(ui::tip(missing))
+        } else {
+            let keys = crate::keymap::label(&crate::text_area::Submit);
+            does(ui::main_button("film-make", None, "Make film"), &tab.worktree, Act::Make, cx).tooltip(ui::tip(format!("Make film  {keys}")))
+        };
+        let bar = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(theme::sz(8.))
+            .gap_y(theme::sz(6.))
+            .p(theme::sz(8.))
+            .border_t_1()
+            .border_color(theme::border())
+            .child(pills)
+            .child(div().flex().flex_none().items_center().ml_auto().gap(theme::sz(10.)).child(tick).child(make));
+        let focused = tab.words.read(cx).focus_handle(cx).is_focused(window);
         div()
             .flex()
             .flex_col()
-            .gap(theme::sz(12.))
-            .child(row("Explain", div().flex().flex_1().min_w_0().flex_wrap().gap(theme::sz(6.)).children(pills), narrow))
-            .child(tab.words.clone())
-            .child(row("Length", div().flex().max_w_full().child(ui::segmented().children(lengths)), narrow))
-            .child(row("Narrator", fields, narrow))
-            .when(stays, |d| d.child(quiet(NotGemini::StaysHere.to_string())))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(theme::sz(10.))
-                    .child(tick)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .ml_auto()
-                            .gap(theme::sz(10.))
-                            .children(tab.missing.map(|missing| div().text_size(theme::sz(12.5)).text_color(theme::removed()).child(missing)))
-                            .child(make),
-                    ),
-            )
+            .rounded(theme::sz(14.))
+            .border_1()
+            .border_color(if focused { theme::border_strong() } else { theme::border() })
+            .bg(theme::raised())
+            .when(theme::is_light(), |d| d.shadow_sm())
+            .child(div().flex().px(theme::sz(8.)).pt(theme::sz(8.)).child(subject))
+            .child(div().px(theme::sz(16.)).pt(theme::sz(6.)).pb(theme::sz(10.)).child(tab.words.clone()))
+            .child(bar)
+            .into_any_element()
     }
 
-    fn film_named(&self, label: &'static str, field: AnyElement) -> Div {
-        div().flex().max_w_full().items_center().gap(theme::sz(8.)).child(div().flex_none().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(label)).child(field)
+    /// The quiet lines under the form: what is still to be said, who reads the film when that is not who
+    /// was meant to, and what the first film fetches.
+    fn film_asides(&self, tab: &FilmTab, blocked: bool, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        let words = tab.words.read(cx).text();
+        if let Err(missing) = self.film_asking(tab, &words).arguments() {
+            out.push(aside(missing, Vec::new()));
+        }
+        if blocked {
+            return out;
+        }
+        let gemini = tab.voice.unwrap_or(self.state.film_defaults.voice) == Reader::Gemini;
+        if gemini && tab.ground.as_ref().is_some_and(|ground| ground.stays_here) {
+            out.push(aside(NotGemini::StaysHere.to_string(), Vec::new()));
+        } else if self.film_wants_key(tab) {
+            let add = does(ui::word_link("film-add-key", "Add a key"), &tab.worktree, Act::AddKey, cx).into_any_element();
+            let keep = does(ui::word_link("film-skip-key", "Keep this voice"), &tab.worktree, Act::SkipKey, cx).tooltip(ui::tip("This computer's voice reads your films from now on. You can change it in Settings.")).into_any_element();
+            out.push(aside("Narrated by this computer's voice. Gemini sounds better.", vec![add, keep]));
+        }
+        if let Some((short, whole)) = tab.ground.as_ref().and_then(|ground| ground.needs.fetches_in_short().zip(ground.needs.fetches())) {
+            let link = does(ui::opens(ui::word_link("film-details", "Details"), tab.list == Some(Field::Details)), &tab.worktree, Act::List(Field::Details), cx);
+            let more = (tab.list == Some(Field::Details)).then(|| self.film_menu(tab, Field::Details, 320., vec![quiet(whole).p(theme::sz(8.)).into_any_element()], cx));
+            out.push(aside(short, vec![ui::below(link, more, tab.menu_place(false)).into_any_element()]));
+        }
+        out
+    }
+
+    /// The films there are of this session or of this worktree's project, small: a click shows one here.
+    fn film_earlier(&self, tab: &FilmTab, cx: &mut Context<Self>) -> Option<AnyElement> {
+        const WIDE: f32 = 136.;
+        let of = |film: &Film| match (&tab.session, film.session.as_ref()) {
+            (Some(here), about) => about == Some(here),
+            (None, None) => film.project.as_deref() == Some(tab.project.as_str()),
+            (None, Some(_)) => false,
+        };
+        let mut seen = std::collections::HashSet::new();
+        let room = ((self.film_room() + 8.) / (WIDE + 8.)).floor().clamp(1., 5.) as usize;
+        let tiles: Vec<_> = self
+            .films_cards()
+            .into_iter()
+            .filter(|card| of(&card[0].film))
+            .filter_map(|card| Some((card[0].film.film_session.clone().filter(|maker| seen.insert(maker.clone()))?, card)))
+            .take(room)
+            .map(|(maker, card)| {
+                let film = &card[0].film;
+                let group = SharedString::from(format!("film-earlier-{}", film.id));
+                let tile = div()
+                    .id(group.clone())
+                    .group(group.clone())
+                    .w(theme::sz(WIDE))
+                    .rounded(theme::sz(8.))
+                    .border_1()
+                    .border_color(gpui::transparent_black())
+                    .cursor_pointer()
+                    .tooltip(ui::tip(film.title.clone()))
+                    .child(self.film_thumb_box(&film.id, 7., cx).child(div().absolute().inset_0().group_hover(group, |s| s.bg(gpui::black().opacity(0.18)))).child(ui::picture_badge(glasscode_core::video::answers::length(shelf::seconds(&card)))));
+                does(ui::reach(tile), &tab.worktree, Act::Earlier(maker), cx)
+            })
+            .collect();
+        (!tiles.is_empty()).then(|| {
+            let name = quiet("Earlier films").font_weight(FontWeight::MEDIUM);
+            div().flex().flex_col().gap(theme::sz(8.)).pt(theme::sz(8.)).child(name).child(div().flex().gap(theme::sz(8.)).children(tiles)).into_any_element()
+        })
+    }
+
+    /// The width of the column, as at 100 %.
+    fn film_room(&self) -> f32 {
+        // The centre's margins, the card's edges and the column's padding.
+        (self.centre_width() - 2. * 12. - 2. - 2. * 18.).min(COLUMN - 2. * 18.)
     }
 
     /// Who reads the film as things are, and who may: Gemini only with a key, and never for a
@@ -1302,278 +1756,472 @@ impl Workspace {
     fn film_voices(&self, tab: &FilmTab) -> (Reader, Vec<Choice>) {
         let chosen = tab.voice.unwrap_or(self.state.film_defaults.voice);
         let stays = tab.ground.as_ref().is_some_and(|ground| ground.stays_here);
-        let why = if stays {
-            Some("This project stays on this computer")
-        } else {
-            (self.film_key.has_key() == Some(false)).then_some("Needs a key first")
-        };
-        let reads = if chosen == Reader::Gemini && why.is_some() { Reader::System } else { chosen };
+        let no_key = !stays && self.film_key.has_key() == Some(false);
+        let reads = if chosen == Reader::Gemini && (stays || no_key) { Reader::System } else { chosen };
         let choices = Reader::ALL.map(|reader| {
-            let note = why.filter(|_| reader == Reader::Gemini);
-            Choice { label: reader.label(), note, on: reader == reads, act: note.is_none().then_some(Act::Voice(reader)) }
+            let gemini = reader == Reader::Gemini;
+            Choice {
+                note: match gemini {
+                    true if stays => Some("This project stays on this computer".into()),
+                    true if no_key => Some("Needs a key · Add one".into()),
+                    _ => None,
+                },
+                act: match gemini {
+                    true if stays => None,
+                    true if no_key => Some(Act::AddKey),
+                    _ => Some(Act::Voice(reader)),
+                },
+                ..Choice::new(reader.label(), reader == reads, Act::Voice(reader))
+            }
         });
         (reads, choices.into())
     }
 
-    /// A field with a list under it.
-    fn film_field(&self, tab: &FilmTab, field: Field, value: &'static str, choices: Vec<Choice>, cx: &mut Context<Self>) -> AnyElement {
-        let id = format!("film-{field:?}").to_lowercase();
-        let button = div()
-            .id(SharedString::from(id.clone()))
-            .flex()
-            .items_center()
-            .gap(theme::sz(6.))
-            .h(theme::sz(30.))
-            .px(theme::sz(10.))
-            .rounded(theme::sz(8.))
-            .border_1()
-            .border_color(theme::border_strong())
-            .bg(theme::raised())
-            .text_size(theme::sz(13.))
-            .text_color(theme::text())
-            .cursor_pointer()
-            .hover(|s| s.border_color(theme::faint()))
-            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value))
-            .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(11.), theme::sz(11.), theme::card_soft_text()));
+    /// A field: its value, and under it its menu.
+    fn film_field(&self, tab: &FilmTab, field: Field, mark: Option<AnyElement>, value: SharedString, choices: Vec<Choice>, cx: &mut Context<Self>) -> AnyElement {
         let open = tab.list == Some(field);
+        let id = format!("film-{field:?}").to_lowercase();
+        let whole = choices.iter().find(|choice| choice.on).map_or_else(|| value.clone(), |choice| choice.label.clone());
+        let mut pill = ui::value_pill(SharedString::from(id.clone()), mark, value, open).aria_label(format!("{}: {whole}", field.name()));
+        if self.film_room() < TIGHT {
+            pill = pill.px(theme::sz(5.));
+        }
+        // The menu has its name on it.
+        if !open {
+            pill = pill.tooltip(ui::tip(format!("{}: {whole}", field.name())));
+        }
+        let menu = open.then(|| {
+            let rows = choices.into_iter().enumerate().map(|(i, choice)| {
+                let row = ui::menu_row(SharedString::from(format!("{id}-{i}")), choice.label, choice.note, choice.on, choice.act.is_some());
+                match choice.act {
+                    Some(act) => does(row, &tab.worktree, act, cx).into_any_element(),
+                    None => row.into_any_element(),
+                }
+            });
+            let rows: Vec<_> = std::iter::once(ui::menu_title(field.name()).into_any_element()).chain(rows).collect();
+            self.film_menu(tab, field, if field == Field::Agent { 180. } else { 270. }, rows, cx)
+        });
+        ui::below(does(ui::opens(pill, open), &tab.worktree, Act::List(field), cx), menu, tab.menu_place(false)).into_any_element()
+    }
+
+    /// The open menu of `field`: a press anywhere else closes it.
+    fn film_menu(&self, tab: &FilmTab, field: Field, width: f32, rows: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
         let place = tab.worktree.clone();
-        div()
-            .relative()
-            .min_w_0()
-            .child(does(button, &tab.worktree, Act::List(field), cx))
-            .when(open, |d| {
-                let rows: Vec<_> = choices
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, choice)| {
-                        let line = div()
-                            .id(SharedString::from(format!("{id}-{i}")))
-                            .flex()
-                            .items_center()
-                            .gap(theme::sz(8.))
-                            .min_h(theme::sz(30.))
-                            .px(theme::sz(8.))
-                            .py(theme::sz(4.))
-                            .rounded(theme::sz(6.))
-                            .text_size(theme::sz(13.))
-                            .when(choice.on, |d| d.bg(theme::selected()))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .text_color(if choice.act.is_some() { theme::text() } else { theme::faint() })
-                                    .child(choice.label)
-                                    .children(choice.note.map(|note| div().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(note))),
-                            )
-                            .when(choice.on, |d| d.child(icons::icon(icons::CHECK, theme::sz(13.), theme::sz(13.), theme::text())));
-                        match choice.act {
-                            Some(act) => does(line.cursor_pointer().hover(|s| s.bg(theme::hover())), &tab.worktree, act, cx),
-                            None => line,
-                        }
-                    })
-                    .collect();
-                d.child(
-                    deferred(
-                        div()
-                            .id(SharedString::from(format!("{id}-list")))
-                            .occlude()
-                            .absolute()
-                            .top(theme::sz(34.))
-                            .left_0()
-                            .w(theme::sz(230.))
-                            .p_1()
-                            .flex()
-                            .flex_col()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(theme::border_strong())
-                            .bg(theme::dialog())
-                            .shadow_lg()
-                            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
-                                if let Some(tab) = this.film_tabs.get_mut(&place).filter(|tab| tab.list == Some(field)) {
-                                    (tab.list, tab.closed) = (None, Some((field, Instant::now())));
-                                    cx.notify();
-                                }
-                            }))
-                            .children(rows),
-                    )
-                    .with_priority(2),
-                )
-            })
+        ui::menu(SharedString::from(format!("film-menu-{field:?}")), width)
+            .on_mouse_down_out(cx.listener(move |this, _, _, cx| {
+                if let Some(tab) = this.film_tabs.get_mut(&place).filter(|tab| tab.list == Some(field)) {
+                    (tab.list, tab.closed) = (None, Some((field, Instant::now())));
+                    cx.notify();
+                }
+            }))
+            .children(rows)
             .into_any_element()
     }
 
-    /// Under the line: what films need first, or the film in hand.
-    fn film_below(&self, tab: &FilmTab, stage: &Stage, cx: &mut Context<Self>) -> Option<Vec<AnyElement>> {
-        let needs = tab.ground.as_ref().map(|ground| &ground.needs);
-        let mut out: Vec<AnyElement> = Vec::new();
-        // Without Node.js nothing can be made, and nothing else matters before that. So it is with an
-        // ffmpeg where there is none to fetch.
-        let first = needs.filter(|_| matches!(stage, Stage::Nothing | Stage::NotStarted(_)));
-        if let Some(words) = first.and_then(Needs::first) {
-            out.push(div().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(words.to_string()).into_any_element());
-            if first.is_some_and(|needs| needs.node.is_some()) {
-                out.push(div().flex().child(does(ui::button("film-node", "Get Node.js"), &tab.worktree, Act::GetNode, cx)).into_any_element());
-            }
-            return Some(out);
-        }
-        if *stage == Stage::Nothing {
-            if self.film_wants_key(tab) {
-                out.push(div().text_size(theme::sz(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Let Gemini read your films").into_any_element());
-                out.push(quiet("Its voice is better than this computer's. Only the narrator's lines go to Google.").into_any_element());
-                out.push(crate::video_settings::key_steps(self, cx));
-                out.push(div().flex().child(does(ui::button("film-skip-key", "Skip, use this computer's voice"), &tab.worktree, Act::SkipKey, cx)).into_any_element());
-            }
-            out.extend(needs.and_then(Needs::fetches).map(|fetches| quiet(fetches).into_any_element()));
-            return (!out.is_empty()).then_some(out);
-        }
-        out.push(self.film_status(tab, stage, cx));
-        if let Some(full) = stage.meter() {
-            // One step can say a part of itself, and then something else without one.
-            let full = if let InHand::Starting { full: most, .. } = &tab.film { full.max(*most) } else { full };
-            out.push(div().flex().child(ui::meter(full, false)).into_any_element());
-        }
-        if matches!(stage, Stage::SettingUp(_)) {
-            out.extend(needs.and_then(Needs::fetches).map(|fetches| quiet(fetches).into_any_element()));
-        }
-        // What the person says of a storyboard stands beside "Record and render", over the pictures:
-        // both answers are in sight. Of a film it comes last.
-        let change = self.film_change_line(tab, stage, cx);
-        let (first, last) = if *stage == Stage::YourTurn { (change, Vec::new()) } else { (Vec::new(), change) };
-        out.extend(first);
-        out.extend(film_chapters(tab, cx));
-        // The sheet that the session left is not what the person decides on.
-        let other = tab.shows_sheet() && self.film_waits(tab).is_some_and(|shown| tab.on_screen() != Some(&shown.sheet));
-        if *stage == Stage::YourTurn && tab.kept.unseen {
-            out.push(quiet("The pictures of this storyboard cannot be shown. Stop it, or ask for a change: then they are drawn again.").into_any_element());
-        }
-        // A picture of another film is not this one's.
-        if let Some((_, image)) = tab.picture.as_ref().filter(|_| tab.film_session().is_some() && tab.kept.picture.is_some() && !other) {
-            // A made film leaves room for its Play; a contact sheet has small pictures to look at.
-            out.push(film_picture(image.clone(), if tab.shows_sheet() { 380. } else { 230. }));
-        }
-        // The storyboard of a chapter is no film to play: those are picked over its pictures.
-        if let Some(shown) = tab.shown().filter(|shown| !(tab.shows_sheet() && shown.film.chapter.is_some())) {
-            out.push(div().text_size(theme::sz(14.)).line_height(theme::sz(20.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(tab::line(&shown.film)).into_any_element());
-            out.push(self.film_actions(tab, shown, cx));
-        }
-        out.extend(last);
-        Some(out)
-    }
+    // ----- the film in hand --------------------------------------------------------------------------
 
-    /// "Change something", while there is a session to change it.
-    fn film_change_line(&self, tab: &FilmTab, stage: &Stage, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let mut out = Vec::new();
-        // One that stopped can be told to go on.
-        let can = !tab.kept.films.is_empty() || matches!(stage, Stage::Failed { .. } | Stage::YourTurn | Stage::Stopped(_));
-        if let Some(session) = tab.film_session().and_then(|id| self.state.session(id)).filter(|_| can) {
-            let field = div().flex().flex_1().min_w(theme::sz(220.)).items_center().gap(theme::sz(8.)).child(div().flex_1().min_w_0().child(tab.change.clone())).child(does(ui::button("film-change", "Send"), &tab.worktree, Act::Change, cx));
-            let label = div().flex_none().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child("Change something");
-            out.push(div().flex().flex_wrap().items_center().gap(theme::sz(10.)).child(label).child(field).into_any_element());
-            out.extend(self.ci_fix.deliveries.header(&session.id).map(|waits| quiet(waits).into_any_element()));
+    /// What is known of the film in hand, and what can be done with it, from the top: its name, how far
+    /// it is or what became of it, its picture, and the field that asks for a change.
+    fn film_in_hand(&self, tab: &FilmTab, stage: &Stage, screen: Screen, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // The storyboard of a chapter is no film to play: those are picked under its pictures.
+        let shown = tab.shown().filter(|shown| !(tab.shows_sheet() && shown.film.chapter.is_some()));
+        let offer = Offer::of(stage, self.film_has(tab));
+        let away = (matches!(screen, Screen::Ready | Screen::Ended) && offer.main != Some(Act::New)).then(|| self.film_button(tab, stage, &Act::New, false, cx));
+        let mut out = vec![head(self.film_title(tab), Some(self.film_facts(tab, stage)), away)];
+        match screen {
+            Screen::Working => out.push(self.film_progress(tab, stage, &offer, cx)),
+            Screen::YourTurn => {
+                let seconds = self.film_waits(tab).map(|shown| format!("about {}", glasscode_core::video::answers::length(shown.seconds)));
+                out.push(div().flex().items_start().gap(theme::sz(12.)).child(div().flex_1().min_w_0().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(stage.words_of(self.film_chapter(tab)))).children(seconds.map(|seconds| quiet(seconds).flex_none().pt(theme::sz(1.)))).into_any_element());
+                if tab.kept.unseen {
+                    out.push(ui::notice(ui::Tone::Attention, "The pictures of this storyboard cannot be shown.", Some("Stop it, or ask for a change: then they are drawn again.".into()), Vec::new()).into_any_element());
+                }
+            }
+            Screen::Ended => out.push(self.film_ended(tab, stage, &offer, cx)),
+            Screen::Compose | Screen::Opening | Screen::Ready => {}
+        }
+        // The sheet that the session left is not what the person decides on.
+        let other = tab.shows_sheet() && self.film_waits(tab).is_some_and(|waits| tab.on_screen() != Some(&waits.sheet));
+        let pictures = tab.picture.as_ref().filter(|_| tab.film_session().is_some() && tab.kept.picture.is_some() && !other).map(|(_, pictures)| pictures.as_slice());
+        let plays = shown.filter(|shown| shown.path.is_some() && !tab.shows_sheet());
+        match pictures {
+            Some(pictures) if tab.shows_sheet() => out.push(film_sheet(tab, pictures, self.film_room() < SHEET_NARROW, cx)),
+            Some([poster, ..]) => out.push(film_poster(tab, Some(poster.clone()), plays, cx)),
+            // Its place is kept, so that nothing moves when the picture comes.
+            _ if tab.drawing => out.push(ui::picture_waits("film-picture-comes", 12.).into_any_element()),
+            _ if shown.is_some() && !tab.shows_sheet() => out.push(film_poster(tab, None, plays, cx)),
+            _ if screen == Screen::Working && *stage != Stage::Asks => out.push(ui::picture_waits("film-picture-comes", 12.).into_any_element()),
+            _ if matches!(screen, Screen::Working | Screen::YourTurn) => out.push(ui::picture_blank(12.).into_any_element()),
+            _ => {}
+        }
+        out.extend(self.film_chapters(tab, stage, cx));
+        if let Some(shown) = shown {
+            if tab.shows_sheet() {
+                out.push(quiet(format!("Its film as it is now: {}", tab::line(&shown.film))).into_any_element());
+            }
+            out.push(self.film_actions(tab, stage, shown, screen == Screen::Ready, cx));
+        }
+        // In the dock while the storyboard waits.
+        if screen != Screen::YourTurn {
+            out.extend(self.film_change_line(tab, stage, window, cx));
         }
         out
     }
 
-    /// The line that says how far it is, with the way to its session and its stop.
-    fn film_status(&self, tab: &FilmTab, stage: &Stage, cx: &mut Context<Self>) -> AnyElement {
-        let words = match stage {
-            Stage::Ready if tab.kept.films.len() > 1 => format!("Your walkthrough is ready, in {} chapters.", tab.kept.films.len()),
-            Stage::Ready => "Your film is ready.".to_string(),
-            _ => stage.words_of(self.film_chapter(tab)),
+    fn film_has(&self, tab: &FilmTab) -> Have {
+        Have {
+            session: tab.film_session().is_some_and(|id| self.state.session(id).is_some()),
+            file: tab.shown().is_some_and(|shown| shown.path.is_some()),
+            before_them: self.film_waits(tab).is_some_and(|waits| tab.on_screen() == Some(&waits.sheet)),
+            asked_here: tab.begun.is_some(),
+        }
+    }
+
+    /// What the film is called: by its own title once it has one.
+    fn film_title(&self, tab: &FilmTab) -> String {
+        if let Some(shown) = tab.shown().filter(|_| !tab.shows_sheet()) {
+            return shown.film.title.clone();
+        }
+        match tab.film_session().and_then(|id| self.state.session(id)) {
+            Some(session) => shelf::working_title(Some(&self.session_title(session)), Path::new("")),
+            None => "Your film".into(),
+        }
+    }
+
+    /// "This session · 0:32 · 3.7 MB · Today" of a film, and of one in the making what it is made with.
+    fn film_facts(&self, tab: &FilmTab, stage: &Stage) -> String {
+        let about = |subject: &Subject| match subject.kind {
+            SubjectKind::Session if Some(&subject.reference) == tab.session.as_ref() => "This session".to_string(),
+            SubjectKind::Session => self.state.session(&subject.reference).map_or("A closed session".into(), |session| format!("Session “{}”", self.session_title(session))),
+            SubjectKind::PullRequest => format!("Pull request {}", subject.reference),
+            SubjectKind::Branch => format!("Branch {}", subject.reference),
+            SubjectKind::Topic => "A topic".into(),
         };
-        let bad = matches!(stage, Stage::Failed { .. } | Stage::NotStarted(_));
-        let step = stage.step().map(|step| format!("step {step} of {STEPS}"));
-        let waits = self.film_waits(tab);
-        let seconds = match stage {
-            Stage::YourTurn => waits.map(|shown| shown.seconds),
-            Stage::Looking => self.film_left(tab).and_then(|left| self.video.sheet(&left.folder).map(|sheet| sheet.seconds)),
-            _ => None,
+        if let Some(Shelved { film, .. }) = tab.shown().filter(|_| !tab.shows_sheet()) {
+            let chapter = film.chapter.as_ref().map(|chapter| format!("Chapter {} of {}", chapter.number, chapter.of));
+            let day = shelf::when(film.created, glasscode_core::day::today());
+            return [Some(about(&film.subject)), chapter, Some(glasscode_core::video::answers::length(film.seconds)), Some(glasscode_core::video::answers::size(film.bytes)), Some(day)].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+        }
+        let maker = tab.film_session().and_then(|id| self.state.session(id));
+        let made = maker.and_then(|session| session.film.as_ref());
+        // The fields say it of a film that was asked for here, until its session says it.
+        let here = tab.begun.is_some() || matches!(stage, Stage::SettingUp(_));
+        let subject = match made {
+            Some(film) => Some(about(&film.subject)),
+            None => here.then(|| tab.explain.lit(&self.film_choices(tab)).label().to_string()),
         };
-        let runs = seconds.map(|seconds| format!("about {} long", glasscode_core::video::answers::length(seconds)));
-        let mut buttons: Vec<Stateful<Div>> = Vec::new();
-        if let Stage::Failed { try_system, .. } = stage {
-            if *try_system {
-                buttons.push(does(ui::primary_button("film-try-system", "Make it with this computer's voice"), &tab.worktree, Act::Again { system: true }, cx));
-            }
-            buttons.push(does(ui::button("film-try-again", "Try again"), &tab.worktree, Act::Again { system: false }, cx));
-        }
-        if *stage == Stage::YourTurn {
-            // They agree with what they have before them. A film of an earlier chapter can be there.
-            buttons.push(match waits.is_some_and(|shown| tab.on_screen() == Some(&shown.sheet)) {
-                true => does(ui::primary_button("film-record", "Record and render"), &tab.worktree, Act::Record, cx),
-                false => does(ui::primary_button("film-look", "Look at the storyboard"), &tab.worktree, Act::Chapter(None), cx),
-            });
-        }
-        if matches!(stage, Stage::SettingUp(_) | Stage::Drawing(_) | Stage::YourTurn | Stage::Making(_)) {
-            buttons.push(does(ui::button("film-stop", "Stop"), &tab.worktree, Act::Stop, cx));
-        }
-        if tab.film_session().is_some_and(|id| self.state.session(id).is_some()) {
-            buttons.push(does(ui::button("film-see", if stage.goes_on() && !matches!(stage, Stage::Asks | Stage::YourTurn) { "See it working" } else { "See its session" }), &tab.worktree, Act::SeeIt, cx));
-        }
-        let said = div()
+        let length = made.map(|film| film.length).or_else(|| here.then(|| tab.length.unwrap_or(self.state.film_defaults.length)));
+        let narrator = here.then(|| tab.narrator.unwrap_or(self.state.film_defaults.narrator).label().to_string());
+        let agent = maker.map(|session| session.agent).or_else(|| here.then(|| self.film_agent(&tab.worktree))).map(|agent| agent.name().to_string());
+        [subject, length.map(|length| length.label().to_string()), narrator, agent].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    }
+
+    /// How far it is: the steps, what is done now, and one thin line.
+    fn film_progress(&self, tab: &FilmTab, stage: &Stage, offer: &Offer, cx: &mut Context<Self>) -> AnyElement {
+        let asks = *stage == Stage::Asks;
+        let steps = ui::stepper("film-step", &STEP_NAMES, step_of(stage), if asks { ui::StepMark::Waits } else { ui::StepMark::Works });
+        let words = stage.words_of(self.film_chapter(tab));
+        let main: Vec<_> = offer.main.iter().map(|act| self.film_button(tab, stage, act, true, cx)).collect();
+        let quiets: Vec<_> = offer.quiet.iter().map(|act| self.film_button(tab, stage, act, false, cx)).collect();
+        let said = if asks {
+            ui::notice(ui::Tone::Attention, words, Some("Nothing goes on until you answer.".into()), main)
+        } else {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::sz(8.))
+                .min_h(theme::sz(ui::COMPACT))
+                .child(div().flex_1().min_w(theme::sz(160.)).text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(words))
+                .child(div().flex().flex_none().gap(theme::sz(6.)).children(quiets))
+        };
+        // One step can say a part of itself, and then something else without one.
+        let full = stage.meter().map(|full| if let InHand::Starting { full: most, .. } = &tab.film { full.max(*most) } else { full });
+        let fetches = matches!(stage, Stage::SettingUp(_)).then(|| tab.ground.as_ref().and_then(|ground| ground.needs.fetches_in_short())).flatten();
+        div()
             .flex()
             .flex_col()
-            .min_w_0()
-            .text_size(theme::sz(13.))
-            .line_height(theme::sz(19.))
-            .text_color(if bad { theme::error_text() } else { theme::text() })
-            .when(bad, |d| d.w_full().px(theme::sz(12.)).py(theme::sz(9.)).rounded(theme::sz(8.)).bg(theme::error_bg()))
-            .children(words.lines().map(|line| div().child(line.to_string())));
-        div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_x(theme::sz(10.))
-            .gap_y(theme::sz(8.))
+            .gap(theme::sz(10.))
+            .child(steps)
             .child(said)
-            .children(step.into_iter().chain(runs).map(quiet))
-            .child(div().flex().flex_wrap().ml_auto().gap(theme::sz(6.)).children(buttons))
+            .when(!asks, |d| d.child(ui::thin_bar(full)))
+            .children(fetches.map(quiet))
             .into_any_element()
     }
 
-    fn film_actions(&self, tab: &FilmTab, shown: &Shelved, cx: &mut Context<Self>) -> AnyElement {
-        if shown.path.is_none() {
-            return quiet("Its file is gone from Glasscode's folder. Make it again to have it back.").into_any_element();
-        }
-        let small = shown.small.is_some().then(|| {
-            let button = ui::button("film-copy-small", "Copy path of the small one").tooltip(ui::tip("GitHub takes files up to 10 MB in a comment. This copy fits."));
-            does(button, &tab.worktree, Act::CopySmallPath, cx)
-        });
-        div()
+    /// What became of a film that nobody works on any more, and the ways on.
+    fn film_ended(&self, tab: &FilmTab, stage: &Stage, offer: &Offer, cx: &mut Context<Self>) -> AnyElement {
+        let words = stage.words_of(self.film_chapter(tab));
+        let (tone, what, why) = match (stage, &offer.main) {
+            (Stage::Failed { .. }, _) => (ui::Tone::Bad, "The film was not made.".to_string(), words),
+            (_, Some(Act::Make)) => (ui::Tone::Note, words, "What you asked for is still here. Make it again, or start a new one.".into()),
+            (_, Some(Act::New)) => (ui::Tone::Note, words, "Start a new film to have one.".into()),
+            _ => (ui::Tone::Note, words, "Tell it to go on in the field below, or look at what it did.".into()),
+        };
+        let buttons = offer.quiet.iter().map(|act| (act, false)).chain(offer.main.iter().map(|act| (act, true)));
+        let buttons: Vec<_> = buttons.map(|(act, main)| self.film_button(tab, stage, act, main, cx)).collect();
+        ui::notice(tone, what, Some(why.into()), buttons).into_any_element()
+    }
+
+    /// What the person answers to the storyboard: a change, or that it is recorded as it is.
+    fn film_dock(&self, tab: &FilmTab, stage: &Stage, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let offer = Offer::of(stage, self.film_has(tab));
+        // Words in the field are to be sent first: then that is the next step.
+        let typed = !tab.change.read(cx).text().trim().is_empty();
+        let mut out = self.film_change_line(tab, stage, window, cx);
+        let quiets: Vec<_> = offer.quiet.iter().map(|act| self.film_button(tab, stage, act, false, cx)).collect();
+        let main: Vec<_> = offer.main.iter().map(|act| self.film_button(tab, stage, act, !typed, cx)).collect();
+        out.push(div().flex().flex_wrap().items_center().gap(theme::sz(6.)).children(quiets).child(div().flex().flex_none().ml_auto().children(main)).into_any_element());
+        out
+    }
+
+    /// "Change something", while there is a session to change it: one field, with its send button in it.
+    fn film_change_line(&self, tab: &FilmTab, stage: &Stage, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // One that stopped can be told to go on.
+        let can = !tab.kept.films.is_empty() || matches!(stage, Stage::Failed { .. } | Stage::YourTurn | Stage::Stopped(_));
+        let Some(session) = tab.film_session().and_then(|id| self.state.session(id)).filter(|_| can) else { return Vec::new() };
+        let field = tab.change.read(cx);
+        let (typed, focused) = (!field.text().trim().is_empty(), field.focus_handle_clone().is_focused(window));
+        let send = div()
+            .id("film-change")
             .flex()
-            .flex_wrap()
-            .gap(theme::sz(6.))
-            .child(does(ui::primary_button("film-play", "Play"), &tab.worktree, Act::Play, cx))
-            .child(does(ui::button("film-folder", "Show in folder"), &tab.worktree, Act::ShowInFolder, cx))
-            .child(does(ui::button("film-copy", "Copy path"), &tab.worktree, Act::CopyPath, cx))
-            .children(small)
-            .child(does(ui::button("film-save", "Save a copy…"), &tab.worktree, Act::SaveCopy, cx))
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(theme::sz(28.))
+            .rounded_full()
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .bg(if typed { theme::accent() } else { theme::hover() })
+            .when(typed, |d| d.cursor_pointer().hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.76)))
+            .aria_label("Send")
+            .tooltip(ui::tip(if typed { "Send" } else { "Say what to change first." }))
+            .child(icons::icon(icons::SEND, theme::sz(14.), theme::sz(14.), if typed { theme::on_accent() } else { theme::faint() }));
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(theme::sz(8.))
+            .w_full()
+            .pl(theme::sz(14.))
+            .pr(theme::sz(6.))
+            .rounded(theme::sz(12.))
+            .border_1()
+            .border_color(if focused { theme::border_strong() } else { theme::border() })
+            .bg(theme::raised())
+            .child(div().flex_1().min_w_0().child(tab.change.clone()))
+            .child(does(ui::reach(send), &tab.worktree, Act::Change, cx));
+        let mut out = vec![line.into_any_element()];
+        out.extend(self.ci_fix.deliveries.header(&session.id).map(|waits| quiet(waits).into_any_element()));
+        out
+    }
+
+    /// Play, and what else is done with a film: the rest as icons, and in the "…" menu.
+    fn film_actions(&self, tab: &FilmTab, stage: &Stage, shown: &Shelved, main: bool, cx: &mut Context<Self>) -> AnyElement {
+        let there = shown.path.is_some();
+        let icon = |id: &'static str, glyph: &'static [u8], act: Act, name: &'static str, cx: &mut Context<Self>| does(ui::quiet_icon(id, glyph, name), &tab.worktree, act, cx);
+        let session = tab.film_session().is_some_and(|id| self.state.session(id).is_some());
+        // The page's own list has it, so it can be deleted from here.
+        let listed = self.film_is_listed(&shown.film.id);
+        let mut rows: Vec<(&'static str, &'static str, Act)> = Vec::new();
+        if session {
+            rows.push(("film-more-session", "See its session", Act::SeeIt));
+        }
+        if tab.kept.sheet && !tab.shows_sheet() {
+            rows.push(("film-more-sheet", "Look at the storyboard", Act::Chapter(None)));
+        }
+        if there && shown.small.is_some() {
+            rows.push(("film-more-small", shelf::Deed::CopySmallPath.label(), Act::CopySmallPath));
+        }
+        let open = tab.list == Some(Field::More);
+        let menu = open.then(|| {
+            let mut lines: Vec<AnyElement> = Vec::new();
+            let any = !rows.is_empty();
+            for (id, name, act) in rows.clone() {
+                let row = ui::menu_row(id, name, None, false, true).when(act == Act::CopySmallPath, |d| d.tooltip(ui::tip("GitHub takes files up to 10 MB in a comment. This copy fits.")));
+                lines.push(does(row, &tab.worktree, act, cx).into_any_element());
+            }
+            if listed {
+                lines.extend(any.then(|| ui::menu_line().into_any_element()));
+                lines.push(does(ui::menu_row("film-more-delete", shelf::Deed::Delete.label(), None, false, true).text_color(theme::removed()), &tab.worktree, Act::Delete, cx).into_any_element());
+            }
+            self.film_menu(tab, Field::More, 230., lines, cx)
+        });
+        let more = (listed || !rows.is_empty()).then(|| ui::below(does(ui::opens(ui::quiet_icon("film-more", icons::MORE, "More"), open), &tab.worktree, Act::List(Field::More), cx), menu, tab.menu_place(false)));
+        let line = div().flex().items_center().gap(theme::sz(4.));
+        if !there {
+            return line.child(quiet("Its file is gone from Glasscode's folder. Make it again to have it back.").flex_1().min_w_0()).children(more).into_any_element();
+        }
+        line.child(self.film_button(tab, stage, &Act::Play, main, cx))
+            .child(div().w(theme::sz(4.)))
+            .child(icon("film-folder", icons::FOLDER, Act::ShowInFolder, "Show in folder", cx))
+            .child(icon("film-copy", icons::COPY, Act::CopyPath, "Copy path", cx))
+            .child(icon("film-save", icons::SAVE_COPY, Act::SaveCopy, "Save a copy…", cx))
+            .children(more)
             .into_any_element()
+    }
+
+    /// The chapters of a walkthrough as small pictures, to pick what shows: the ones there are, the one
+    /// in the making and the ones that are missing. Nothing for one film.
+    fn film_chapters(&self, tab: &FilmTab, stage: &Stage, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let on = tab.shown()?.film.chapter.as_ref()?;
+        let session = tab.film_session().is_some_and(|id| self.state.session(id).is_some());
+        let lit = if tab.shows_sheet() { None } else { Some(on.number) };
+        // The storyboard is of the chapter that comes next, or of one that is changed.
+        let next = tab.kept.next().map(|part| part.number);
+        let making = self.film_chapter(tab).filter(|_| stage.goes_on()).map(|part| part.number).or(next.filter(|_| tab.kept.sheet));
+        let tile = |number: u32, id: &str, picture: Div, words: String, lit: bool| {
+            let id = SharedString::from(format!("film-chapter-{id}"));
+            div()
+                .id(id.clone())
+                .group(id)
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .gap(theme::sz(4.))
+                .p(theme::sz(3.))
+                .rounded(theme::sz(10.))
+                .border_1()
+                .border_color(if lit { theme::faint() } else { gpui::transparent_black() })
+                .when(lit, |d| d.bg(theme::tint()))
+                .child(picture)
+                .child(
+                    div()
+                        .flex()
+                        .gap(theme::sz(5.))
+                        .px(theme::sz(2.))
+                        .text_size(theme::sz(12.))
+                        .line_height(theme::sz(17.))
+                        .text_color(if lit { theme::text() } else { theme::card_soft_text() })
+                        .when(number > 0, |d| d.child(div().flex_none().text_color(theme::muted()).child(number.to_string())))
+                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words)),
+                )
+        };
+        let pressed = |tile: Stateful<Div>, act: Act, cx: &mut Context<Self>| does(ui::reach(tile.cursor_pointer().hover(|s| s.bg(theme::tint()))), &tab.worktree, act, cx).into_any_element();
+        let mut tiles: Vec<AnyElement> = Vec::new();
+        for number in 1..=on.of {
+            let made = tab.kept.films.iter().find(|one| one.film.chapter.as_ref().is_some_and(|chapter| chapter.number == number && chapter.of == on.of));
+            tiles.push(if let Some(one) = made {
+                let picture = self.film_thumb_box(&one.film.id, 7., cx).child(ui::picture_badge(glasscode_core::video::answers::length(one.film.seconds)));
+                pressed(tile(number, &number.to_string(), picture, one.film.title.clone(), lit == Some(number)).tooltip(ui::tip(one.film.title.clone())), Act::Chapter(Some(number)), cx)
+            } else if making == Some(number) {
+                let sheet = tab.kept.sheet;
+                let (picture, words) = match stage {
+                    Stage::YourTurn | Stage::Asks => (ui::picture_blank(7.), if *stage == Stage::Asks { "Needs you" } else { "Storyboard" }),
+                    _ if stage.goes_on() => (ui::picture_waits(("film-chapter-comes", number as usize), 7.), STEP_WORDS[step_of(stage)]),
+                    _ => (ui::picture_blank(7.), "Storyboard"),
+                };
+                let tile = tile(number, &number.to_string(), picture, words.into(), lit.is_none() && sheet);
+                if sheet { pressed(tile, Act::Chapter(None), cx) } else { tile.into_any_element() }
+            } else {
+                let hollow = |words: &str| {
+                    div().relative().w_full().aspect_ratio(16. / 9.).flex().items_center().justify_center().rounded(theme::sz(7.)).border_1().border_dashed().border_color(theme::border_strong()).text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(words.to_string())
+                };
+                match next.filter(|next| *next == number && session && !stage.goes_on()) {
+                    Some(_) => pressed(tile(number, &number.to_string(), hollow(&format!("Make chapter {number}")), "Not made yet".into(), false).tooltip(ui::tip("Asks its session for this chapter.")), Act::MakeChapter(Part { number, of: on.of }), cx),
+                    None => tile(number, &number.to_string(), hollow(""), "Not made yet".into(), false).into_any_element(),
+                }
+            });
+        }
+        // A chapter of a whole walkthrough is told anew.
+        if tab.kept.sheet && next.is_none() {
+            tiles.push(pressed(tile(0, "sheet", ui::picture_blank(7.), "New storyboard".into(), lit.is_none()), Act::Chapter(None), cx));
+        }
+        // No chapter alone in a row.
+        let across = match tiles.len() {
+            4 if self.film_room() < SHEET_NARROW => 2,
+            4 => 4,
+            _ => 3,
+        };
+        Some(div().grid().grid_cols(across).gap(theme::sz(6.)).mx(theme::sz(-4.)).children(tiles).into_any_element())
     }
 }
 
-/// The chapters of a walkthrough, and the storyboard of the next one, to pick what shows. Nothing
-/// for one film.
-fn film_chapters(tab: &FilmTab, cx: &mut Context<Workspace>) -> Option<AnyElement> {
-    let on = tab.shown()?.film.chapter.as_ref()?.number;
-    let made = tab.kept.films.iter().filter_map(|one| one.film.chapter.as_ref().map(|chapter| (Some(chapter.number), format!("{}. {}", chapter.number, one.film.title))));
-    let next = tab.kept.sheet.then(|| (None, tab.kept.next().map_or("New storyboard".to_string(), |part| format!("{}. Storyboard", part.number))));
-    let lit = if tab.shows_sheet() { None } else { Some(on) };
-    let chip = |(number, label): (Option<u32>, String), cx: &mut Context<Workspace>| does(ui::chip(("film-chapter", number.unwrap_or(0) as usize), number == lit, label).max_w_full(), &tab.worktree, Act::Chapter(number), cx);
-    let chips: Vec<_> = made.chain(next).map(|one| chip(one, cx)).collect();
-    Some(div().flex().flex_wrap().gap(theme::sz(6.)).children(chips).into_any_element())
+/// What the empty field under a film says. A narrow tab has room for this much.
+const CHANGE: &str = "Change something…";
+
+/// Under this width of the column there is no room for the words of all fields.
+const TIGHT: f32 = 380.;
+/// Under this width of the column a contact sheet has two pictures in a row, and not three.
+const SHEET_NARROW: f32 = 460.;
+
+/// What is done with the chapter in the making, at each of the [`STEPS`].
+const STEP_WORDS: [&str; STEPS as usize] = ["Setting up…", "Writing…", "Drawing…", "Recording…"];
+
+/// The film's picture, as wide as the column. A press plays the film that `plays`.
+fn film_poster(tab: &FilmTab, picture: Option<Arc<RenderImage>>, plays: Option<&Shelved>, cx: &mut Context<Workspace>) -> AnyElement {
+    let poster = match picture {
+        Some(picture) => ui::picture_box(Some(picture), ObjectFit::Contain, 12.),
+        None => ui::picture_blank(12.),
+    };
+    if plays.is_none() {
+        return poster.into_any_element();
+    }
+    let poster = poster.id("film-poster").group("film-poster").cursor_pointer().aria_label("Play").child(ui::play_mark("film-poster", 56.));
+    does(ui::reach(poster), &tab.worktree, Act::Play, cx).into_any_element()
 }
 
-/// The contact sheet or the film's picture: as wide as the column, and at most `high`.
-fn film_picture(image: Arc<RenderImage>, high: f32) -> AnyElement {
-    let size = image.size(0);
-    let shape = size.width.0.max(1) as f32 / size.height.0.max(1) as f32;
-    // The box has the picture's shape at every width, so its border lies on the picture.
-    let frame = div().w_full().max_w(theme::sz(high * shape)).aspect_ratio(shape).rounded(theme::sz(10.)).border_1().border_color(theme::border());
-    div().flex().w_full().child(frame.child(img(image).size_full().rounded(theme::sz(9.)).object_fit(ObjectFit::Contain))).into_any_element()
+/// The contact sheet: each of its pictures in a box of its own, and one of them large after a press on
+/// it. A sheet that is one picture is as wide as the column.
+fn film_sheet(tab: &FilmTab, pictures: &[Arc<RenderImage>], narrow: bool, cx: &mut Context<Workspace>) -> AnyElement {
+    let of = pictures.len();
+    if let [one] = pictures {
+        let size = one.size(0);
+        let shape = size.width.0.max(1) as f32 / size.height.0.max(1) as f32;
+        return ui::picture_box(Some(one.clone()), ObjectFit::Contain, 12.).aspect_ratio(shape).into_any_element();
+    }
+    if let Some((at, picture)) = tab.large.and_then(|at| Some((at, pictures.get(at)?))) {
+        let step = |id: &'static str, glyph: &'static [u8], name: &'static str, to: Option<usize>, cx: &mut Context<Workspace>| {
+            let button = ui::quiet_icon(id, glyph, name);
+            match to {
+                Some(to) => does(button, &tab.worktree, Act::Large(Some(to)), cx),
+                None => button.opacity(0.35),
+            }
+        };
+        let large = ui::picture_box(Some(picture.clone()), ObjectFit::Contain, 12.).id("film-large").cursor_pointer().aria_label("All pictures");
+        let line = div()
+            .flex()
+            .items_center()
+            .gap(theme::sz(4.))
+            .child(step("film-large-before", icons::BACK, "The picture before", at.checked_sub(1), cx))
+            .child(step("film-large-next", icons::FORWARD, "The next picture", Some(at + 1).filter(|next| *next < of), cx))
+            .child(quiet(format!("Picture {} of {of}", at + 1)).pl(theme::sz(4.)).flex_1())
+            .child(does(ui::quiet_button("film-large-all", Some(icons::GRID), "All pictures"), &tab.worktree, Act::Large(None), cx));
+        return div().flex().flex_col().gap(theme::sz(8.)).child(does(ui::reach(large), &tab.worktree, Act::Large(None), cx)).child(line).into_any_element();
+    }
+    let tiles: Vec<_> = pictures
+        .iter()
+        .enumerate()
+        .map(|(i, picture)| {
+            let tile = ui::picture_box(Some(picture.clone()), ObjectFit::Cover, 8.).id(("film-panel", i)).cursor_pointer().aria_label(format!("Picture {} of {of}, large", i + 1)).tooltip(ui::tip("Look at it large"));
+            does(ui::reach(tile), &tab.worktree, Act::Large(Some(i)), cx)
+        })
+        .collect();
+    div().grid().grid_cols(if narrow { 2 } else { 3 }).gap(theme::sz(8.)).children(tiles).into_any_element()
+}
+
+/// The pictures of a contact sheet, cut out of it, in order. The engine lays them on a mat of one grey,
+/// in rows of up to four with the same gap around each, and leaves the end of the last row empty: that
+/// is not a picture, and none of the grey is. None for what is not laid out so.
+fn cut(sheet: &image::RgbaImage) -> Option<Vec<image::RgbaImage>> {
+    const MAT: image::Rgba<u8> = image::Rgba([0x99, 0x99, 0x99, 0xff]);
+    const GAP: u32 = 8;
+    let (width, height) = sheet.dimensions();
+    let is_mat = |x: u32, y: u32, w: u32, h: u32| (y..y + h).all(|y| (x..x + w).all(|x| *sheet.get_pixel(x, y) == MAT));
+    // Rows and columns of one size: the size, and how many.
+    let split = |room: u32, count: u32| Some((room.checked_sub(GAP * (count + 1))?, count)).filter(|(room, count)| *room > 0 && room % count == 0).map(|(room, count)| room / count);
+    (1..=4).rev().find_map(|across| {
+        let wide = split(width, across)?;
+        let high = (wide * 9 + 8) / 16;
+        let down = height.checked_sub(GAP)? / (high + GAP);
+        if down == 0 || GAP + down * (high + GAP) != height {
+            return None;
+        }
+        let bands = (0..=across).all(|i| is_mat(i * (wide + GAP), 0, GAP, height)) && (0..=down).all(|i| is_mat(0, i * (high + GAP), width, GAP));
+        bands.then(|| {
+            let places = (0..down).flat_map(|row| (0..across).map(move |column| (GAP + column * (wide + GAP), GAP + row * (high + GAP))));
+            places.filter(|(x, y)| !is_mat(*x, *y, wide, high)).map(|(x, y)| image::imageops::crop_imm(sheet, x, y, wide, high).to_image()).collect()
+        })
+    })
 }
 
 /// `words` that come back to a field in which the person `typed` since.
@@ -1619,7 +2267,8 @@ pub(crate) mod hook {
                 let place = this.update_in(cx, |ws, window, cx| ws.film_hook_open(&state, window, cx)).ok().flatten();
                 let Some(place) = place else { return };
                 let (worktree, what) = (place.clone(), state.clone());
-                cx.background_spawn(async move { made_up(&worktree, &what) }).await;
+                let about = this.update(cx, |ws, _| ws.active_session().map(|session| session.id.clone())).ok().flatten().unwrap_or_default();
+                cx.background_spawn(async move { made_up(&worktree, &about, &what) }).await;
                 // After its own look at what films need here.
                 cx.background_executor().timer(Duration::from_secs(2)).await;
                 let _ = this.update(cx, |ws, cx| ws.film_hook_state(&place, &state, cx));
@@ -1675,6 +2324,7 @@ pub(crate) mod hook {
                     if state == "changing" {
                         tab.changed = Some(Instant::now());
                     }
+                    tab.compose(state == "again");
                     self.activity.insert(SESSION.into(), if state == "asks" { AgentActivity::NeedsInput } else { AgentActivity::Working });
                     match state {
                         "rendering" => {
@@ -1692,32 +2342,34 @@ pub(crate) mod hook {
                             let chapter = (state == "next").then_some(Part { number: 3, of: 3 });
                             self.video.making.iter_mut().for_each(|making| (making.waits, making.chapter) = (Some(Shown { seconds: 67., sheet: sheet.clone() }), chapter));
                         }
-                        "stopped" | "ready" | "chapters" => {
+                        "stopped" | "ready" | "again" | "chapters" => {
                             self.activity.insert(SESSION.into(), AgentActivity::Idle);
                         }
                         _ => {}
                     }
                 }
             }
+            // The earlier films of the session are of the list.
+            self.films_look(cx);
             self.film_tab_look(place, cx);
             cx.notify();
         }
     }
 
     /// What a session and the engine would have left on the disk by `state`.
-    fn made_up(worktree: &Path, state: &str) {
+    fn made_up(worktree: &Path, about: &str, state: &str) {
         let films = Films::at(&paths::root());
         let folder = worktree.join(FOLDER).join(NAME);
         let write = || -> anyhow::Result<()> {
-            if matches!(state, "sheet" | "waiting" | "rendering" | "ready" | "changing" | "failed") {
+            if matches!(state, "sheet" | "waiting" | "rendering" | "ready" | "again" | "changing" | "failed") {
                 std::fs::create_dir_all(&folder)?;
                 std::fs::write(folder.join("storyboard.json"), "{}")?;
-                scenes(4, 3).save(folder.join(SHEET))?;
+                contact(8).save(folder.join(SHEET))?;
             }
             // A film, or the chapters of a walkthrough: the last one of `next` is not made yet.
             let titles = ["The cache that lied", "How the cache forgets", "Two clocks, one hour apart"];
             let made: &[&str] = match state {
-                "ready" | "changing" => &titles[..1],
+                "ready" | "again" | "changing" => &titles[..1],
                 "next" => &titles[..2],
                 "chapters" => &titles,
                 _ => &[],
@@ -1728,10 +2380,10 @@ pub(crate) mod hook {
                     id: format!("the-cache-{number}"),
                     title: title.to_string(),
                     teaches: "Why an old answer came back".into(),
-                    subject: Subject { kind: SubjectKind::Session, reference: "s".into() },
+                    subject: Subject { kind: SubjectKind::Session, reference: about.into() },
                     request: String::new(),
                     project: None,
-                    session: None,
+                    session: Some(about.into()),
                     film_session: Some(SESSION.into()),
                     length: Length::Standard,
                     seconds: 67.,
@@ -1748,7 +2400,7 @@ pub(crate) mod hook {
             }
             if state == "next" {
                 std::fs::create_dir_all(&folder)?;
-                scenes(4, 3).save(folder.join(SHEET))?;
+                contact(8).save(folder.join(SHEET))?;
             }
             Ok(())
         };
@@ -1757,9 +2409,22 @@ pub(crate) mod hook {
         }
     }
 
+    /// A contact sheet with this `many` pictures, laid out as the engine does it.
+    fn contact(many: u32) -> image::RgbaImage {
+        let (wide, high, gap, across) = (760, 428, 8, 3);
+        let mut sheet = image::RgbaImage::from_pixel(gap + across * (wide + gap), gap + many.div_ceil(across) * (high + gap), image::Rgba([0x99, 0x99, 0x99, 255]));
+        for i in 0..many {
+            image::imageops::replace(&mut sheet, &scenes_in(wide, high, 1 + i % 3, 1 + i % 2), (gap + (i % across) * (wide + gap)).into(), (gap + (i / across) * (high + gap)).into());
+        }
+        sheet
+    }
+
     /// A picture with `across` by `down` scenes: blocks of colour, each with a figure in it.
     pub(crate) fn scenes(across: u32, down: u32) -> image::RgbaImage {
-        let (width, height) = (1280, 720);
+        scenes_in(1280, 720, across, down)
+    }
+
+    fn scenes_in(width: u32, height: u32, across: u32, down: u32) -> image::RgbaImage {
         image::RgbaImage::from_fn(width, height, |x, y| {
             let (wide, high) = (width / across, height / down);
             let (column, row) = (x / wide, y / high);
@@ -1797,6 +2462,97 @@ mod tests {
         assert_eq!(of(session("film-1", "/w/shop-video-42")), Some(Path::new("/w/shop")));
         assert_eq!(of(session("s-2", "/w/elsewhere")), None);
         assert_eq!(of(session("film-1", "/w/other")), Some(Path::new("/w/other")), "its own first");
+    }
+
+    fn stages() -> Vec<Stage> {
+        let progress = || Some(Progress { step: 1, of: 3, text: "drawing the film, 41%".into() });
+        vec![
+            Stage::Nothing,
+            Stage::NotStarted("no account".into()),
+            Stage::SettingUp(None),
+            Stage::Writing,
+            Stage::Asks,
+            Stage::Looking,
+            Stage::Drawing(progress()),
+            Stage::YourTurn,
+            Stage::Making(progress()),
+            Stage::Ready,
+            Stage::Changing,
+            Stage::Failed { why: "no more requests today".into(), try_system: true },
+            Stage::Failed { why: "it broke".into(), try_system: false },
+            Stage::Stopped("Its session stopped.".into()),
+        ]
+    }
+
+    #[test]
+    fn the_tab_shows_one_thing_at_a_time() {
+        for stage in stages() {
+            let screen = Screen::of(&stage, false, true);
+            assert_eq!(matches!(screen, Screen::Working | Screen::YourTurn), stage.goes_on(), "{stage:?}");
+            assert_eq!(Screen::of(&stage, true, true), Screen::Compose, "the person asked for the form: {stage:?}");
+            assert!(step_of(&stage) < STEP_NAMES.len());
+        }
+        assert_eq!(Screen::of(&Stage::Nothing, false, true), Screen::Compose);
+        // Before the disk was asked nobody knows that there is no film.
+        assert_eq!(Screen::of(&Stage::Stopped("Its session was closed.".into()), false, false), Screen::Opening);
+    }
+
+    /// Every stage leaves a way on, and none has two filled buttons: the type has room for one.
+    #[test]
+    fn each_stage_offers_what_can_be_done() {
+        let have = |session| Have { session, file: true, before_them: true, asked_here: false };
+        for stage in stages() {
+            for session in [true, false] {
+                let offer = Offer::of(&stage, have(session));
+                let form = Screen::of(&stage, false, true) == Screen::Compose;
+                // A closed session does not work or ask.
+                assert!(form || offer.main.is_some() || !offer.quiet.is_empty() || !session, "{stage:?} is a dead end");
+                assert!(session || !offer.quiet.contains(&Act::SeeIt) && offer.main != Some(Act::SeeIt), "{stage:?}: a closed session is not opened");
+                assert!(offer.main.iter().all(|main| !offer.quiet.contains(main)), "{stage:?} offers one thing twice");
+            }
+        }
+        let main = |stage: Stage, have: Have| Offer::of(&stage, have).main;
+        let failed = |try_system| Stage::Failed { why: String::new(), try_system };
+        assert_eq!(main(Stage::YourTurn, have(true)), Some(Act::Record));
+        assert_eq!(main(Stage::YourTurn, Have { before_them: false, ..have(true) }), Some(Act::Chapter(None)), "they agree with what they see");
+        assert_eq!(main(failed(false), have(true)), Some(Act::Again { system: false }));
+        assert_eq!(Offer::of(&failed(true), have(true)), Offer { main: Some(Act::Again { system: true }), quiet: vec![Act::SeeIt, Act::Again { system: false }] });
+        assert_eq!((main(Stage::Ready, have(false)), main(Stage::Ready, Have { file: false, ..have(false) })), (Some(Act::Play), Some(Act::New)));
+        let stopped = || Stage::Stopped("Its session was closed.".into());
+        assert_eq!(main(stopped(), have(true)), Some(Act::SeeIt));
+        assert_eq!(main(stopped(), have(false)), Some(Act::New));
+        assert_eq!(main(stopped(), Have { asked_here: true, ..have(false) }), Some(Act::Make), "the fields still say what was asked for");
+        for stage in [Stage::SettingUp(None), Stage::Drawing(None), Stage::Making(None), Stage::YourTurn] {
+            assert!(Offer::of(&stage, have(true)).quiet.contains(&Act::Stop), "{stage:?} can be stopped");
+        }
+    }
+
+    #[test]
+    fn a_length_says_how_long_it_is() {
+        assert_eq!(Length::ALL.map(long), ["about 30 s", "about 1 min", "about 2 min", "up to 5 min, or 4 chapters"]);
+    }
+
+    /// The engine's sheet has a grey mat, and grey where the last row ends: only pictures come out of it.
+    #[test]
+    fn a_contact_sheet_is_cut_into_its_pictures() {
+        let sheet = |many: u32, across: u32, down: u32| {
+            let mut sheet = image::RgbaImage::from_pixel(8 + across * 768, 8 + down * 436, image::Rgba([0x99, 0x99, 0x99, 255]));
+            for i in 0..many {
+                let picture = image::RgbaImage::from_pixel(760, 428, image::Rgba([i as u8, 200, 100, 255]));
+                image::imageops::replace(&mut sheet, &picture, (8 + (i % across) * 768).into(), (8 + (i / across) * 436).into());
+            }
+            sheet
+        };
+        for (many, across, down) in [(8, 3, 3), (7, 3, 3), (6, 3, 2), (4, 2, 2), (3, 2, 2), (1, 1, 1)] {
+            let pictures = cut(&sheet(many, across, down)).unwrap();
+            assert_eq!(pictures.len(), many as usize, "{many} pictures, {across} in a row");
+            assert!(pictures.iter().enumerate().all(|(i, picture)| picture.dimensions() == (760, 428) && picture.get_pixel(0, 0).0[0] == i as u8 && picture.get_pixel(759, 427).0[0] == i as u8), "whole, and in order");
+        }
+        // A film's picture is no sheet, and neither is one whose mat has something on it.
+        assert!(cut(&image::RgbaImage::from_pixel(1920, 1080, image::Rgba([255; 4]))).is_none());
+        let mut drawn_over = sheet(8, 3, 3);
+        drawn_over.put_pixel(2, 700, image::Rgba([0, 0, 0, 255]));
+        assert!(cut(&drawn_over).is_none());
     }
 
     #[test]

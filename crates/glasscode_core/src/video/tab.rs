@@ -385,6 +385,20 @@ impl Needs {
         };
         Some(format!("The first film fetches {what}, once."))
     }
+
+    /// [`Needs::fetches`] in a line that is read in passing, without where it comes from.
+    pub fn fetches_in_short(&self) -> Option<String> {
+        const FFMPEG: u64 = 30;
+        let engine = (engine::PIN.bytes as f64 / 1_000_000.).round() as u64;
+        let (what, size) = match (self.engine, self.ffmpeg) {
+            // About: to the next ten.
+            (true, true) => ("the film engine and ffmpeg", (engine + FFMPEG + 5) / 10 * 10),
+            (true, false) => ("the film engine", engine),
+            (false, true) => ("ffmpeg", FFMPEG),
+            (false, false) => return None,
+        };
+        Some(format!("The first film fetches {what} (about {size} MB), once."))
+    }
 }
 
 fn megabytes(bytes: u64) -> String {
@@ -709,6 +723,10 @@ mod tests {
         assert!(all.contains("11 MB, from github.com/ShahriarBijoy/show-me-how,") && all.contains("from github.com/eugeneware/ffmpeg-static)"), "{all}");
         assert!(!Needs { ffmpeg: true, ..Needs::default() }.fetches().unwrap().contains("engine"));
         assert_eq!((Needs::default().fetches(), Needs::default().first()), (None, None));
+        let short = |engine, ffmpeg| Needs { engine, ffmpeg, ..Needs::default() }.fetches_in_short();
+        assert_eq!(short(true, true).unwrap(), "The first film fetches the film engine and ffmpeg (about 40 MB), once.");
+        assert_eq!(short(true, false).unwrap(), "The first film fetches the film engine (about 11 MB), once.");
+        assert_eq!((short(false, true).unwrap(), short(false, false)), ("The first film fetches ffmpeg (about 30 MB), once.".into(), None));
         // One at a time, in the order they are looked at.
         let both = Needs { node: Some("Get Node.js.".into()), own_ffmpeg: Some("Get ffmpeg."), ..Needs::default() };
         assert_eq!((both.first(), Needs { node: None, ..both.clone() }.first()), (Some("Get Node.js."), Some("Get ffmpeg.")));
