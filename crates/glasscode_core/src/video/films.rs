@@ -104,13 +104,65 @@ impl Length {
     }
 }
 
+/// The most chapters a story has.
+pub const CHAPTERS: u32 = 4;
+
+/// Which chapter of how many: what a film session says of a storyboard with `--chapter 2/3`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Part {
+    /// From 1.
+    pub number: u32,
+    pub of: u32,
+}
+
+impl Part {
+    /// `2/3`.
+    pub fn parse(word: &str) -> Result<Part, String> {
+        let number = |text: &str| text.trim().parse::<u32>().ok();
+        word.split_once('/')
+            .and_then(|(at, of)| Some(Part { number: number(at)?, of: number(of)? }))
+            .filter(|part| (2..=CHAPTERS).contains(&part.of) && (1..=part.of).contains(&part.number))
+            .ok_or_else(|| format!("--chapter says which chapter of how many, such as 2/3, and a story has 2 to {CHAPTERS} (not {word})."))
+    }
+
+    /// As `--chapter` takes it.
+    pub fn key(self) -> String {
+        format!("{}/{}", self.number, self.of)
+    }
+
+    pub fn words(self) -> String {
+        format!("chapter {} of {}", self.number, self.of)
+    }
+}
+
 /// A film that is one part of a longer story.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chapter {
-    /// The same for all parts of the story.
+    /// The same for all parts of the story ([`story`]).
     pub group: String,
     /// From 1.
     pub number: u32,
+    /// How many the story has.
+    #[serde(default)]
+    pub of: u32,
+}
+
+impl Chapter {
+    pub fn part(&self) -> Part {
+        Part { number: self.number, of: self.of }
+    }
+
+    /// The story ends with it.
+    pub fn is_last(&self) -> bool {
+        self.of > 0 && self.number >= self.of
+    }
+}
+
+/// What the chapters of one story have in common: they are about the same thing, for the same
+/// request. The session that makes them is not in it, so a story that another session tells again
+/// is still the same one.
+pub fn story(subject: &Subject, request: &str, project: Option<&str>) -> String {
+    crate::effects::short_hash(&serde_json::json!([subject, request, project]).to_string())
 }
 
 /// One line of the list.
@@ -153,11 +205,19 @@ impl Film {
     /// Whether this is `other` made again, so that it takes its place: about the same thing, for the
     /// same request. A topic is words, so it is the same one only in the same project, and one
     /// nobody asked for in words of their own only from the same session: another agent may choose
-    /// the same title. The parts of a longer story are films of their own, and a draft never takes
-    /// the place of a whole film.
+    /// the same title. A draft never takes the place of a whole film.
+    ///
+    /// A chapter takes the place of the same chapter. What an earlier telling had besides, more
+    /// chapters or one film of it all, goes with the last chapter and not before: until then the new
+    /// story may still stay unfinished. One film of it all takes the place of the chapters.
     fn again(&self, other: &Film) -> bool {
-        let part = |film: &Film| film.chapter.as_ref().map(|chapter| chapter.number);
-        let same = self.subject == other.subject && self.request == other.request && self.project == other.project && part(self) == part(other);
+        let part = match (&self.chapter, &other.chapter) {
+            (None, None) => true,
+            (None, Some(old)) => old.group == story(&self.subject, &self.request, self.project.as_deref()),
+            (Some(new), None) => new.is_last(),
+            (Some(new), Some(old)) => new.number == old.number || (new.is_last() && old.number > new.of),
+        };
+        let same = self.subject == other.subject && self.request == other.request && self.project == other.project && part;
         let by_title_alone = self.subject.kind == SubjectKind::Topic && self.request.is_empty();
         same && (!by_title_alone || self.session == other.session) && (!self.draft || other.draft)
     }
@@ -517,13 +577,56 @@ mod tests {
         assert_eq!(films.add(other).unwrap(), []);
         // The same words in another project, and another part of the same story.
         assert_eq!(films.add(Film { id: "three".into(), project: Some("web".into()), ..first.clone() }).unwrap(), []);
-        assert_eq!(films.add(Film { id: "four".into(), chapter: Some(Chapter { group: "g".into(), number: 2 }), ..first.clone() }).unwrap(), []);
+        assert_eq!(films.add(Film { id: "four".into(), chapter: Some(Chapter { group: "g".into(), number: 2, of: 3 }), ..first.clone() }).unwrap(), []);
         // The same again.
         made(&films, "five");
         assert_eq!(films.add(Film { id: "five".into(), ..first.clone() }).unwrap(), [first]);
         assert_eq!(ids(&films, &Filter::default()), ["five", "four", "three", "two"]);
         assert!(!names(&films).iter().any(|name| name.starts_with("one")), "{:?}", names(&films));
         assert!(films.film("five").exists() && films.film("two").exists());
+    }
+
+    /// A story told again takes the place of the one before, chapter by chapter, and what it has no
+    /// chapter for any more goes at its end.
+    #[test]
+    fn a_story_told_again_replaces_its_chapters_and_leaves_none_over() {
+        let root = tempfile::tempdir().unwrap();
+        let films = Films::at(root.path());
+        let whole = film("whole", SubjectKind::Session, "s1");
+        let group = story(&whole.subject, &whole.request, whole.project.as_deref());
+        let chapter = |id: &str, number: u32, of: u32| Film { id: id.into(), chapter: Some(Chapter { group: group.clone(), number, of }), ..whole.clone() };
+        let gone = |film: Film| films.add(film).unwrap().into_iter().map(|film| film.id).collect::<Vec<_>>();
+        films.add(whole.clone()).unwrap();
+        assert_eq!(gone(chapter("a1", 1, 3)), Vec::<String>::new(), "the one film stays until the chapters are all there");
+        assert_eq!(gone(chapter("a2", 2, 3)), Vec::<String>::new());
+        assert_eq!(gone(chapter("a3", 3, 3)), ["whole"]);
+        // One chapter is changed.
+        assert_eq!(gone(chapter("b2", 2, 3)), ["a2"]);
+        // Told again in two.
+        assert_eq!(gone(chapter("c1", 1, 2)), ["a1"]);
+        assert_eq!(gone(chapter("c2", 2, 2)), ["a3", "b2"]);
+        assert_eq!(ids(&films, &Filter::default()), ["c2", "c1"]);
+        // And as one film after all. A story of something else is not touched.
+        films.add(Film { request: "only the tests".into(), chapter: Some(Chapter { group: story(&whole.subject, "only the tests", Some("shop")), number: 1, of: 2 }), ..film("other", SubjectKind::Session, "s1") }).unwrap();
+        assert_eq!(gone(Film { id: "one".into(), ..whole.clone() }), ["c1", "c2"]);
+        assert_eq!(ids(&films, &Filter::default()), ["one", "other"]);
+    }
+
+    #[test]
+    fn a_chapter_is_said_as_one_of_how_many() {
+        let part = Part { number: 2, of: 3 };
+        assert_eq!((Part::parse(" 2/3 "), part.key().as_str(), part.words().as_str()), (Ok(part), "2/3", "chapter 2 of 3"));
+        for wrong in ["2", "0/3", "4/3", "1/1", "1/5", "a/b", ""] {
+            assert_eq!(Part::parse(wrong), Err(format!("--chapter says which chapter of how many, such as 2/3, and a story has 2 to 4 (not {wrong}).")));
+        }
+    }
+
+    /// A list from before a chapter said how many there are.
+    #[test]
+    fn an_older_chapter_still_loads() {
+        let line = serde_json::json!({ "id": "a", "title": "A", "subject": { "kind": "topic", "reference": "t" }, "length": "standard", "seconds": 1.0, "bytes": 2, "chapter": { "group": "g", "number": 2 }, "created": 3 });
+        let chapter = serde_json::from_value::<Film>(line).unwrap().chapter.unwrap();
+        assert!(chapter.of == 0 && !chapter.is_last());
     }
 
     /// Two agents may well choose the same title. One's film is not the other's made again.

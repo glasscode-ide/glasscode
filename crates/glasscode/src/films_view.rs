@@ -1,7 +1,8 @@
 //! The Films page (docs/show-me-how-design.md, 6.2): every film on this computer as a card, newest
 //! first, with the ones being made before them; and the films that are ready (6.7): the strip over
 //! the session a film came from and over the one that made it, the film on the Pull request tab,
-//! and "Film ready".
+//! and "Film ready". The chapters of a walkthrough stand on one card and under one strip, and are
+//! told of once.
 //!
 //! What is shown and what can be done is settled in the core (`glasscode_core::video::shelf`). The
 //! list and the pictures are read in the background ([`Workspace::films_look`]): when the app
@@ -16,7 +17,8 @@ use std::sync::Arc;
 
 use glasscode_core::model::{Session, pr_ref};
 use glasscode_core::ops::job::Job;
-use glasscode_core::video::films::Film;
+use glasscode_core::video::answers;
+use glasscode_core::video::films::{Film, Part};
 use glasscode_core::video::shelf::{self, Deed, Look, Shelved};
 use glasscode_core::video::start::Left;
 use glasscode_core::video::tab::{Stage, Stamp};
@@ -67,9 +69,11 @@ enum Act {
     /// Forget the search and the project.
     ShowAll,
     Cancel(Arc<Job>),
+    /// Show the storyboard that waits for the person: the tab of this film session.
+    Look(String),
     Do(String, Deed),
-    /// The ✕ of a strip.
-    PutAway(String),
+    /// The ✕ of a strip, for the films it speaks of.
+    PutAway(Vec<String>),
 }
 
 pub struct FilmsPage {
@@ -203,7 +207,11 @@ impl Workspace {
 
     /// The films the person sees: none of a project that is switched off, as `video.list` has it.
     fn films_shown(&self) -> impl Iterator<Item = &Shelved> {
-        self.films.list.iter().filter(|shelved| shelved.film.project.as_deref().is_none_or(|project| !self.state.is_hidden(project)))
+        self.films.list.iter().filter(|shelved| self.film_shows(shelved))
+    }
+
+    fn film_shows(&self, shelved: &Shelved) -> bool {
+        shelved.film.project.as_deref().is_none_or(|project| !self.state.is_hidden(project))
     }
 
     // ----- what a click does --------------------------------------------------------------------------
@@ -227,9 +235,10 @@ impl Workspace {
                 self.films.query.update(cx, |query, cx| query.set_text("", cx));
             }
             Act::Cancel(job) => job.cancel(),
+            Act::Look(session) => self.film_tab_of(&session, window, cx),
             Act::Do(film, deed) => self.film_do(&film, deed, window, cx),
-            Act::PutAway(film) => {
-                self.state.film_strips_dismissed.insert(film);
+            Act::PutAway(films) => {
+                self.state.film_strips_dismissed.extend(films);
                 self.save();
             }
         }
@@ -261,7 +270,11 @@ impl Workspace {
             }
             Deed::Delete => {
                 let storyboard = shelf::only_film_of(&self.films.list, id).is_some_and(|maker| self.state.session(maker).is_some());
-                self.modal = Some(crate::dialogs::Modal::ConfirmDeleteFilm { id: id.into(), title: shelved.film.title, there: shelved.path.is_some(), storyboard });
+                let title = match &shelved.film.chapter {
+                    Some(chapter) => format!("{} ({})", shelved.film.title, chapter.part().words()),
+                    None => shelved.film.title,
+                };
+                self.modal = Some(crate::dialogs::Modal::ConfirmDeleteFilm { id: id.into(), title, there: shelved.path.is_some(), storyboard });
             }
         }
     }
@@ -291,20 +304,32 @@ impl Workspace {
     // ----- a film that is ready -----------------------------------------------------------------------
 
     /// A film came out: a notification says so, with Open to play it. When it gives none (the
-    /// person looks at the film's place, or has quiet hours), the window says it for a moment.
-    pub(crate) fn film_is_ready(&mut self, film: &Film, cx: &mut Context<Self>) {
+    /// person looks at the film's place, or has quiet hours), the window says it for a moment. `name`
+    /// is what it is called (`shelf::news`): the chapters of a walkthrough are told of once.
+    pub(crate) fn film_is_ready(&mut self, film: &Film, name: String, cx: &mut Context<Self>) {
         if film.project.as_deref().is_some_and(|project| self.state.is_hidden(project)) {
             return;
         }
         let on_screen = self.film_on_screen(film);
-        if !self.notify_film(&film.id, &film.title, on_screen, cx) {
-            self.show_toast(format!("Film ready: {}", film.title), cx);
+        if !self.notify_film(&film.id, &name, on_screen, cx) {
+            self.show_toast(format!("Film ready: {name}"), cx);
         }
-        // Its session ends the turn next: a popup for that would say the same thing again.
-        let works = |id: &String| self.activity.get(id) == Some(&glasscode_core::agents::AgentActivity::Working);
-        if let Some(maker) = film.film_session.clone().filter(works) {
-            self.films.told.insert(maker);
+        if let Some(maker) = &film.film_session {
+            self.film_told(maker);
         }
+    }
+
+    /// The person was told what `maker` has for them. It ends its turn next: a popup for that would
+    /// say the same thing again.
+    pub(crate) fn film_told(&mut self, maker: &str) {
+        if self.activity.get(maker) == Some(&glasscode_core::agents::AgentActivity::Working) {
+            self.films.told.insert(maker.to_string());
+        }
+    }
+
+    /// What `maker` was to have for them did not come: its turn's end is news again.
+    pub(crate) fn film_not_told(&mut self, maker: &str) {
+        self.films.told.remove(maker);
     }
 
     /// The window shows where the film is: the Films page, a session with its strip, or its tab.
@@ -323,51 +348,29 @@ impl Workspace {
     }
 
     /// "▶ The cache that lied · 1:07 · Play · Show in folder · ✕" over the session the film came
-    /// from and over the one that made it. It is the app's, and no part of what was said there.
+    /// from and over the one that made it. It is the app's, and no part of what was said there. A
+    /// walkthrough has a ▶ for each chapter.
     pub(crate) fn film_strip(&self, session: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let film = &shelf::strip(&self.films.list, session, &self.state.film_strips_dismissed)?.film;
-        let word = |deed: Deed, id: &'static str, cx: &mut Context<Self>| does(small_word(id, deed.label()), Act::Do(film.id.clone(), deed), cx);
-        let away = div()
-            .id("film-strip-away")
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .size(theme::sz(20.))
-            .rounded(theme::sz(5.))
-            .cursor_pointer()
-            .hover(|s| s.bg(theme::tint()))
-            .tooltip(ui::tip("Put it away. The film stays on the Films page."))
-            .child(icons::icon(icons::CLOSE, theme::sz(9.), theme::sz(9.), theme::card_soft_text()));
-        let strip = div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::sz(8.))
-            .px(theme::sz(14.))
-            .py(theme::sz(5.))
-            .border_b_1()
-            .border_color(theme::border())
-            .text_size(theme::sz(11.5))
-            .text_color(theme::card_soft_text())
-            .child(icons::icon(icons::FILM, theme::sz(13.), theme::sz(13.), theme::text_soft()))
-            .child(film_name(film))
-            .child(div().flex_1())
-            .child(word(Deed::Play, "film-strip-play", cx))
-            .child(word(Deed::ShowInFolder, "film-strip-folder", cx))
-            .child(does(away, Act::PutAway(film.id.clone()), cx));
+        let card = shelf::strip(&self.films.list, session, &self.state.film_strips_dismissed)?;
+        let first = &card.first()?.film;
+        let plays: Vec<_> = card.iter().map(|one| does(play_word(&one.film, |label| small_word(SharedString::from(format!("film-strip-play-{}", one.film.id)), label)), Act::Do(one.film.id.clone(), Deed::Play), cx)).collect();
+        let folder = does(small_word("film-strip-folder", Deed::ShowInFolder.label()), Act::Do(first.id.clone(), Deed::ShowInFolder), cx);
+        let away = put_away_button("film-strip-away", "Put it away. The film stays on the Films page.");
+        let strip = strip_line(film_name(&card)).children(plays).child(folder).child(does(away, Act::PutAway(card.iter().map(|one| one.film.id.clone()).collect()), cx));
         Some(strip.into_any_element())
     }
 
     /// The film of a pull request, for the card of its tab. It has no ✕: it is not in the way there,
     /// and it is where the film is found once its strip was put away.
     pub(crate) fn film_of_pull_request(&self, repo: &str, number: u64, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let shelved = shelf::of_pull_request(&self.films.list, &pr_ref(repo, number))?;
-        let film = &shelved.film;
+        let card = shelf::of_pull_request(&self.films.list, &pr_ref(repo, number))?;
+        let film = &card.first()?.film;
         let word = |deed: Deed, id: &'static str, cx: &mut Context<Self>| does(ui::pill(id, deed.label()), Act::Do(film.id.clone(), deed), cx);
-        let small = shelved.small.is_some().then(|| word(Deed::CopySmallPath, "gh-film-small", cx).tooltip(ui::tip("GitHub takes files up to 10 MB in a comment. This copy fits.")));
-        let name = div().flex().items_center().gap(theme::sz(8.)).text_size(theme::sz(12.5)).text_color(theme::muted()).child(icons::icon(icons::FILM, theme::sz(14.), theme::sz(14.), theme::text_soft())).child(film_name(film));
-        let words = div().flex().flex_wrap().gap(theme::sz(6.)).child(word(Deed::Play, "gh-film-play", cx)).child(word(Deed::ShowInFolder, "gh-film-folder", cx)).children(small);
+        let plays: Vec<_> = card.iter().map(|one| does(play_word(&one.film, |label| ui::pill(SharedString::from(format!("gh-film-play-{}", one.film.id)), label)), Act::Do(one.film.id.clone(), Deed::Play), cx)).collect();
+        // Of a walkthrough, the menu of each chapter on the Films page has its own.
+        let small = (card.len() == 1 && card[0].small.is_some()).then(|| word(Deed::CopySmallPath, "gh-film-small", cx).tooltip(ui::tip("GitHub takes files up to 10 MB in a comment. This copy fits.")));
+        let name = div().flex().items_center().gap(theme::sz(8.)).text_size(theme::sz(12.5)).text_color(theme::muted()).child(icons::icon(icons::FILM, theme::sz(14.), theme::sz(14.), theme::text_soft())).child(film_name(&card));
+        let words = div().flex().flex_wrap().gap(theme::sz(6.)).children(plays).child(word(Deed::ShowInFolder, "gh-film-folder", cx)).children(small);
         Some(div().flex().flex_col().gap(theme::sz(8.)).mt_1().pt_2().border_t_1().border_color(theme::border()).child(name).child(words).into_any_element())
     }
 
@@ -391,13 +394,13 @@ impl Workspace {
         } else {
             let today = day::today();
             let mut cards: Vec<AnyElement> = making.iter().filter(|making| look.takes_project(making.project.as_deref()) && look.takes_words(&[&making.title])).enumerate().map(|(i, making)| self.films_making(i, making, cx)).collect();
-            for shelved in self.films_shown() {
-                let film = &shelved.film;
+            for card in shelf::cards(&self.films.list).into_iter().filter(|card| self.film_shows(card[0])) {
+                let film = &card[0].film;
                 let project = film.project.as_deref().and_then(|id| self.state.project(id)).map(|project| project.name.as_str());
                 let session = self.state.session(&film.subject.reference).map(|session| self.session_title(session));
                 let subject = shelf::subject(film, session.as_deref());
-                if look.takes(film, project.unwrap_or_default(), &subject) {
-                    cards.push(self.film_card(shelved, subject, shelf::facts(film, project, today), cx));
+                if look.takes(&card, project.unwrap_or_default(), &subject) {
+                    cards.push(self.film_card(&card, subject, shelf::facts(&card, project, today), cx));
                 }
             }
             if cards.is_empty() {
@@ -507,38 +510,43 @@ impl Workspace {
         Some(InProgress {
             title: shelf::working_title(maker.map(|session| self.session_title(session)).as_deref(), &making.storyboard),
             project: session.map(|session| session.project_id.clone()),
-            stage: Stage::Making(making.progress.clone()),
+            stage: if making.waits.is_some() { Stage::YourTurn } else { Stage::Making(making.progress.clone()) },
+            chapter: making.chapter,
+            maker: maker.map(|session| session.id.clone()),
             job: making.job.clone(),
         })
     }
 
     fn films_making(&self, i: usize, making: &InProgress, cx: &mut Context<Self>) -> AnyElement {
         let project = making.project.as_deref().and_then(|id| self.state.project(id)).map(|project| project.name.clone());
-        let meter = div().flex().w_full().pt(theme::sz(4.)).px(theme::sz(4.)).child(ui::meter(making.stage.meter().unwrap_or(0.), false));
+        // One that waits for the person does not move, and is not stuck: it says whose turn it is.
+        let waits = making.stage == Stage::YourTurn;
+        let words = if waits { "Waits for you to look at the storyboard".to_string() } else { making.stage.words() };
+        let words = match making.chapter {
+            Some(part) => format!("Chapter {} of {} · {words}", part.number, part.of),
+            None => words,
+        };
+        let meter = (!waits).then(|| div().flex().w_full().pt(theme::sz(4.)).px(theme::sz(4.)).child(ui::meter(making.stage.meter().unwrap_or(0.), false)));
+        let look = making.maker.clone().filter(|_| waits).map(|maker| does(ui::primary_button(("films-look", i), "Look at it"), Act::Look(maker), cx));
         card(("films-making", i), blank())
             .child(title_line(&making.title))
-            .child(one_line(making.stage.words()))
+            .child(quiet(words).px(theme::sz(4.)))
             .children(project.map(one_line))
-            .child(meter)
-            .child(foot().child(does(ui::button(("films-cancel", i), "Cancel"), Act::Cancel(making.job.clone()), cx)))
+            .children(meter)
+            .child(foot().children(look).child(does(ui::button(("films-cancel", i), "Cancel"), Act::Cancel(making.job.clone()), cx)))
             .into_any_element()
     }
 
-    /// S9 puts the parts of a walkthrough (`Film::chapter`) on one card: they are to be grouped
-    /// where `render_films` goes through the list, and shown here.
-    fn film_card(&self, shelved: &Shelved, subject: String, facts: String, cx: &mut Context<Self>) -> AnyElement {
+    /// A film, or a walkthrough with its chapters.
+    fn film_card(&self, chapters: &[&Shelved], subject: String, facts: String, cx: &mut Context<Self>) -> AnyElement {
+        if chapters[0].film.chapter.is_some() {
+            return self.film_walkthrough(chapters, subject, facts, cx);
+        }
+        let shelved = chapters[0];
         let film = &shelved.film;
         let id = |part: &str| SharedString::from(format!("film-{part}-{}", film.id));
         let there = shelved.path.is_some();
-        let picture = match self.films.pictures.get(&film.id) {
-            Some((_, image)) if there => frame().child(img(image.clone()).size_full().rounded(theme::sz(7.)).object_fit(ObjectFit::Cover)),
-            _ => blank(),
-        };
-        let picture = match there {
-            true => does(picture.id(id("picture")).cursor_pointer().hover(|s| s.opacity(0.9)), Act::Do(film.id.clone(), Deed::Play), cx).into_any_element(),
-            false => picture.into_any_element(),
-        };
-        let card = card(id("card"), picture).child(title_line(&film.title)).child(one_line(subject)).child(one_line(facts));
+        let card = card(id("card"), self.film_card_picture(shelved, cx)).child(title_line(&film.title)).child(one_line(subject)).child(one_line(facts));
         // An open menu starts at the pointer, where the button's tip would cover its first line.
         let open = matches!(&self.films.menu, Some((Menu::Film(of), _)) if *of == film.id);
         let card = match there {
@@ -553,6 +561,74 @@ impl Workspace {
                 .child(foot().child(does(ui::button(id("delete"), Deed::Delete.label()), Act::Do(film.id.clone(), Deed::Delete), cx))),
         };
         card.into_any_element()
+    }
+
+    /// The picture on a card: a click plays the film.
+    fn film_card_picture(&self, shelved: &Shelved, cx: &mut Context<Self>) -> AnyElement {
+        let film = &shelved.film;
+        let there = shelved.path.is_some();
+        let picture = match self.films.pictures.get(&film.id) {
+            Some((_, image)) if there => frame().child(img(image.clone()).size_full().rounded(theme::sz(7.)).object_fit(ObjectFit::Cover)),
+            _ => blank(),
+        };
+        match there {
+            true => does(picture.id(SharedString::from(format!("film-picture-{}", film.id))).cursor_pointer().hover(|s| s.opacity(0.9)), Act::Do(film.id.clone(), Deed::Play), cx).into_any_element(),
+            false => picture.into_any_element(),
+        }
+    }
+
+    /// A walkthrough: named by its first chapter, with a line for each. What else can be done with a
+    /// chapter is in the menu of its line.
+    fn film_walkthrough(&self, chapters: &[&Shelved], subject: String, facts: String, cx: &mut Context<Self>) -> AnyElement {
+        let first = chapters.iter().find(|one| one.path.is_some()).unwrap_or(&chapters[0]);
+        let lines: Vec<_> = chapters.iter().map(|one| self.film_chapter_line(one, cx)).collect();
+        card(SharedString::from(format!("film-card-{}", first.film.id)), self.film_card_picture(first, cx))
+            .child(title_line(&chapters[0].film.title))
+            .child(one_line(subject))
+            .child(one_line(facts))
+            .child(div().flex().flex_col().pt(theme::sz(4.)).children(lines))
+            .into_any_element()
+    }
+
+    /// "▶ 2. How the cache forgets · 2:41 · …": a click on it plays the chapter.
+    fn film_chapter_line(&self, one: &Shelved, cx: &mut Context<Self>) -> Div {
+        let film = &one.film;
+        let id = |part: &str| SharedString::from(format!("film-chapter-{part}-{}", film.id));
+        let number = film.chapter.as_ref().map(|chapter| chapter.number).unwrap_or_default();
+        let there = one.path.is_some();
+        let color = if there { theme::text() } else { theme::faint() };
+        let title = div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("{number}. {}", film.title));
+        let length = if there { answers::length(film.seconds) } else { "file is gone".into() };
+        let line = div()
+            .id(id("line"))
+            .flex()
+            .flex_1()
+            .min_w_0()
+            .items_center()
+            .gap(theme::sz(6.))
+            .h(theme::sz(26.))
+            .px(theme::sz(4.))
+            .rounded(theme::sz(6.))
+            .text_size(theme::sz(12.))
+            .text_color(color)
+            .child(icons::icon(icons::PLAY, theme::sz(10.), theme::sz(10.), if there { theme::text_soft() } else { theme::faint() }))
+            .child(title)
+            .child(div().flex_none().text_color(theme::card_soft_text()).child(length));
+        let line = if there { does(line.cursor_pointer().hover(|s| s.bg(theme::hover())), Act::Do(film.id.clone(), Deed::Play), cx) } else { line };
+        let open = matches!(&self.films.menu, Some((Menu::Film(of), _)) if *of == film.id);
+        let more = div()
+            .id(id("more"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(theme::sz(24.))
+            .rounded(theme::sz(6.))
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::hover()))
+            .when(!open, |d| d.tooltip(ui::tip("More")))
+            .child(icons::icon(icons::MORE, theme::sz(13.), theme::sz(13.), theme::text_soft()));
+        div().flex().items_center().gap(theme::sz(2.)).child(line).child(does(more, Act::Menu(Menu::Film(film.id.clone())), cx))
     }
 
     /// The list that is open: the projects with films, or what else can be done with a film.
@@ -616,6 +692,9 @@ struct InProgress {
     title: String,
     project: Option<String>,
     stage: Stage,
+    chapter: Option<Part>,
+    /// The film session, when one makes it.
+    maker: Option<String>,
     job: Arc<Job>,
 }
 
@@ -653,14 +732,59 @@ fn foot() -> Div {
     div().flex().flex_1().items_end().gap(theme::sz(6.)).pt(theme::sz(6.)).px(theme::sz(2.)).pb(theme::sz(2.))
 }
 
-/// "The cache that lied · 1:07", cut short where there is no room.
-fn film_name(film: &Film) -> Div {
-    let title = div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(film.title.clone());
-    div().flex().min_w_0().items_center().gap(theme::sz(6.)).child(title).child(div().flex_none().child(format!("· {}", glasscode_core::video::answers::length(film.seconds))))
+/// "The cache that lied · 1:07", and of a walkthrough "· 3 chapters · 8:12". The title is cut short
+/// where there is no room.
+fn film_name(card: &[&Shelved]) -> Div {
+    let title = card.first().map(|one| one.film.title.clone()).unwrap_or_default();
+    let title = div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text()).font_weight(FontWeight::MEDIUM).child(title);
+    let rest = [shelf::chapters(card), Some(answers::length(shelf::seconds(card)))].into_iter().flatten().map(|part| format!("· {part}")).collect::<Vec<_>>().join(" ");
+    div().flex().min_w_0().items_center().gap(theme::sz(6.)).child(title).child(div().flex_none().child(rest))
+}
+
+/// "Play", or of a chapter "▶ 2" with its title in the tip. `button` makes it from the label.
+fn play_word(film: &Film, button: impl FnOnce(String) -> Stateful<Div>) -> Stateful<Div> {
+    match &film.chapter {
+        Some(chapter) => button(format!("▶ {}", chapter.number)).tooltip(ui::tip(format!("Play {}: {}", chapter.part().words(), film.title))),
+        None => button(Deed::Play.label().into()),
+    }
+}
+
+/// A strip over a session: what it says, then room for its words that do something.
+pub(crate) fn strip_line(says: Div) -> Div {
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(theme::sz(8.))
+        .px(theme::sz(14.))
+        .py(theme::sz(5.))
+        .border_b_1()
+        .border_color(theme::border())
+        .text_size(theme::sz(11.5))
+        .text_color(theme::card_soft_text())
+        .child(icons::icon(icons::FILM, theme::sz(13.), theme::sz(13.), theme::text_soft()))
+        .child(says)
+        .child(div().flex_1())
+}
+
+/// The ✕ of a strip.
+pub(crate) fn put_away_button(id: &'static str, tip: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .size(theme::sz(20.))
+        .rounded(theme::sz(5.))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::tint()))
+        .tooltip(ui::tip(tip))
+        .child(icons::icon(icons::CLOSE, theme::sz(9.), theme::sz(9.), theme::card_soft_text()))
 }
 
 /// A quiet word of a strip that does something.
-fn small_word(id: &'static str, label: &'static str) -> Stateful<Div> {
+pub(crate) fn small_word(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
     div()
         .id(id)
         .flex_none()
@@ -672,7 +796,7 @@ fn small_word(id: &'static str, label: &'static str) -> Stateful<Div> {
         .text_color(theme::text())
         .cursor_pointer()
         .hover(|s| s.bg(theme::tint()))
-        .child(label)
+        .child(label.into())
 }
 
 // ----- the hook --------------------------------------------------------------------------------------
@@ -681,9 +805,11 @@ fn small_word(id: &'static str, label: &'static str) -> Stateful<Div> {
 /// states, to look at. Without a state it shows the films there are. The made-up films are written
 /// to `GLASSCODE_HOME` and read as real ones are: without one of its own the hook does nothing.
 ///
-/// The states: `some`, `rendering`, `missing` (the file of the newest is gone), `menu`, `projects`,
+/// The states: `some`, `chapters` (a walkthrough, and one that is unfinished), `rendering`,
+/// `waiting` (a storyboard the person is to look at), `missing` (the file of the newest is gone), `menu`, `projects`,
 /// `nothing` (a search that finds none), `delete`, `last` (the only film of an open session),
-/// `strip` (over the session on screen), `pr` (with `GLASSCODE_DEBUG_RIGHT_TAB=pr:sample`: the film of
+/// `strip` (over the session on screen; `strip-chapters` of a walkthrough), `missed` ("Catch me up",
+/// which goes before it), `pr` (with `GLASSCODE_DEBUG_RIGHT_TAB=pr:sample`: the film of
 /// that pull request), `popup` ("Film ready", by the way a real one takes) and `here` (the same for
 /// the film of the session on screen, which the window says itself while it is in front).
 #[cfg(debug_assertions)]
@@ -692,7 +818,7 @@ mod hook {
 
     use super::*;
     use glasscode_core::model::FilmRef;
-    use glasscode_core::video::films::{Films, Length, Subject, SubjectKind};
+    use glasscode_core::video::films::{Chapter, Films, Length, Subject, SubjectKind};
 
     const MAKER: &str = "film-of-the-films-hook";
 
@@ -705,7 +831,7 @@ mod hook {
             if choice.is_some() || scale.is_some() {
                 self.set_appearance(|a| (a.theme, a.scale) = (choice.unwrap_or(a.theme), scale.unwrap_or(a.scale)), cx);
             }
-            if !matches!(state.as_str(), "strip" | "pr" | "popup" | "here") {
+            if !matches!(state.as_str(), "strip" | "strip-chapters" | "missed" | "pr" | "popup" | "here") {
                 self.show_films(cx);
             }
             if state.is_empty() {
@@ -727,12 +853,12 @@ mod hook {
         fn films_hook_state(&mut self, state: &str, films: Vec<Film>, window: &mut Window, cx: &mut Context<Self>) {
             let Some(newest) = films.last() else { return };
             let at = |x: f32, y: f32| gpui::point(theme::sz(x), theme::sz(y));
-            if matches!(state, "rendering" | "last")
+            if matches!(state, "rendering" | "waiting" | "last")
                 && let Some(about) = self.active_session().cloned()
             {
-                let film = FilmRef { folder: "the-stale-price".into(), subject: newest.subject.clone(), request: String::new(), session: Some(about.id.clone()), length: Length::Standard, voice: None };
+                let film = FilmRef { folder: "the-stale-price".into(), subject: newest.subject.clone(), request: String::new(), session: Some(about.id.clone()), length: Length::Standard, voice: None, storyboard_first: false };
                 self.state.sessions.push(Session { id: MAKER.into(), title: "Show me how: Why the shop showed the old price".into(), agent_session_id: None, film: Some(film), ..about.clone() });
-                if state == "rendering" {
+                if state != "last" {
                     let folder = about.worktree.join(glasscode_core::video::storyboard::FOLDER);
                     for (folder, step, words) in [(folder.join("the-stale-price"), 2, "drawing the film, 41%"), (folder.join("how-orders-are-paid"), 1, "waiting for another film")] {
                         let job = Job::new();
@@ -740,15 +866,19 @@ mod hook {
                         self.video.begin(folder.join("storyboard.json"), None, job);
                     }
                     self.video.making.iter_mut().for_each(|making| making.progress = making.job.progress());
+                    if state == "waiting" {
+                        (self.video.making[0].waits, self.video.making[0].chapter) = (Some(67.), Some(Part { number: 2, of: 3 }));
+                    }
                 }
             }
             match state {
                 "menu" => self.films.menu = Some((Menu::Film(newest.id.clone()), at(520., 380.))),
+                "missed" => self.catch_up_hook(cx),
                 "projects" => self.films.menu = Some((Menu::Projects, at(700., 110.))),
                 "nothing" => self.films.query.update(cx, |query, cx| query.set_text("relay", cx)),
                 "delete" | "last" => self.film_do(&newest.id, Deed::Delete, window, cx),
-                "here" => self.film_is_ready(newest, cx),
-                "popup" => films.iter().filter(|film| film.session.is_none()).next_back().into_iter().for_each(|film| self.film_is_ready(film, cx)),
+                "here" => self.film_is_ready(newest, newest.title.clone(), cx),
+                "popup" => films.iter().filter(|film| film.session.is_none()).next_back().into_iter().for_each(|film| self.film_is_ready(film, film.title.clone(), cx)),
                 _ => {}
             }
             cx.notify();
@@ -785,6 +915,14 @@ mod hook {
         ];
         if state == "last" {
             all.drain(..3);
+        }
+        if state.ends_with("chapters") {
+            let part = |id: &str, title: &str, group: &str, number: u32, of: u32, seconds: f64| Film { chapter: Some(Chapter { group: group.into(), number, of }), session: Some(session.into()), ..film(id, title, SubjectKind::Session, session, 0, seconds) };
+            all.truncate(3);
+            all.push(Film { request: "orders".into(), ..part("orders-1", "What an order goes through", "orders", 1, 3, 201.) });
+            all.push(part("cache-1", "The cache that lied", "cache", 1, 3, 184.));
+            all.push(part("cache-2", "How the cache forgets, and why it did not when it had to", "cache", 2, 3, 161.));
+            all.push(part("cache-3", "Two clocks, one hour apart", "cache", 3, 3, 147.));
         }
         let write = || -> anyhow::Result<()> {
             std::fs::create_dir_all(&films.dir)?;

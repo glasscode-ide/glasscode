@@ -6,7 +6,8 @@
 //! that writes one follows, and [`digest`] is what that agent is told about a session. [`voice`]
 //! says who reads a film, and keeps the key of the narrator that needs one. [`start`] gets a film
 //! session its worktree, its brief and its first prompt. [`tab`] is what the app's tab says of one,
-//! and [`shelf`] what its Films page, its strips and its pull requests do.
+//! and [`shelf`] what its Films page, its strips and its pull requests do. [`first_look`] waits for the
+//! person before a film is recorded, and [`catch_up`] knows what they have not seen of a session.
 //!
 //! The engine is a Node.js program that prints one JSON line per command. Nothing outside this
 //! module knows its flags or its fields, so that it can be replaced.
@@ -14,9 +15,11 @@
 //! Every call starts a process and waits for it: make them from a background task.
 
 pub mod answers;
+pub mod catch_up;
 pub mod digest;
 pub mod engine;
 pub mod films;
+pub mod first_look;
 pub mod guide;
 pub mod make;
 pub mod proc;

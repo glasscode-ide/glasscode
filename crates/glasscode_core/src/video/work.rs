@@ -115,6 +115,17 @@ impl Work {
         }
     }
 
+    /// Say that this is still in use, for a film that waits: [`sweep`] goes by when something was last
+    /// put into a folder.
+    pub fn keep(&self) {
+        for folder in [&self.scratch, &self.take] {
+            let mark = folder.join("in-use");
+            if let Err(error) = std::fs::write(&mark, "").and_then(|()| std::fs::remove_file(&mark)) {
+                log::warn!("films: {} may be cleaned while a film waits: {error}", folder.display());
+            }
+        }
+    }
+
     /// Remove what a stopped engine leaves beside the recordings: `movie-<n>.mp4` and
     /// `mix-<n>.wav`, named by its process. Only for the one render that runs: another's look the
     /// same. The recordings stay: the next try needs them.

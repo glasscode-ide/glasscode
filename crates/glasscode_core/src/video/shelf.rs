@@ -7,8 +7,10 @@
 //!   session and no pull request speaks of one: there is nothing to play.
 //! - **A session speaks of its newest film only.** Once that strip is put away the older films do
 //!   not come after it; a film that is made again has a new id, so it is spoken of again.
+//! - **A walkthrough is one thing.** Its chapters stand on one card, in their order, and it is spoken
+//!   of once, when the last one is there. An unfinished one is in the tab and on the page only.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::answers;
@@ -29,8 +31,53 @@ pub struct Shelved {
 /// Every film on this computer, newest first.
 pub fn read(root: &Path) -> anyhow::Result<Vec<Shelved>> {
     let films = Films::at(root);
-    let there = |path: PathBuf| path.is_file().then_some(path);
-    Ok(films.list(&Filter::default())?.into_iter().map(|film| Shelved { path: there(films.film(&film.id)), small: there(films.small(&film.id)), film }).collect())
+    Ok(films.list(&Filter::default())?.into_iter().map(|film| Shelved::of(&films, film)).collect())
+}
+
+// ----- a walkthrough -----------------------------------------------------------------------------
+
+/// What stands on one card, newest first: a film, or the chapters of a walkthrough in their order. A
+/// walkthrough stands where its newest chapter does.
+pub fn cards(films: &[Shelved]) -> Vec<Vec<&Shelved>> {
+    let mut seen = HashSet::new();
+    films.iter().filter(|one| one.film.chapter.as_ref().is_none_or(|chapter| seen.insert(chapter.group.clone()))).map(|one| told_with(films, one)).collect()
+}
+
+/// The chapters of the story `one` is a part of, in their order; a film that is no chapter is alone.
+fn told_with<'a>(films: &'a [Shelved], one: &'a Shelved) -> Vec<&'a Shelved> {
+    let Some(story) = one.film.chapter.as_ref().map(|chapter| &chapter.group) else { return vec![one] };
+    let mut chapters: Vec<&Shelved> = films.iter().filter(|other| other.film.chapter.as_ref().is_some_and(|chapter| chapter.group == *story)).collect();
+    // A draft of a chapter can stand beside the whole one: the whole one counts.
+    chapters.sort_by_key(|one| (one.film.chapter.as_ref().map(|chapter| chapter.number), one.film.draft));
+    chapters.dedup_by_key(|one| one.film.chapter.as_ref().map(|chapter| chapter.number));
+    chapters
+}
+
+/// Whether nothing of a card is missing: the film is there, or every chapter of the walkthrough is.
+pub fn whole<'a>(card: impl IntoIterator<Item = &'a Shelved>) -> bool {
+    let card: Vec<&Shelved> = card.into_iter().collect();
+    let Some(last) = card.last() else { return false };
+    last.film.chapter.as_ref().is_none_or(|chapter| chapter.of as usize == card.len())
+}
+
+/// What the person hears once `film` was made: which film Open plays, and what it is called. A
+/// chapter is news only when the walkthrough ends with it and has all the others, which are in
+/// `films`; then its first one is played.
+pub fn news(films: &[Shelved], film: &Film) -> Option<(Film, String)> {
+    let Some(chapter) = &film.chapter else { return Some((film.clone(), film.title.clone())) };
+    let card = told_with(films, films.iter().find(|one| one.film.id == film.id)?);
+    (chapter.is_last() && whole(card.iter().copied())).then(|| (card[0].film.clone(), format!("{} · {}", card[0].film.title, chapters(&card).unwrap_or_default())))
+}
+
+/// "3 chapters", or "2 of 3 chapters" while it is unfinished. None for one film.
+pub fn chapters(card: &[&Shelved]) -> Option<String> {
+    let of = card.first()?.film.chapter.as_ref()?.of;
+    Some(if whole(card.iter().copied()) { format!("{of} chapters") } else { format!("{} of {of} chapters", card.len()) })
+}
+
+/// How long all of a card runs, in seconds.
+pub fn seconds(card: &[&Shelved]) -> f64 {
+    card.iter().map(|one| one.film.seconds).sum()
 }
 
 /// The picture of the film `id`, when there is one. `had` is the one the caller shows.
@@ -62,8 +109,10 @@ impl Look<'_> {
     }
 
     /// `project` and `subject` are what the card says of them: what is read there can be looked for.
-    pub fn takes(&self, film: &Film, project: &str, subject: &str) -> bool {
-        self.takes_project(film.project.as_deref()) && self.takes_words(&[&film.title, &film.teaches, &film.request, &film.subject.reference, project, subject])
+    /// Words of any chapter find its walkthrough.
+    pub fn takes(&self, card: &[&Shelved], project: &str, subject: &str) -> bool {
+        let said = card.iter().flat_map(|one| [&one.film.title, &one.film.teaches, &one.film.request, &one.film.subject.reference]).map(String::as_str);
+        card.iter().any(|one| self.takes_project(one.film.project.as_deref())) && self.takes_words(&said.chain([project, subject]).collect::<Vec<_>>())
     }
 }
 
@@ -95,9 +144,10 @@ pub fn subject(film: &Film, session: Option<&str>) -> String {
     about.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-/// "1:07 · shop · Yesterday".
-pub fn facts(film: &Film, project: Option<&str>, today: Day) -> String {
-    let made = day::local(film.created as i64);
+/// "1:07 · shop · Yesterday", and of a walkthrough "3 chapters · 8:12 · shop · Yesterday". It is as
+/// new as its newest chapter.
+pub fn facts(card: &[&Shelved], project: Option<&str>, today: Day) -> String {
+    let made = day::local(card.iter().map(|one| one.film.created).max().unwrap_or_default() as i64);
     let ((year, ..), (this_year, ..)) = (day::to_civil(made), day::to_civil(today));
     let when = match today - made {
         0 => "Today".into(),
@@ -105,7 +155,7 @@ pub fn facts(film: &Film, project: Option<&str>, today: Day) -> String {
         _ if year == this_year => day::short(made),
         _ => format!("{} {year}", day::short(made)),
     };
-    [Some(answers::length(film.seconds)), project.map(str::to_string), Some(when)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+    [chapters(card), Some(answers::length(seconds(card))), project.map(str::to_string), Some(when)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// What can be done with a film.
@@ -136,6 +186,12 @@ impl Deed {
 }
 
 impl Shelved {
+    /// `film` with what the disk has of it.
+    pub(super) fn of(films: &Films, film: Film) -> Shelved {
+        let there = |path: PathBuf| path.is_file().then_some(path);
+        Shelved { path: there(films.film(&film.id)), small: there(films.small(&film.id)), film }
+    }
+
     /// What a card offers, in this order. `session`: one of its sessions is still there.
     pub fn deeds(&self, session: bool) -> Vec<Deed> {
         if self.path.is_none() {
@@ -153,7 +209,8 @@ pub fn session_of(film: &Film, there: impl Fn(&str) -> bool) -> Option<&str> {
 }
 
 /// The film session that has no other film than `id`: with that one goes the storyboard it was
-/// made from (`start::deleted`).
+/// made from (`start::deleted`). The chapters of a walkthrough lie in one folder, so their
+/// storyboards go with the last chapter that is deleted.
 pub fn only_film_of<'a>(films: &'a [Shelved], id: &str) -> Option<&'a str> {
     let maker = films.iter().find(|shelved| shelved.film.id == id)?.film.film_session.as_deref()?;
     let others = films.iter().any(|shelved| shelved.film.id != id && shelved.film.film_session.as_deref() == Some(maker));
@@ -176,16 +233,21 @@ pub const NAMED: &str = "Show me how: ";
 
 // ----- a film that is ready ----------------------------------------------------------------------
 
-/// The film that the strip over `session` speaks of: the newest one it asked for or made, until the
-/// person put it away.
-pub fn strip<'a>(films: &'a [Shelved], session: &str, dismissed: &BTreeSet<String>) -> Option<&'a Shelved> {
+/// What the strip over `session` speaks of: the newest film it asked for or made, or its walkthrough
+/// once that is whole, until the person put it away. A chapter that is made again is news: the
+/// walkthrough is spoken of once more.
+pub fn strip<'a>(films: &'a [Shelved], session: &str, dismissed: &BTreeSet<String>) -> Option<Vec<&'a Shelved>> {
     let of_it = Filter { session: Some(session.into()), ..Filter::default() };
-    films.iter().find(|shelved| shelved.path.is_some() && of_it.takes(&shelved.film)).filter(|shelved| !dismissed.contains(&shelved.film.id))
+    let newest = films.iter().find(|shelved| shelved.path.is_some() && of_it.takes(&shelved.film))?;
+    let card = told_with(films, newest);
+    (whole(card.iter().copied()) && card.iter().all(|one| one.path.is_some()) && !card.iter().all(|one| dismissed.contains(&one.film.id))).then_some(card)
 }
 
-/// The newest film about the pull request `reference` (`owner/name#42`).
-pub fn of_pull_request<'a>(films: &'a [Shelved], reference: &str) -> Option<&'a Shelved> {
-    films.iter().find(|shelved| shelved.path.is_some() && shelved.film.subject.kind == SubjectKind::PullRequest && shelved.film.subject.reference.eq_ignore_ascii_case(reference))
+/// The newest film about the pull request `reference` (`owner/name#42`), or the chapters there are of
+/// its walkthrough.
+pub fn of_pull_request<'a>(films: &'a [Shelved], reference: &str) -> Option<Vec<&'a Shelved>> {
+    let newest = films.iter().find(|shelved| shelved.path.is_some() && shelved.film.subject.kind == SubjectKind::PullRequest && shelved.film.subject.reference.eq_ignore_ascii_case(reference))?;
+    Some(told_with(films, newest).into_iter().filter(|one| one.path.is_some()).collect())
 }
 
 /// Forget the strips of films that are gone; whether there were any. `films` is the whole list as it
@@ -262,17 +324,16 @@ mod tests {
 
     #[test]
     fn the_page_is_searched_by_what_a_card_says() {
-        let mut lied = film("a", "The cache that lied", SubjectKind::Session, "s-1");
-        lied.teaches = "Why an old answer came back".into();
-        let takes = |words: &str, project: Option<&str>| Look { words, project }.takes(&lied, "Shop", "Session “Fix the stale prices”");
+        let lied = shelved(Film { teaches: "Why an old answer came back".into(), ..film("a", "The cache that lied", SubjectKind::Session, "s-1") });
+        let takes = |words: &str, project: Option<&str>| Look { words, project }.takes(&[&lied], "Shop", "Session “Fix the stale prices”");
         assert!(takes("", None) && takes("  ", Some("p-shop")) && takes("CACHE", None));
         assert!(takes("lied shop", None), "words from the title and from the project's name");
         assert!(takes("stale", None) && takes("old answer", None));
         assert!(!takes("cache relay", None), "each word counts");
         assert!(!takes("", Some("p-relay")) && !takes("cache", Some("p-relay")));
         // One that belongs to no project is only among all of them.
-        let topic = Film { project: None, ..lied.clone() };
-        assert!(Look::default().takes(&topic, "", "") && !Look { project: Some("p-shop"), words: "" }.takes(&topic, "", ""));
+        let topic = shelved(Film { project: None, ..lied.film.clone() });
+        assert!(Look::default().takes(&[&topic], "", "") && !Look { project: Some("p-shop"), words: "" }.takes(&[&topic], "", ""));
     }
 
     #[test]
@@ -292,12 +353,12 @@ mod tests {
         let titled = Film { teaches: "Two clocks disagree.".into(), ..film("a", "A", SubjectKind::Topic, "A") };
         assert_eq!(subject(&titled, None), "Two clocks disagree.", "not its title twice");
 
-        let lied = film("a", "A", SubjectKind::Topic, "A");
-        let made = day::local(lied.created as i64);
-        assert_eq!(facts(&lied, Some("shop"), made), "1:07 · shop · Today");
-        assert_eq!(facts(&lied, None, made + 1), "1:07 · Yesterday");
-        assert_eq!(facts(&lied, None, made + 5), format!("1:07 · {}", day::short(made)));
-        assert_eq!(facts(&lied, None, made + 400), format!("1:07 · {} 2026", day::short(made)));
+        let lied = shelved(film("a", "A", SubjectKind::Topic, "A"));
+        let made = day::local(lied.film.created as i64);
+        assert_eq!(facts(&[&lied], Some("shop"), made), "1:07 · shop · Today");
+        assert_eq!(facts(&[&lied], None, made + 1), "1:07 · Yesterday");
+        assert_eq!(facts(&[&lied], None, made + 5), format!("1:07 · {}", day::short(made)));
+        assert_eq!(facts(&[&lied], None, made + 400), format!("1:07 · {} 2026", day::short(made)));
     }
 
     #[test]
@@ -323,6 +384,61 @@ mod tests {
         let films = [by("d", None), by("c", Some("film-2")), by("b", Some("film-1")), by("a", Some("film-1"))];
         assert_eq!(only_film_of(&films, "c"), Some("film-2"));
         assert_eq!((only_film_of(&films, "a"), only_film_of(&films, "d"), only_film_of(&films, "x")), (None, None, None));
+        // The storyboards of a walkthrough lie together: they go with its last chapter.
+        let part = |id: &str, number: u32| Shelved { film: Film { film_session: Some("film-3".into()), ..chapter(id, "g", number, 2) }, ..shelved(chapter(id, "g", number, 2)) };
+        assert_eq!(only_film_of(&[part("two", 2), part("one", 1)], "one"), None);
+        assert_eq!(only_film_of(&[part("two", 2)], "two"), Some("film-3"));
+    }
+
+    fn chapter(id: &str, story: &str, number: u32, of: u32) -> Film {
+        Film { chapter: Some(crate::video::films::Chapter { group: story.into(), number, of }), session: Some("s-1".into()), film_session: Some("film-1".into()), ..film(id, id, SubjectKind::Session, "s-1") }
+    }
+
+    fn ids(card: &[&Shelved]) -> Vec<String> {
+        card.iter().map(|one| one.film.id.clone()).collect()
+    }
+
+    /// The list is newest first and a chapter can be made again at any time: a card has them in their
+    /// order all the same.
+    #[test]
+    fn chapters_stand_on_one_card_in_their_order() {
+        let films = [shelved(chapter("a2", "a", 2, 3)), shelved(film("one", "One", SubjectKind::Topic, "t")), shelved(chapter("b1", "b", 1, 2)), shelved(chapter("a3", "a", 3, 3)), shelved(chapter("a1", "a", 1, 3))];
+        let cards = cards(&films);
+        assert_eq!(cards.iter().map(|card| ids(card)).collect::<Vec<_>>(), [vec!["a1", "a2", "a3"], vec!["one"], vec!["b1"]]);
+        assert_eq!(cards.iter().map(|card| chapters(card)).collect::<Vec<_>>(), [Some("3 chapters".into()), None, Some("1 of 2 chapters".into())]);
+        assert_eq!(cards.iter().map(|card| whole(card.iter().copied())).collect::<Vec<_>>(), [true, true, false]);
+        let made = day::local(1_790_000_000);
+        assert_eq!(facts(&cards[0], Some("shop"), made), "3 chapters · 3:21 · shop · Today");
+        assert_eq!(facts(&cards[1], None, made), "1:07 · Today");
+        // Words of any chapter find the card.
+        assert!(Look { words: "a3 stale", project: Some("p-shop") }.takes(&cards[0], "Shop", "Session “Fix the stale prices”"));
+        assert!(!Look { words: "one", project: None }.takes(&cards[0], "Shop", ""));
+        // A draft made after the whole chapter does not stand in its place.
+        let films = [shelved(Film { draft: true, ..chapter("d1", "a", 1, 2) }), shelved(chapter("w1", "a", 1, 2))];
+        assert_eq!(ids(&super::cards(&films)[0]), ["w1"]);
+    }
+
+    /// Four chapters are one piece of news: the last one, when the others are there.
+    #[test]
+    fn a_walkthrough_is_spoken_of_once_and_whole() {
+        let last = chapter("c3", "a", 3, 3);
+        let two = vec![shelved(chapter("c2", "a", 2, 3)), shelved(chapter("c1", "a", 1, 3))];
+        assert!(news(&two, &two[0].film).is_none() && strip(&two, "s-1", &BTreeSet::new()).is_none());
+        let mut all = two.clone();
+        all.insert(0, shelved(last.clone()));
+        assert_eq!(news(&all, &last).map(|(film, name)| (film.id, name)), Some(("c1".into(), "c1 · 3 chapters".into())));
+        assert_eq!(strip(&all, "film-1", &BTreeSet::new()).map(|card| ids(&card)).unwrap(), ["c1", "c2", "c3"]);
+        // Without one in the middle it is not whole, whichever came last.
+        let holed = vec![shelved(last.clone()), shelved(chapter("c1", "a", 1, 3))];
+        assert!(news(&holed, &last).is_none() && strip(&holed, "s-1", &BTreeSet::new()).is_none());
+        // Put away as a whole; a chapter that is made again is news.
+        let mut dismissed: BTreeSet<String> = ["c1", "c2", "c3"].map(String::from).into();
+        assert!(strip(&all, "s-1", &dismissed).is_none());
+        all[1] = shelved(chapter("c2b", "a", 2, 3));
+        assert!(strip(&all, "s-1", &dismissed).is_some() && news(&all, &all[1].film).is_none());
+        assert!(forget_gone(&mut dismissed, &all) && dismissed.len() == 2);
+        // One film is announced as it always was.
+        assert_eq!(news(&[], &film("x", "The cache", SubjectKind::Topic, "x")).map(|(film, name)| (film.id, name)), Some(("x".into(), "The cache".into())));
     }
 
     /// The newest film of a session is spoken of once, in the session it is about and in the one that
@@ -332,7 +448,7 @@ mod tests {
         let of = |id: &str, session: &str, maker: &str| shelved(Film { session: Some(session.into()), film_session: Some(maker.into()), ..film(id, id, SubjectKind::Session, session) });
         let mut films = vec![of("c", "s-2", "film-3"), of("b", "s-1", "film-2"), of("a", "s-1", "film-1")];
         let mut dismissed = BTreeSet::new();
-        let shows = |films: &[Shelved], session: &str, dismissed: &BTreeSet<String>| strip(films, session, dismissed).map(|shelved| shelved.film.id.clone());
+        let shows = |films: &[Shelved], session: &str, dismissed: &BTreeSet<String>| strip(films, session, dismissed).map(|card| card[0].film.id.clone());
         assert_eq!(shows(&films, "s-1", &dismissed).as_deref(), Some("b"));
         assert_eq!(shows(&films, "film-2", &dismissed).as_deref(), Some("b"));
         assert_eq!(shows(&films, "film-1", &dismissed).as_deref(), Some("a"));
@@ -362,7 +478,7 @@ mod tests {
             shelved(film("b", "B", SubjectKind::PullRequest, "Acme/App#42")),
             shelved(film("a", "A", SubjectKind::PullRequest, "acme/app#42")),
         ];
-        let of = |films: &[Shelved], reference: &str| of_pull_request(films, reference).map(|shelved| shelved.film.id.clone());
+        let of = |films: &[Shelved], reference: &str| of_pull_request(films, reference).map(|card| card[0].film.id.clone());
         assert_eq!(of(&films, "acme/app#42").as_deref(), Some("b"));
         assert_eq!(of(&films, "acme/app#7"), None);
         films[2].path = None;

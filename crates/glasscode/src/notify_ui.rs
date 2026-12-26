@@ -124,6 +124,8 @@ enum About {
     Manager(SharedString),
     /// A film that is ready, by its id: Open plays it. `on_screen`: the window shows it already.
     Film { id: String, on_screen: bool },
+    /// A storyboard that waits for the person, by its film session: Open shows it in the tab.
+    Storyboard { session: String, on_screen: bool },
 }
 
 pub struct Popup {
@@ -167,6 +169,7 @@ impl Popup {
                     About::Manager(_) => ws.show_manager(main_window, cx),
                     About::Ticket(key) => ws.open_ticket(key, cx),
                     About::Film { id, .. } => ws.film_play(&id, main_window, cx),
+                    About::Storyboard { session, .. } => ws.film_tab_of(&session, main_window, cx),
                     About::Session => ws.open_session(&id, main_window, cx),
                 });
             });
@@ -223,7 +226,7 @@ impl Render for Popup {
         let mark = match &self.about {
             About::Manager(initials) => div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials.clone()),
             About::Ticket(_) => square(crate::icons::TICKETS),
-            About::Film { .. } => square(crate::icons::FILM),
+            About::Film { .. } | About::Storyboard { .. } => square(crate::icons::FILM),
             About::Session => crate::sidebar::agent_icon(self.agent, 28., true),
         };
         let actions = div()
@@ -349,6 +352,13 @@ impl Workspace {
         self.notify(&format!("film:{id}"), About::Film { id: id.into(), on_screen }, AgentKind::Claude, "Film ready".into(), title.into(), false, None, false, cx)
     }
 
+    /// A storyboard waits for the person: Open shows it. `number` is the render that waits: the next
+    /// storyboard of the same session is told of again.
+    pub(crate) fn notify_storyboard(&mut self, session: &str, number: u64, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
+        let about = About::Storyboard { session: session.into(), on_screen };
+        self.notify(&format!("storyboard:{session}:{number}"), about, AgentKind::Claude, "Storyboard ready".into(), format!("{title}. Look at it before it is recorded."), false, None, false, cx)
+    }
+
     /// Whether it is on the screen, or soon will be.
     #[allow(clippy::too_many_arguments)]
     fn notify(&mut self, session_id: &str, about: About, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, urgent: bool, cx: &mut Context<Self>) -> bool {
@@ -369,7 +379,7 @@ impl Workspace {
                 Severity::Notice
             };
             let on_screen = match &about {
-                About::Film { on_screen, .. } => *on_screen,
+                About::Film { on_screen, .. } | About::Storyboard { on_screen, .. } => *on_screen,
                 _ => self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id),
             };
             let watching = self.window_active && on_screen;

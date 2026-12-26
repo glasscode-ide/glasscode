@@ -15,6 +15,7 @@
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -45,7 +46,12 @@ pub struct Job {
     progress: Mutex<Option<Progress>>,
     /// The steps that ran, in order: what a stop's reply says was done.
     done: Mutex<Vec<String>>,
+    /// When somebody last asked how far it is.
+    asked: Mutex<Option<Instant>>,
 }
+
+/// Who follows an op asks every second: after this long without a question nobody does.
+const FOLLOWED: Duration = Duration::from_secs(5);
 
 /// Why a step did not run: its caller asked the op to stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +93,18 @@ impl Job {
 
     pub fn progress(&self) -> Option<Progress> {
         self.progress.lock().ok().and_then(|p| p.clone())
+    }
+
+    /// Somebody asks how far it is.
+    pub fn ask(&self) {
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = Some(Instant::now());
+        }
+    }
+
+    /// Whether somebody follows it now, and so hears its answer as it comes.
+    pub fn followed(&self) -> bool {
+        self.asked.lock().is_ok_and(|asked| asked.is_some_and(|at| at.elapsed() < FOLLOWED))
     }
 
     /// A step ran (what a later stop says was done).

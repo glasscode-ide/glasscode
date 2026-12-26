@@ -2587,6 +2587,7 @@ mod tests {
             worktrees_elsewhere,
             film_defaults,
             film_strips_dismissed,
+            last_shown,
         } = State::default();
         let FilmDefaults { voice, narrator, length, captions_off, music_off, storyboard_first } = film_defaults;
         let Prefs {
@@ -2713,6 +2714,10 @@ mod tests {
             (
                 "State.film_strips_dismissed",
                 not(film_strips_dismissed, "the films whose strip over a session the person put away, there"),
+            ),
+            (
+                "State.last_shown",
+                not(last_shown, "when each session was last on the screen, noted as the person looks at them"),
             ),
             (
                 "State.hidden_projects",

@@ -837,7 +837,7 @@ mod tests {
         let set = Set::new();
         let mut maker = session("s-film", &set.shop());
         assert_eq!(Left::of(&maker), None);
-        maker.film = Some(FilmRef { folder: "a-video".into(), subject: Subject { kind: SubjectKind::Topic, reference: "the cache".into() }, request: String::new(), session: None, length: Length::Quick, voice: None });
+        maker.film = Some(FilmRef { folder: "a-video".into(), subject: Subject { kind: SubjectKind::Topic, reference: "the cache".into() }, request: String::new(), session: None, length: Length::Quick, voice: None, storyboard_first: false });
         let left = Left::of(&maker).unwrap();
         assert_eq!(left.folder, set.shop().join(".show-me-how").join("a-video"));
         std::fs::create_dir_all(&left.folder).unwrap();
@@ -901,13 +901,13 @@ mod tests {
         assert_eq!(set.git(&["status", "--porcelain"]), "");
 
         let mut film_session = session("s-film", &ready.worktree);
-        film_session.film = Some(FilmRef { folder: ready.folder.clone(), subject: ready.subject.clone(), request: "the retry".into(), session: Some(maker.id.clone()), length: Length::Standard, voice: None });
+        film_session.film = Some(FilmRef { folder: ready.folder.clone(), subject: ready.subject.clone(), request: "the retry".into(), session: Some(maker.id.clone()), length: Length::Standard, voice: None, storyboard_first: false });
         let left = Left::of(&film_session).unwrap();
         let storyboard = left.folder.join(STORYBOARD);
         std::fs::copy(set.root().join("show-me-how/engine/skills/video/references/example.storyboard.json"), &storyboard).unwrap();
         let about = About { subject: Some(ready.subject.clone()), request: "the retry".into(), session: Some(maker.id), film_session: Some("s-film".into()), length: Some(Length::Standard), ..About::default() };
         let source = make::Source { worktree: ready.worktree.clone(), storyboard, look: Some(ready.worktree.clone()) };
-        let made = make::render(&make::Order { root: set.root(), env: env.clone(), source, draft: true, tts: Tts::System, about }, &job).unwrap();
+        let made = make::render(&make::Order { root: set.root(), env: env.clone(), source, draft: true, tts: Tts::System, about, first_look: None }, &job).unwrap();
         eprintln!("{made:?}");
         assert_eq!((made.film.voice.as_str(), made.film.film_session.as_deref()), ("system", Some("s-film")));
         let own = work::folder(&set.root(), &left.worktree, &left.folder);

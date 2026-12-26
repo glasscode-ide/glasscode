@@ -3,6 +3,7 @@ mod auto_review;
 mod backdrop;
 mod brain_host;
 mod capabilities;
+mod catch_up_ui;
 mod browser_ui;
 mod center;
 mod chat_select;

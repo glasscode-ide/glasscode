@@ -231,6 +231,8 @@ pub struct Workspace {
     pub(crate) rename_skip: HashSet<PathBuf>,
     /// The window is in front (no notification for the session on screen).
     pub window_active: bool,
+    /// Which session the person looks at, and what they missed of it (`catch_up_ui`).
+    pub(crate) visits: glasscode_core::video::catch_up::Visits,
     /// Notifications on screen, by session.
     pub popups: Vec<(String, gpui::AnyWindowHandle)>,
     /// Notifications that wait their turn: one goes on the screen at a time (`notify_ui.rs`).
@@ -393,6 +395,7 @@ impl Workspace {
             titles_running: false,
             rename_skip: HashSet::new(),
             window_active: window.is_window_active(),
+            visits: Default::default(),
             popups: Vec::new(),
             popup_queue: Default::default(),
             popup_shown: None,
@@ -449,8 +452,11 @@ impl Workspace {
                     this.dismiss_popups_for(&id, cx);
                 }
             }
+            this.visit_look(cx);
         })
         .detach();
+        // Whatever puts another session on the screen says so to the window, or it would not show.
+        cx.observe_self(Self::visit_look).detach();
         // Sessions start as their project's GitHub account (from the first one on).
         this.configure_github(cx);
         this.github_accounts_refresh(cx);
@@ -487,6 +493,7 @@ impl Workspace {
         this.keep_subscription(wake);
         // However the app quits (menu, Dock, last window), a waiting update goes in place.
         cx.on_app_quit(|this: &mut Workspace, cx| {
+            this.visits_end();
             this.journal_quit();
             this.update_on_quit();
             // A quit that could not ask (U20) leaves a copy of each unsaved editor's text.

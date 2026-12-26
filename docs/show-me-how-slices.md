@@ -221,7 +221,7 @@ Status: done. Core 1330 passed, app 410, CLI 8, none failed. With the stand-in f
 
 ## S9. The three extras
 
-Status: not started
+Status: done. Core 1351 passed, app 412, CLI 8, none failed. With the stand-in for `claude` of S7 (no model), the real engine and this computer's voice, all three went all the way on Windows: the strip over a session with turns from the days before and the film it started; a storyboard that waited, was changed twice (as the op's answer, and as a message once the turn was over), was recorded and was stopped; and a walkthrough of three chapters in the tab, on the Films page, in the strip and in its one toast. The turns in that journal were made up. The states were looked at in the dark theme, and the strip, the tab and the Films page also in light in a narrow window. Not checked: no real agent has read the new parts of the guide, so none has ended its turn at a waiting storyboard or judged when to split a walkthrough; no chapter was near 300 seconds; Gemini has read nothing; an app closed while a storyboard waits. Not compiled for macOS.
 
 **Design:** D6.9.
 

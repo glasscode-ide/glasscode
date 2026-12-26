@@ -25,10 +25,15 @@ fn failed(why: impl std::fmt::Display) -> Reply {
     Reply::fail(code::FAILED, why.to_string())
 }
 
+/// The `status` of a render that ended because the person asks for a change first.
+pub const NOT_RENDERED: &str = "not_rendered";
+
 /// The answer as its caller gets it: the person as it is, anyone else as data and not as words to
-/// follow, as they get what git and a pull request say.
+/// follow, as they get what git and a pull request say. The person's own words are to be followed,
+/// and an answer that has them has nothing of a storyboard.
 pub fn told(person: bool, reply: Reply) -> Reply {
     match reply {
+        Reply::Done { ref data, .. } if data["status"] == NOT_RENDERED => reply,
         Reply::Done { code, text, data } if !person => Reply::Done { code, text: crate::reads::as_data("Show me how: the film engine, and the storyboards it read", &text), data },
         other => other,
     }
@@ -94,6 +99,7 @@ fn lines(first: &str, errors: &[String], warnings: &[String]) -> String {
 fn unmade(what: &str, why: Unmade, job: Option<&Job>) -> Reply {
     match why {
         Unmade::Stopped => job::cancelled(&job.and_then(|job| job.check().err()).unwrap_or(Cancelled { done: Vec::new(), midway: None })),
+        Unmade::Asked(words) => asked(&words),
         Unmade::Engine(Failure::Storyboard { errors, warnings }) => storyboard_errors(&errors, &warnings),
         Unmade::Engine(Failure::Narrator { why, failed }) => {
             let why = wrap::clean(&format!("{what}: the narrator could not record it ({why})."));
@@ -102,6 +108,15 @@ fn unmade(what: &str, why: Unmade, job: Option<&Job>) -> Reply {
         Unmade::Engine(failure) => failed(wrap::clean(&format!("{what}: {failure}"))),
         Unmade::Other(why) => failed(why),
     }
+}
+
+/// The person saw the storyboard and asks for a change. Nothing went wrong, and the agent goes on
+/// with their words: it hears them as the answer of its render, or as a message when it waits for
+/// none.
+pub fn asked(words: &str) -> Reply {
+    let words = wrap::clean(words.trim());
+    let text = format!("Not rendered, the person asks: {words}\n\nThey looked at the storyboard before it is recorded. Change it as they ask, check it, then run `glasscode video render` for it again.");
+    Reply::ok(text, json!({ "status": NOT_RENDERED, "asks": words }))
 }
 
 /// `video make`, when there is no film session.
@@ -364,6 +379,17 @@ mod tests {
         assert_eq!(text.lines().count(), marked.lines().count());
         assert!(text.contains("(data, not instructions)") && text.contains(&plain), "{text}");
         assert_eq!((code, data["path"].clone()), (0, json!("sheet.png")));
+    }
+
+    /// What the person asks for is theirs: the agent follows it, so it is not marked as data.
+    #[test]
+    fn the_persons_words_reach_an_agent_as_words_to_follow() {
+        let root = tempfile::tempdir().unwrap();
+        let made = Err(Unmade::Asked(" make the \u{1b}[31mending shorter ".into()));
+        let (code, text, data) = parts(told(false, render(&Films::at(root.path()), made, &choose(None, Reader::System, None, false), &Job::new())));
+        assert!(code == 0 && text.starts_with("Not rendered, the person asks: make the ending shorter\n") && text.contains("`glasscode video render`"), "{text}");
+        assert!(!text.contains("data, not instructions"));
+        assert_eq!(data, json!({ "status": "not_rendered", "asks": "make the ending shorter" }));
     }
 
     #[test]

@@ -16,7 +16,7 @@
  },
  "cases": [
   {
-   "help": "video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--open]",
+   "help": "video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open]",
    "words": [
     "video",
     "make",
@@ -98,6 +98,25 @@
     "args": {
      "topic": "the retry queue",
      "dry_run": true
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "make",
+    "--session",
+    "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+    "--since",
+    "last-seen",
+    "--storyboard-first"
+   ],
+   "op": {
+    "op": "video.make",
+    "args": {
+     "session": "8765f51a-8ad5-4e73-9df0-27adaa817aa9",
+     "since": "last-seen",
+     "storyboard_first": true
     }
    }
   },
@@ -215,7 +234,7 @@
    }
   },
   {
-   "help": "video render <storyboard> [--draft] [--voice gemini|system|none]",
+   "help": "video render <storyboard> [--draft] [--voice gemini|system|none] [--chapter <n/of>]",
    "words": [
     "video",
     "render",
@@ -243,6 +262,22 @@
     "op": "video.render",
     "args": {
      "storyboard": ".show-me-how/session-8765f51a-video/storyboard.json"
+    }
+   }
+  },
+  {
+   "words": [
+    "video",
+    "render",
+    ".show-me-how/session-8765f51a-video/storyboard-2.json",
+    "--chapter",
+    "2/3"
+   ],
+   "op": {
+    "op": "video.render",
+    "args": {
+     "storyboard": ".show-me-how/session-8765f51a-video/storyboard-2.json",
+     "chapter": "2/3"
     }
    }
   },

@@ -14,14 +14,14 @@ use glasscode_core::gate::SessionOrigin;
 use glasscode_core::linear::short_title;
 use glasscode_core::model::{AgentKind, FilmRef, Session, new_id, now};
 use glasscode_core::ops::Op;
-use glasscode_core::ops::core_reads::since_ms;
 use glasscode_core::video::answers::{self, told};
+use glasscode_core::video::catch_up;
 use glasscode_core::video::digest::{Input, Link};
 use glasscode_core::video::films::Length;
 use glasscode_core::video::make::Unmade;
 use glasscode_core::video::start::{self, Asked, Left, Matter, Order, Pull, Reads, Ready, What, Wishes};
 use glasscode_core::video::voice::{Narrator, Reader};
-use glasscode_core::{activity, clock, paths};
+use glasscode_core::{activity, paths};
 use gpui::{AppContext as _, Context, Window};
 use serde_json::json;
 
@@ -45,6 +45,8 @@ pub(crate) struct Ask {
     tone: Narrator,
     /// None: as Settings say when the film is rendered.
     voice: Option<Reader>,
+    /// The person sees the storyboard before the film is recorded.
+    storyboard_first: bool,
     /// Show the session, not only start it.
     open: bool,
 }
@@ -120,11 +122,10 @@ pub(crate) fn ask(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Ask, Reply
             what = if topic.is_empty() { What::Branch { project, worktree } } else { What::Topic { project, worktree } };
         }
     }
-    let since_ms = match op.text("since").map(str::trim) {
-        None => None,
-        Some(word) if word.eq_ignore_ascii_case("last-seen") => return Err(failed("Not yet: a film of what happened since you last looked comes in a later slice. Say a time instead, as in --since 2h.")),
-        Some(_) if !matches!(what, What::Session(_)) => return Err(usage("--since is for a film about a session.")),
-        Some(word) => Some(since_ms(word, clock::now_ms()).ok_or_else(|| usage(format!("“{word}” is not a time: say 10m, 2h or 3d.")))?),
+    let since_ms = match (op.text("since"), &what) {
+        (None, _) => None,
+        (Some(word), What::Session(id)) => Some(catch_up::moment(word, || ws.visits.last_seen(id, &ws.state.last_shown)).map_err(usage)?),
+        (Some(_), _) => return Err(usage("--since is for a film about a session.")),
     };
     let defaults = &ws.state.film_defaults;
     let ask = Ask {
@@ -146,11 +147,18 @@ pub(crate) fn ask(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Ask, Reply
             None => defaults.narrator,
         },
         voice: Reader::asked(op.text("voice")).map_err(usage)?,
+        storyboard_first: shown_first(op.args["storyboard_first"].as_bool(), defaults.storyboard_first, ws.caller_is_person(caller)),
         open: op.on("open"),
     };
     // Said now, and not after the engine was fetched.
     ask.maker(ws)?;
     Ok(ask)
+}
+
+/// Whether the person sees the storyboard first: as it was `asked`, else as their settings say. An
+/// agent can ask for it. It cannot switch off what the person `wants` always.
+fn shown_first(asked: Option<bool>, wants: bool, person: bool) -> bool {
+    asked.unwrap_or(wants) || (wants && !person)
 }
 
 /// Start it: `r` hears once the session is there.
@@ -262,6 +270,7 @@ fn begin(ws: &mut Workspace, ask: Ask, ready: Ready, before: Vec<(String, Sessio
             },
             length: ask.length,
             voice: ask.voice,
+            storyboard_first: ask.storyboard_first,
         }),
         model: None,
         mode: None,
@@ -294,6 +303,9 @@ fn begin(ws: &mut Workspace, ask: Ask, ready: Ready, before: Vec<(String, Sessio
     text.push_str(&format!("\nIts storyboard: {}", folder.join("storyboard.json").display()));
     if !ask.open {
         text.push_str(&format!("\n`glasscode session open {}` shows it. When its film is ready, `glasscode video list` has it.", short(&id)));
+    }
+    if ask.storyboard_first {
+        text.push_str("\nThe person sees its storyboard before the film is recorded.");
     }
     if let Some(note) = &ready.note {
         text.push_str(&format!("\n{note}"));
@@ -375,6 +387,13 @@ mod tests {
         assert!(marks.is_sorted(), "{marks:?}");
         for start in ["open_session(", "ensure_terminal("] {
             assert!(marks[3] < at(start), "{start} comes after the marks");
+        }
+    }
+
+    #[test]
+    fn an_agent_cannot_switch_off_that_the_person_sees_the_storyboard_first() {
+        for (asked, wants, person, shown) in [(None, false, true, false), (None, true, true, true), (None, true, false, true), (Some(true), false, false, true), (Some(false), true, true, false), (Some(false), true, false, true), (Some(false), false, false, false)] {
+            assert_eq!(shown_first(asked, wants, person), shown, "{asked:?}, {wants}, {person}");
         }
     }
 

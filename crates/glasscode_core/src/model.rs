@@ -175,6 +175,9 @@ pub struct FilmRef {
     /// The voice asked for by name; None: the default of Settings when the film is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<crate::video::voice::Reader>,
+    /// The person sees the storyboard before the film is recorded.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub storyboard_first: bool,
 }
 
 impl Session {
@@ -293,6 +296,10 @@ pub struct State {
     /// The films whose strip over their session the person put away, by id (`video::shelf`).
     #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub film_strips_dismissed: std::collections::BTreeSet<String>,
+    /// When each session was last on the screen, by its id, in milliseconds since 1970
+    /// (`video::catch_up`).
+    #[serde(default, deserialize_with = "lenient", skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub last_shown: std::collections::BTreeMap<String, u64>,
     /// What agents may do with the `glasscode` command (Settings › Permissions).
     #[serde(default, deserialize_with = "lenient")]
     pub agents: crate::control::AgentSettings,
@@ -801,10 +808,25 @@ mod pr_link_tests {
                 session: about.map(str::to_string),
                 length: Length::Quick,
                 voice,
+                storyboard_first: voice.is_some(),
             });
             let back: State = serde_json::from_str(&serde_json::to_string(&State { sessions: vec![session.clone()], ..State::default() }).unwrap()).unwrap();
             assert_eq!(back.sessions[0].film, session.film);
         }
+        // One that was started before it could be asked for.
+        let older: FilmRef = serde_json::from_value(serde_json::json!({ "folder": "a-video", "subject": { "kind": "topic", "reference": "t" }, "length": "quick" })).unwrap();
+        assert!(!older.storyboard_first);
+    }
+
+    /// A state from before has no such moments, and a damaged one does not keep it from loading.
+    #[test]
+    fn when_a_session_was_last_shown_survives_save_and_load() {
+        assert!(serde_json::from_str::<State>("{}").unwrap().last_shown.is_empty());
+        let state = State { last_shown: [("s1".to_string(), 1_798_102_800_000)].into(), ..State::default() };
+        let text = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<State>(&text).unwrap().last_shown, state.last_shown);
+        assert!(serde_json::from_str::<State>(r#"{"last_shown":["s1"]}"#).unwrap().last_shown.is_empty());
+        assert!(!serde_json::to_string(&State::default()).unwrap().contains("last_shown"));
     }
 }
 

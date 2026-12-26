@@ -125,14 +125,15 @@ Each command of `scripts/video.mjs` prints one JSON line (`catalog` prints text)
 ```
 
 - A new kind of centre tab, `CenterTab::Video`, modelled on the file tab. One per worktree; opening it again brings it to the front. It stands beside the sessions of its worktree. A worktree without a session shows it alone in the centre, and the sidebar and the right panel stay on the session that was there.
-- **Explain.** "This session" is the session the tab was opened from; it is hidden when the tab was opened from a worktree without one, where "This branch" takes its place. "This pull request" shows when the worktree has one. "A topic" is always there. The text field is optional for a session or a pull request, and narrows the film when filled. A session that is a plain shell has no agent to explain, so its film is about the branch.
+- **Explain.** "What I missed (5 turns)" stands beside it while there is something to catch up with (6.9). "This session" is the session the tab was opened from; it is hidden when the tab was opened from a worktree without one, where "This branch" takes its place. "This pull request" shows when the worktree has one. "A topic" is always there. The text field is optional for a session or a pull request, and narrows the film when filled. A session that is a plain shell has no agent to explain, so its film is about the branch.
 - **Length.** Quick 30 s, Standard 60 s, Long 120 s, Walkthrough up to 300 s. A Walkthrough the agent cannot fit in 300 s becomes chapters (6.9).
 - **Narrator** is the engine's tone: sarcastic, documentary, noir, hype, corporate, bedtime, plain.
 - **Agent** shows when more than one agent has an account.
 - **Make** starts the film session (6.4), through the `video.make` op. From then on the lower half shows the film's state: setting up, writing the storyboard, the contact sheet, recording and rendering with a meter, ready, or failed with the reason. "See it working" goes to the film session. It reads "See its session" when nothing works there: the film is ready, the session asks something, or it ended before there was a film. A failed film also has "Try again", which renders the storyboard once more. Setting up and rendering have a Stop.
-- The tick box for the storyboard comes with slice S9: until then it would do nothing.
+- **Show me the storyboard first** starts as the default in Settings says, and holds for the one film. While a storyboard waits, the lower half says "Here is the storyboard. Nothing is recorded until you agree.", with "Record and render", Stop and "See its session", and "Change something" stands over the pictures, because it is the other answer. That is step 3 of 4, and so is the drawing of the pictures before it.
+- A walkthrough in chapters has a button for each chapter over the picture, and the state names the one in hand: "chapter 2 of 3".
 - The tab has one film in hand. Make while another is being made shows the new one, and the earlier one goes on in its session.
-- **Change something** sends the text to the film session with the `session.send` op, which uses the delivery queue (`ci_fix.rs` `queue_delivery`), never by typing straight into the terminal.
+- **Change something** sends the text to the film session with the `session.send` op, which uses the delivery queue (`ci_fix.rs` `queue_delivery`), never by typing straight into the terminal. The field is also there when the session stopped before there was a film, so that the person can tell it to go on.
 - The tab's fields are held per worktree in memory. The film is found again by its session or in the index (6.6), so closing the tab or the app loses no film.
 
 **Ways to open it**
@@ -156,7 +157,8 @@ Films                                   [ Search ]  All projects ▾
 └────────────┘ └────────────┘ └────────────┘
 ```
 
-- Every film on this machine, newest first, with its picture, title, length, project, subject and date. The films of a project that is hidden in the sidebar are left out. A film being made stands first and shows its progress and a Cancel. That is a film whose storyboard is being recorded and rendered: one that is still being written shows in its tab only.
+- Every film on this machine, newest first, with its picture, title, length, project, subject and date. The films of a project that is hidden in the sidebar are left out. A film being made stands first and shows its progress and a Cancel. That is a film whose storyboard is being recorded and rendered: one that is still being written shows in its tab only. One whose storyboard waits for the person says "Waits for you to look at the storyboard" in the place of the progress, and has "Look at it", which opens the tab.
+- The chapters of a walkthrough are one card, with the first one's picture, "3 chapters · 8:12" and a line for each chapter with its own Play and "…" menu. One that has not all its chapters says "1 of 3 chapters". Search finds the card by the words of any chapter, and Delete… names the chapter it removes.
 - A card: Play is a button, and so is the picture. The "…" menu has Show in folder, Copy path, "Copy path of the small one" (when there is one), Save a copy…, Open its session (when it still exists) and Delete…. "Open its session" opens the film session, which can still change the film, and the source session when the film session is gone.
 - Delete… asks first. It says so when the film is the only one of a film session that is still open, because the storyboard goes with it.
 - A film whose file is gone says that, and offers only Delete….
@@ -206,8 +208,10 @@ Glasscode starts an ordinary interactive session, marked as a film session (a sa
 2. Write the storyboard, with `"length"` as given.
 3. `glasscode video lint <storyboard>` until it is clean.
 4. `glasscode video preview <storyboard>`, open the sheet, and fix what does not read. At most three full sheets.
-5. `glasscode video render <storyboard>`, with the voice the first message names. An agent whose shell stops long commands adds `--detach` and then runs `glasscode wait <id>`.
+5. `glasscode video render <storyboard>`, with the voice the first message names. An agent whose shell stops long commands adds `--detach` and then runs `glasscode wait <id>`. When the render waits for the person to look at the storyboard, the agent ends its turn; when it answers "Not rendered, the person asks: …", it changes the storyboard, goes through 3 and 4 again and renders again (6.9).
 6. End with the sentence the film teaches and the sources, one per line.
+
+A last section of the guide says when to make a walkthrough in chapters and how (6.9).
 
 ### 6.5 The narrator and the key
 
@@ -228,12 +232,12 @@ A new op group, `video`, with its own gate row.
 
 | Command | Does | Effect |
 |---|---|---|
-| `video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude\|codex] [--length quick\|standard\|long\|walkthrough] [--tone <t>] [--voice gemini\|system\|none] [--since <when>] [--open]` | starts a film session; answers with the session's id, and the film's name, brief and storyboard | Create; long, cancellable |
+| `video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude\|codex] [--length quick\|standard\|long\|walkthrough] [--tone <t>] [--voice gemini\|system\|none] [--since <when>] [--storyboard-first] [--open]` | starts a film session; answers with the session's id, and the film's name, brief and storyboard | Create; long, cancellable |
 | `video check` | Node.js, the engine, ffmpeg and the key: there or not, never the key | Read |
 | `video guide` | the guide of 6.4 | Read |
 | `video lint <storyboard>` | the engine's `lint` | Read |
 | `video preview <storyboard> [--at <t,t>]` | writes `sheet.png` beside the storyboard, answers with its path and notes, and shows it in the tab | LocalWrite |
-| `video render <storyboard> [--draft]` | records, renders, files the film | Create; long, cancellable |
+| `video render <storyboard> [--draft] [--voice gemini\|system\|none] [--chapter <n/of>]` | records, renders, files the film; first shows the storyboard when the person wants that | Create; long, cancellable |
 | `video list [--project <p>] [--session <s>] [--pr <n>]` | the films on this machine | Read |
 | `video open <film> [--folder]` | plays a film, or shows its folder | Navigate |
 | `video delete <film>` | removes a film | Destructive; the person only |
@@ -243,17 +247,20 @@ A new op group, `video`, with its own gate row.
 - A storyboard path must lie under `.show-me-how/` in the calling session's worktree. Any other path is refused before the engine starts, and one on another drive or another computer before the disk is touched. A link or a junction on the way is refused, and so is a name that ends in a space or a dot, which Windows can read as another one. So is a path that leads into a project by another name, because the gate read the rules of the project the path names.
 - The storyboard is read once, when it is the film's turn, and the pictures it names with it, through an open that follows no link and takes no file with a second name. The engine gets copies (6.10). What the session changes later changes nothing.
 - The engine runs through a process helper modelled on `runtime::driver::Proc`: no shell, a cleared and rebuilt environment, stderr read as it comes so that `NN%` becomes the job's progress, and `sys::end_tree` on cancel.
-- One render at a time on the machine; a second waits and says so. A session has one render that waits at most; another is refused.
+- One render at a time on the machine; a second waits and says so. A session has one render that waits at most, for its turn or for the person; another is refused. A render that waits for the person does not hold the machine's turn: other films go on.
+- `--chapter 2/3` says which chapter of a walkthrough a storyboard is, of 2 to 4. Only a film session can say it, because the chapters are parts of what that session was asked for.
 - **What an agent is told.** A storyboard is an agent's text, perhaps written after reading a stranger's. Its title is kept to 80 letters and the sentence it teaches to 160, both without control characters. A reply to anyone but the person is marked as data, as the reads of git and of pull requests are, except `check` and `guide`. `video list`, `open` and `delete` name only films of projects the caller may read by name.
 - **Permissions.** The `video` group, and the reads `check`, `guide`, `lint` and `list`, are allowed for every kind of session at every level, with two exceptions: `video make` follows the rules for starting a session, and `video delete` is the person's. Reason: the person asked for this film, a render writes only into Glasscode's own folder, and what it can spend is a few of the person's daily Gemini requests, one render at a time. This also covers a film session that an agent or the CLI started, which is marked Automation for life and would otherwise meet a card at every render.
 - **The CLI and long jobs.** A typed `glasscode` command for an op in `LONG` runs detached and then waits, printing the job's changed progress on stderr and its result at the end; `--detach` prints the id and returns, for agents whose shell tool has a time limit. An op that passed an approval card gets a job as well, so it has progress and cancel.
-- **Storage.** A film is `~/.glasscode/videos/<id>.mp4` with `<id>.png`, and one line in `~/.glasscode/videos/index.json`: id, title, the sentence it teaches, subject kind and reference, project, session, film session, length preset, seconds, bytes, voice, whether it is a draft, chapter, created. A film of the same subject and the same request replaces every earlier one; a different request makes a new film. A topic nobody put in words is known by its title alone, so there it must also be the same session's. A draft never replaces a whole film. The id of a film is in the index before its file is written, so a film that was never filed is removed by the next render. The folder is the app's: sessions never read or write it. Removing Glasscode's data removes the films, so the card offers "Save a copy…".
+- **Storage.** A film is `~/.glasscode/videos/<id>.mp4` with `<id>.png`, and one line in `~/.glasscode/videos/index.json`: id, title, the sentence it teaches, subject kind and reference, project, session, film session, length preset, seconds, bytes, voice, whether it is a draft, chapter (the group, the number and how many there are), created. A film of the same subject and the same request replaces every earlier one; a different request makes a new film. A topic nobody put in words is known by its title alone, so there it must also be the same session's. A draft never replaces a whole film. A chapter replaces the same chapter of the same story. What an earlier telling had besides, more chapters or one film of it all, goes when the last chapter is filed and not before, because the new story may stay unfinished. One film of it all replaces the chapters. The id of a film is in the index before its file is written, so a film that was never filed is removed by the next render. The folder is the app's: sessions never read or write it. Removing Glasscode's data removes the films, so the card offers "Save a copy…".
 - The picture is the middle tile's frame, drawn with the engine's `preview --at`.
 
 ### 6.7 When a film is ready
 
 - The tab shows it. A notification is headed "Film ready" with the title below it, and its Open plays the film without bringing Glasscode's window forward. It follows the delivery rules of every notification, the quiet hours among them. Where they give no popup, as when the window already shows the film's place, the window itself says "Film ready: <title>" for a moment. A film of a hidden project says nothing. The film session ends its turn right after, and that turn gives no popup of its own, unless it needs the person.
 - A strip at the top of the source session and of the film session, in the place the "Session history" strip uses: "▶ <title> · 1:07 · Play · Show in folder · ✕". It is the app's, not part of the transcript, and goes when dismissed. It speaks of the newest film only. Dismissing is remembered for each film in `state.json` (`film_strips_dismissed`), so it holds for both sessions and after a restart, and a newer film shows its own strip. The film stays on the Films page.
+- **A walkthrough in chapters is told of once**, when it has all of them: "Film ready: <title> · 3 chapters". One popup for each chapter would call the person three times for one thing they asked for. Its Open plays the first chapter; the strip has a ▶ for each. A chapter that is made again later brings the strip back; only the last one gives the popup again, because the walkthrough ends with it.
+- A storyboard that waits for the person has a popup of its own, "Storyboard ready", and its Open shows the tab. It takes the place of the "finished" of that turn. A render that ends "not rendered" leaves the turn its normal popup.
 - The Pull request tab shows the newest film of that pull request the same way, but without a ✕: that is where the film is found again.
 - For a pull request, when the film is over 10 MB, a second render with `--draft` is kept next to it as the one to drag into GitHub, and "Copy path of the small one" stands beside "Copy path".
 
@@ -277,9 +284,23 @@ The digest is bounded at about 60 KB. When it does not fit, a message over 6,500
 
 ### 6.9 The three extras
 
-- **Catch me up.** Glasscode records when each session was last shown. When the person opens a session they have not looked at for a day or more and it finished turns since, a strip offers "N turns since you were last here · ▶ Catch me up". It makes a Standard film from a digest limited to that time. Also `glasscode video make --session <s> --since last-seen`.
-- **Show me the storyboard first.** When ticked, `video render` does not record at once: the contact sheet shows in the tab with "Record and render" and a field. A click renders; text in the field ends the op with "not rendered, the person asks: …", and the agent revises and tries again. No voice is paid for until the person agrees.
-- **Walkthrough.** One film up to 300 seconds. When the agent judges that the subject needs more, it writes up to four storyboards, `…-1` to `…-4`, each a chapter with its own title, and renders them in order. The index groups them, and the Films page shows them as one card with its chapters.
+**Catch me up.** Glasscode records when each session was last shown (`last_shown` in `state.json`). When the person opens a session they have not looked at for a day or more and it finished turns since, a strip offers "5 turns since you were last here · ▶ Catch me up · ✕". It makes a Standard film from a digest limited to that time, with the narrator and the voice of the settings. Also `glasscode video make --session <s> --since last-seen`, and "What I missed" in the tab.
+
+- A session is shown while it is at the front of the window and the window is the one in use. The moment is written when a session comes to the front and when it leaves, by one watcher of the window's changes; a tick of the app, or a session that starts in the background, writes nothing.
+- The offer stays, from the same moment, until it is taken, put away, or a later visit after a day finds something else. It is held in memory: after a restart the session was seen.
+- `last-seen` is the moment before the present visit. A session with no such moment yet is refused, with the advice to say how long ago.
+- The strip stands in the place of the film strip (6.7) and goes before it: it is about now, and the film stays on the Films page. Terminals, film sessions and sessions on the server have none.
+
+**Show me the storyboard first.** When ticked, `video render` does not record at once. It reads the storyboard, draws the contact sheet, and waits for the person: "Record and render" goes on, text in the field ends the op with "Not rendered, the person asks: …", and Stop cancels. The agent revises and tries again. No voice is paid for until the person agrees.
+
+- The film is made of the storyboard as the person saw it, whatever the session writes meanwhile.
+- The wait has no time limit, so the agent does not sit through it: the guide has it end its turn. A change then reaches it as a message, when nobody is following the op; else it is the op's answer.
+- The person's words are theirs, so they are not marked as data. The answer has nothing of the storyboard in it.
+- An agent can ask for this with `--storyboard-first`; it cannot switch off what the person's settings say. A render the person starts themselves never waits.
+- An app that is closed ends the wait. The tab then says that the session stopped before there was a film, with the sheet and the field.
+- A render that ended for a change is no film and no failure: the log says "Did not make a film from …: you asked for a change first".
+
+**Walkthrough.** One film up to 300 seconds. When the agent judges that the subject needs more, it writes two to four storyboards, `storyboard-1.json` to `storyboard-4.json`, each a chapter with its own title and one sentence to remember, and renders them in order with `--chapter 1/3` and so on. The title has no number: Glasscode says which chapter it is. The index groups them by what they are about and what was asked, and the Films page shows them as one card with its chapters. With "storyboard first", each chapter waits in turn.
 
 ### 6.10 Files
 
@@ -338,6 +359,9 @@ A session writes its worktree at any time, and the engine has the person's right
 7. A pull request's film uses its own worktree `video/<n>` at the pushed head.
 8. A film session stays in the sidebar as an ordinary session until it is closed.
 9. Server sessions get none of this in this version.
+10. A walkthrough in chapters gives one popup and one strip, not one for each chapter (6.7).
+11. The catch-up strip goes before the strip of a film that is ready (6.9).
+12. An agent cannot switch off the person's "Show me the storyboard first" (6.9).
 
 ## 10. How it is checked
 

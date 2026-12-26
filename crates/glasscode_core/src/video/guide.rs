@@ -15,7 +15,18 @@ You write a storyboard, one JSON file. Glasscode draws it, reads it aloud and ke
 3. Run `glasscode video lint <storyboard>` until it is clean.
 4. Run `glasscode video preview <storyboard>`, open the sheet it names, and fix what does not read. Draw at most three full sheets; `--at 3.2,7` draws single moments.
 5. Run `glasscode video render <storyboard>`, with the `--voice` your first message names, if it names one. It takes a few minutes and answers with the film's id. If your shell stops long commands, add `--detach`: the command then prints an id at once, and `glasscode wait <id>` says how far the film is until it is ready.
+   - When it says that it waits for the person to look at the storyboard, do not wait with it: go on with step 6 and end your turn. Glasscode makes the film once they agree, and tells you when they want something changed.
+   - When it answers `Not rendered, the person asks: …`, those are the person's own words. Change the storyboard as they ask, go through steps 3 and 4 again, then render it again.
 6. End with the sentence the film teaches and the sources, one per line.
+
+## A walkthrough in chapters
+
+One film runs 300 seconds at most. Split it only when your first message gives `\"length\": 300` and the facts of step 1 need more than that. One film that leaves something out is better than two thin ones. Then:
+
+- Write two to four storyboards in the same folder, storyboard-1.json to storyboard-4.json, each at most 300 seconds long and with one sentence of its own to remember.
+- Give each a title that says what this chapter shows, such as \"How the cache forgets\". No number and no \"part 2\": Glasscode says which chapter it is.
+- The first chapter says what the whole story is about, and each later one takes up where the last one ended, in one line. The metaphor and the characters stay the same.
+- Take them through steps 3 to 5 one after the other, in order, and say which one it is when you render: `glasscode video render <storyboard> --chapter 2/3`. To change one later, render only that one, with the same `--chapter`. With the last one there, the walkthrough is ready.
 ";
 
 /// The engine's own references, in the order they are read.
@@ -48,6 +59,18 @@ mod tests {
         let at: Vec<usize> = ["1. Read the brief", "`glasscode video lint <storyboard>`", "`glasscode video preview <storyboard>`", "`glasscode video render <storyboard>`", "add `--detach`", "`glasscode wait <id>`", "6. End with the sentence"].iter().map(|words| STEPS.find(words).expect(words)).collect();
         assert!(at.is_sorted());
         assert!(!STEPS.contains(".mjs"), "an agent never runs the engine itself");
+    }
+
+    /// What the app answers is what the guide speaks of, and the commands it names are ones there are.
+    #[test]
+    fn the_steps_speak_of_the_first_look_and_of_chapters() {
+        use crate::control::Reply;
+        let Reply::Done { text, .. } = crate::video::answers::asked("shorter") else { panic!() };
+        assert!(STEPS.contains("`Not rendered, the person asks: …`") && text.starts_with("Not rendered, the person asks: shorter"));
+        assert!(STEPS.contains(&format!("at most {} seconds", crate::video::films::Length::Walkthrough.seconds())));
+        assert!(STEPS.contains("two to four storyboards") && crate::video::films::CHAPTERS == 4);
+        let part = STEPS.split("--chapter ").nth(1).unwrap().split('`').next().unwrap();
+        assert_eq!(crate::video::films::Part::parse(part).unwrap().words(), "chapter 2 of 3");
     }
 
     #[test]

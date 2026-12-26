@@ -2004,7 +2004,7 @@ impl Workspace {
         for sink in &responder.sinks {
             sink.send(&reply);
         }
-        let Reply::Done { code: status, text, .. } = &reply else { return };
+        let Reply::Done { code: status, text, data } = &reply else { return };
         if responder.kind == Kind::Read && responder.approval.is_none() {
             if let Some(action) = &journaled {
                 self.journal_op(action, None);
@@ -2013,6 +2013,8 @@ impl Workspace {
         }
         let first = text.lines().next().unwrap_or_default().trim();
         let (what, outcome) = match *status {
+            // Nothing went wrong, and there is no film either.
+            code::OK if data["status"] == glasscode_core::video::answers::NOT_RENDERED => (format!("Did not {}: you asked for a change first", responder.what), "done"),
             code::OK => (past_tense(&responder.what), "done"),
             code::DENIED => (format!("Was not allowed to {}", responder.what), "denied"),
             _ => (format!("Could not {}: {}", responder.what, strip_prefixes(first, &responder.what)), "failed"),
@@ -2263,6 +2265,7 @@ impl ControlUi {
             self.running.remove(&id);
             return Some(lost);
         }
+        running.job.ask();
         Some(running_reply(id, running))
     }
 

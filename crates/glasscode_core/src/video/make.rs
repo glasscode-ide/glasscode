@@ -7,6 +7,9 @@
 //!   session has one render waiting at most: a wait holds a thread.
 //! - **The storyboard is read once, when it is the film's turn**, and the engine gets a copy in a
 //!   folder of the app's own ([`super::work`]): what a session changes after that changes nothing.
+//! - **A storyboard the person wants to see first** ([`FirstLook`]) is read and drawn before that, and
+//!   the film is made of what they saw. While the person looks, the session's one place is taken and
+//!   the lock is not: other films go on.
 //! - **All or nothing.** A render that fails, or is stopped, leaves no film, no line in the list and
 //!   no half-made file. What the engine recorded stays in the work folder for the next try.
 //! - **The progress is its [`Job`]'s**: step 1 of 3 gets the engine ready, step 2 records and draws,
@@ -16,10 +19,11 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use super::films::{self, Chapter, Film, Films, Length, Subject, SubjectKind};
+use super::first_look::{FirstLook, Said};
 use super::work::{self, Work};
 use super::{Engine, Failure, Needs, Preview, Take, Tts, engine, storyboard};
 use crate::model::{new_id, now};
@@ -38,6 +42,9 @@ const LOOK: Duration = Duration::from_millis(250);
 pub enum Unmade {
     #[error("stopped as asked")]
     Stopped,
+    /// The person saw the storyboard first, and asks for this change.
+    #[error("not rendered, the person asks: {0}")]
+    Asked(String),
     /// The engine's own reason: another voice, or a better storyboard, may still make it.
     #[error("{0}")]
     Engine(Failure),
@@ -135,6 +142,8 @@ pub struct Order {
     /// From [`super::voice::choose`].
     pub tts: Tts,
     pub about: About,
+    /// The person sees the storyboard before anything is recorded.
+    pub first_look: Option<Arc<FirstLook>>,
 }
 
 /// A film that was made and filed.
@@ -236,9 +245,21 @@ fn step(job: Option<&Job>, step: u32, of: u32, text: String) {
 
 /// Render the film and file it. `job` says how far it is, and stops it.
 pub fn render(order: &Order, job: &Job) -> Result<Made, Unmade> {
+    let lock = order.root.join("show-me-how").join("render.lock");
     // Whose render it is: a film session's own, and not that of the session its film is about.
-    let _turn = turn(&order.root, order.about.film_session.as_deref().or(order.about.session.as_deref()), job)?;
-    let work = Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?;
+    let session = order.about.film_session.as_deref().or(order.about.session.as_deref());
+    let (seen, place) = match &order.first_look {
+        Some(look) => {
+            let place = session.map(|session| Waiting::enter(&lock, session, Until::Seen)).transpose()?;
+            (Some(shown(order, look, job)?), place)
+        }
+        None => (None, None),
+    };
+    let _turn = turn(&lock, session, place, job)?;
+    let work = match seen {
+        Some(work) => work,
+        None => Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?,
+    };
     let words = work.read.words()?;
     let engine = ready(&order.root, &order.env, true, Some(job), &mut |text| job.step(1, STEPS, text))?;
     work::sweep(&order.root);
@@ -256,43 +277,85 @@ pub fn render(order: &Order, job: &Job) -> Result<Made, Unmade> {
     made
 }
 
+/// Show the storyboard to the person and wait for their word. The film is made of what they saw, so
+/// this is the storyboard's one reading. Its sheet is drawn here and not trusted to be there: the
+/// agent may have drawn an earlier version, single moments, or another chapter.
+fn shown(order: &Order, look: &FirstLook, job: &Job) -> Result<Work, Unmade> {
+    let work = Work::begin(&order.root, &order.source.worktree, &order.source.storyboard, true)?;
+    let engine = ready(&order.root, &order.env, false, Some(job), &mut |text| job.step(1, STEPS, text))?;
+    job.step(1, STEPS, "drawing the contact sheet");
+    // It hears nothing: the voice only settles how long the lines take, and a key is not for this.
+    let quiet = match &order.tts {
+        Tts::Gemini { .. } => Tts::System,
+        tts => tts.clone(),
+    };
+    let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.sheet(), cwd: order.source.cwd(&engine), tts: &quiet };
+    let drawn = engine.preview(&take, &[], Some(job)).map_err(|failure| work.own_failure(failure))?;
+    work.hand_out_sheet()?;
+    job.step(1, STEPS, "waiting for the person to look at the storyboard");
+    match look.wait(drawn.seconds, job, || work.keep()) {
+        Some(Said::Render) => Ok(work),
+        Some(Said::Change(words)) => Err(Unmade::Asked(words)),
+        None => Err(Unmade::Stopped),
+    }
+}
+
+/// What a session's render waits for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Until {
+    /// The person has looked at its storyboard.
+    Seen,
+    /// It is its turn.
+    Turn,
+}
+
 /// The sessions whose render waits, with the lock it waits for.
-static WAITING: Mutex<Vec<(PathBuf, String)>> = Mutex::new(Vec::new());
+static WAITING: Mutex<Vec<(PathBuf, String, Until)>> = Mutex::new(Vec::new());
 
 /// A session's place among those that wait, until it is dropped.
 struct Waiting(PathBuf, String);
 
 impl Waiting {
-    /// None when the session has a render that waits.
-    fn enter(lock: &Path, session: &str) -> Option<Waiting> {
+    /// Refused while the session has a render that waits.
+    fn enter(lock: &Path, session: &str, until: Until) -> Result<Waiting, String> {
         let mut waiting = WAITING.lock().unwrap_or_else(PoisonError::into_inner);
-        let one = (lock.to_path_buf(), session.to_string());
-        if waiting.contains(&one) {
-            return None;
+        match waiting.iter().find(|(at, of, _)| at == lock && of == session) {
+            Some((.., Until::Turn)) => return Err("A film of this session waits for its turn already. Let that one finish, or stop it, then ask again.".into()),
+            Some((.., Until::Seen)) => return Err("The person has a storyboard of this session before them already. Wait for their word with `glasscode wait <id>`, or stop that render, then ask again.".into()),
+            None => {}
         }
-        waiting.push(one.clone());
-        Some(Waiting(one.0, one.1))
+        waiting.push((lock.to_path_buf(), session.to_string(), until));
+        Ok(Waiting(lock.to_path_buf(), session.to_string()))
+    }
+
+    /// The person has looked: now it waits for its turn.
+    fn seen(&self) {
+        for one in WAITING.lock().unwrap_or_else(PoisonError::into_inner).iter_mut().filter(|(lock, session, _)| (lock, session) == (&self.0, &self.1)) {
+            one.2 = Until::Turn;
+        }
     }
 }
 
 impl Drop for Waiting {
     fn drop(&mut self) {
-        WAITING.lock().unwrap_or_else(PoisonError::into_inner).retain(|(lock, session)| (lock, session) != (&self.0, &self.1));
+        WAITING.lock().unwrap_or_else(PoisonError::into_inner).retain(|(lock, session, _)| (lock, session) != (&self.0, &self.1));
     }
 }
 
 /// Wait until no other film is being made on this computer. A wait holds a thread, and an agent asks
-/// again when an answer is slow, so a session has one that waits. The person's own are not counted.
-fn turn(root: &Path, session: Option<&str>, job: &Job) -> Result<FileLock, Unmade> {
-    let lock = root.join("show-me-how").join("render.lock");
-    let mut place = None;
+/// again when an answer is slow, so a session has one that waits: `place`, when it has waited for the
+/// person before. The person's own are not counted.
+fn turn(lock: &Path, session: Option<&str>, mut place: Option<Waiting>, job: &Job) -> Result<FileLock, Unmade> {
+    if let Some(place) = &place {
+        place.seen();
+    }
     loop {
         stopped(job)?;
-        if let Some(turn) = FileLock::try_take(&lock)? {
+        if let Some(turn) = FileLock::try_take(lock)? {
             return Ok(turn);
         }
         if let (None, Some(session)) = (&place, session) {
-            place = Some(Waiting::enter(&lock, session).ok_or_else(|| "A film of this session waits for its turn already. Let that one finish, or stop it, then ask again.".to_string())?);
+            place = Some(Waiting::enter(lock, session, Until::Turn)?);
         }
         job.step(1, STEPS, "waiting for another film to finish");
         std::thread::sleep(LOOK);
@@ -432,7 +495,7 @@ mod tests {
         }
 
         fn order(&self, about: About) -> Order {
-            Order { root: self.root(), env: self.stand_in.env.clone(), source: self.source(), draft: false, tts: Tts::Silent, about }
+            Order { root: self.root(), env: self.stand_in.env.clone(), source: self.source(), draft: false, tts: Tts::Silent, about, first_look: None }
         }
 
         fn preview(&self) -> Result<Preview, Unmade> {
@@ -588,6 +651,95 @@ mod tests {
         assert!(!waits.is_finished() && set.renders().is_empty());
         drop(turn);
         assert_eq!(waits.join().unwrap().unwrap().film.title, "The cache that lied");
+    }
+
+    /// "Show me the storyboard first": a render whose storyboard is before the person.
+    struct Seen {
+        look: Arc<FirstLook>,
+        job: Arc<Job>,
+        made: std::thread::JoinHandle<Result<Made, Unmade>>,
+    }
+
+    impl Set {
+        fn show(self: &Arc<Self>, session: &str) -> Seen {
+            let (look, job) = (FirstLook::new(), Job::new());
+            let made = std::thread::spawn({
+                let (set, look, job, about) = (self.clone(), look.clone(), job.clone(), of_session(session));
+                move || render(&Order { first_look: Some(look), ..set.order(about) }, &job)
+            });
+            let until = std::time::Instant::now() + Duration::from_secs(30);
+            while look.waits().is_none() {
+                assert!(std::time::Instant::now() < until, "{:?}", job.progress());
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Seen { look, job, made }
+        }
+    }
+
+    #[test]
+    fn a_storyboard_that_is_shown_first_is_filmed_once_the_person_agrees() {
+        let set = Arc::new(Set::new());
+        let seen = set.show("s1");
+        assert!(set.scratch().join("sheet.png").is_file() && set.renders().is_empty(), "its pictures are there, and nothing is recorded");
+        assert_eq!(seen.job.progress().map(|p| (p.step, p.text)), Some((1, "waiting for the person to look at the storyboard".into())));
+        // Another film can be made meanwhile, and this session cannot ask a second time.
+        render(&set.order(of_session("s2")), &Job::new()).unwrap();
+        let refused = |look: Option<Arc<FirstLook>>| render(&Order { first_look: look, ..set.order(of_session("s1")) }, &Job::new()).unwrap_err().to_string();
+        assert!(refused(Some(FirstLook::new())).starts_with("The person has a storyboard of this session before them already."));
+        // What the agent writes now is not what the person looks at.
+        std::fs::write(set.storyboard(), r#"{"title":"Something else"}"#).unwrap();
+        // Its turn may be another's when they agree: then it waits as any other.
+        let turn = FileLock::take(&set.root().join("show-me-how").join("render.lock")).unwrap();
+        assert!(seen.look.say(Said::Render));
+        wait_for(&seen.job, "waiting for another film to finish");
+        assert!(refused(None).starts_with("A film of this session waits for its turn already."));
+        drop(turn);
+        assert_eq!(seen.made.join().unwrap().unwrap().film.title, "The cache that lied");
+        assert_eq!(set.renders().len(), 2);
+    }
+
+    #[test]
+    fn a_change_the_person_asks_for_ends_the_render_with_their_words() {
+        let set = Arc::new(Set::new());
+        let seen = set.show("s1");
+        assert!(seen.look.say(Said::Change("make the ending shorter".into())));
+        let ended = seen.made.join().unwrap();
+        assert!(matches!(&ended, Err(Unmade::Asked(words)) if words == "make the ending shorter"), "{ended:?}");
+        assert!(set.renders().is_empty() && set.kept().is_empty());
+        assert_eq!(names(&set.work()), ["voice"], "its copy of the storyboard is gone");
+        // The agent tries again, and the person sees the new one.
+        let again = set.show("s1");
+        again.look.say(Said::Render);
+        assert!(again.made.join().unwrap().is_ok());
+    }
+
+    #[test]
+    fn a_render_that_waits_for_the_person_can_be_stopped() {
+        let set = Arc::new(Set::new());
+        let seen = set.show("s1");
+        seen.job.cancel();
+        assert!(matches!(seen.made.join().unwrap(), Err(Unmade::Stopped)));
+        assert!(!seen.look.say(Said::Render), "nobody listens any more");
+        assert!(set.renders().is_empty());
+        assert!(render(&set.order(of_session("s1")), &Job::new()).is_ok(), "the session's place is free");
+    }
+
+    /// Only the film itself is read by Gemini: its pictures are drawn without the key.
+    #[test]
+    fn the_first_look_needs_no_key() {
+        let set = Arc::new(Set::new());
+        let (look, job) = (FirstLook::new(), Job::new());
+        let made = std::thread::spawn({
+            let (set, look, job) = (set.clone(), look.clone(), job.clone());
+            move || render(&Order { first_look: Some(look), tts: Tts::Gemini { key: "AIza-the-persons-own".into() }, ..set.order(of_session("s1")) }, &job)
+        });
+        while look.waits().is_none() {
+            assert!(!made.is_finished());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(set.stand_in.calls().iter().all(|call| call["env"].get("GEMINI_API_KEY").is_none()));
+        job.cancel();
+        assert!(made.join().unwrap().is_err());
     }
 
     /// The engine works in the app's folder: the session's gets the contact sheet and nothing else,
@@ -905,7 +1057,7 @@ mod tests {
         let films = Films::at(&root);
         let work = work::folder(&root, &worktree, &scratch);
         let voice = crate::video::voice::Voice { tts: Tts::Silent, not_gemini: None };
-        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, tts: voice.tts.clone(), about: About { project: Some("shop".into()), ..About::default() } };
+        let order = |env: &HashMap<String, String>| Order { root: root.clone(), env: env.clone(), source: source.clone(), draft: true, tts: voice.tts.clone(), first_look: None, about: About { project: Some("shop".into()), ..About::default() } };
 
         // Stopped while it draws: no film, no line, and nothing of it in either folder.
         let job = Job::new();

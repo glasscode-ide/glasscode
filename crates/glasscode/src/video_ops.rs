@@ -12,8 +12,10 @@ use glasscode_core::control::{Kind, Reply};
 use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::ops::{self, Op, World};
 use glasscode_core::video::answers::{self, told};
-use glasscode_core::video::films::{Film, Films, Filter};
+use glasscode_core::video::films::{self, Chapter, Film, Films, Filter, Part};
+use glasscode_core::video::first_look::{FirstLook, Said};
 use glasscode_core::video::make::{self, About, Order, Source, Stranger};
+use glasscode_core::video::shelf;
 use glasscode_core::video::start::{self, Left};
 use glasscode_core::video::storyboard::Place;
 use glasscode_core::video::voice::{self, Reader};
@@ -60,7 +62,7 @@ pub struct VideoState {
 
 /// A film being made.
 pub struct Making {
-    number: u64,
+    pub(crate) number: u64,
     pub storyboard: PathBuf,
     /// The session that asked.
     pub session: Option<String>,
@@ -68,6 +70,47 @@ pub struct Making {
     pub job: Arc<Job>,
     /// How far it was when the window last looked.
     pub progress: Option<Progress>,
+    /// Which chapter of a walkthrough it is.
+    pub chapter: Option<Part>,
+    /// The person sees its storyboard before it is recorded; their word goes in here.
+    first_look: Option<Arc<FirstLook>>,
+    /// It waited for that word when the window last looked: how long the film will run, in seconds.
+    pub waits: Option<f64>,
+    /// The person was told that it waits.
+    pub(crate) told: bool,
+    /// Who asked holds the line until there is an answer.
+    held: bool,
+}
+
+impl Making {
+    fn is_from(&self, session: &str, folder: &Path) -> bool {
+        self.session.as_deref() == Some(session) || paths::below(folder, &self.storyboard).is_some()
+    }
+
+    /// The person's word on the storyboard. False when it does not wait for one any more.
+    pub(crate) fn say(&mut self, said: Said) -> bool {
+        self.waits = None;
+        self.first_look.as_ref().is_some_and(|look| look.say(said))
+    }
+
+    /// The storyboard's pictures are drawn for the person, who has not seen them yet.
+    pub(crate) fn draws_first(&self) -> bool {
+        self.first_look.is_some() && self.waits.is_none() && !self.told
+    }
+
+    /// Whether who asked for the film hears how it ends.
+    pub(crate) fn heard(&self) -> bool {
+        self.held || self.job.followed()
+    }
+}
+
+/// What the jobs say that the window did not know yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum News {
+    Nothing,
+    Words,
+    /// A storyboard was put before the person: there is a new contact sheet.
+    Storyboard,
 }
 
 /// A contact sheet.
@@ -80,6 +123,8 @@ pub struct Sheet {
 /// Why there is no film.
 pub struct Failure {
     pub why: String,
+    /// The chapter it was to be, so that it is made as that one again.
+    pub chapter: Option<Part>,
     /// Gemini could not read it, and this computer's voice still may: the tab offers it.
     pub try_system: bool,
 }
@@ -88,7 +133,7 @@ impl VideoState {
     pub(crate) fn begin(&mut self, storyboard: PathBuf, session: Option<String>, job: Arc<Job>) -> u64 {
         self.asked += 1;
         self.failed.remove(&storyboard);
-        self.making.push(Making { number: self.asked, storyboard, session, job, progress: None });
+        self.making.push(Making { number: self.asked, storyboard, session, job, progress: None, chapter: None, first_look: None, waits: None, told: false, held: false });
         self.asked
     }
 
@@ -103,31 +148,43 @@ impl VideoState {
                 // One that was asked for meanwhile, and refused.
                 self.failed.remove(&making.storyboard);
             }
-            // The person, or whoever asked for it, stopped it: nothing went wrong.
-            (None, Reply::Done { data, .. }) if data["status"] == "cancelled" => {}
+            // The person, or whoever asked for it, stopped it, or the person asks for a change
+            // first: nothing went wrong.
+            (None, Reply::Done { data, .. }) if data["status"] == "cancelled" || data["status"] == answers::NOT_RENDERED => {}
             (None, Reply::Done { text, data, .. }) => {
                 // Without the words for the command line, when there are some.
                 let why = data["why"].as_str().unwrap_or(text).to_string();
-                self.failed.insert(making.storyboard, Failure { why, try_system: data["try_voice"] == Reader::System.key() });
+                self.failed.insert(making.storyboard, Failure { why, chapter: making.chapter, try_system: data["try_voice"] == Reader::System.key() });
             }
             (None, Reply::Waiting { .. }) => {}
         }
     }
 
-    /// Take what the jobs say now; whether any of it is new.
-    fn look(&mut self) -> bool {
-        let mut new = false;
+    /// Take what the jobs say now.
+    fn look(&mut self) -> News {
+        let mut news = News::Nothing;
         for making in &mut self.making {
-            let progress = making.job.progress();
-            new |= progress != making.progress;
-            making.progress = progress;
+            let (progress, waits) = (making.job.progress(), making.first_look.as_ref().and_then(|look| look.waits()));
+            if progress != making.progress || waits != making.waits {
+                news = news.max(News::Words);
+            }
+            if let Some(seconds) = waits.filter(|_| making.waits.is_none()) {
+                self.sheets.insert(making.session.clone().unwrap_or_default(), Sheet { storyboard: making.storyboard.clone(), seconds });
+                news = News::Storyboard;
+            }
+            (making.progress, making.waits) = (progress, waits);
         }
-        new
+        news
+    }
+
+    /// The film of `folder` or `session` whose storyboard waits for the person.
+    pub(crate) fn waiting<'a>(&'a mut self, session: &str, folder: &Path) -> Option<&'a mut Making> {
+        self.making.iter_mut().find(|making| making.waits.is_some() && making.is_from(session, folder))
     }
 
     /// The films being made from `folder`, or asked for by `session`.
     pub(crate) fn made_from<'a>(&'a self, session: &'a str, folder: &'a Path) -> impl Iterator<Item = &'a Making> {
-        self.making.iter().filter(move |making| making.session.as_deref() == Some(session) || paths::below(folder, &making.storyboard).is_some())
+        self.making.iter().filter(move |making| making.is_from(session, folder))
     }
 
     pub(crate) fn is_from(&self, session: &str, folder: &Path) -> bool {
@@ -242,22 +299,26 @@ fn film_session<'a>(ws: &'a Workspace, caller: &Caller, storyboard: &Path) -> Op
 
 /// What the list says of a film this caller makes, beside what its storyboard says. The one place
 /// that knows whose film it is: a film session's is about what the session was started for, and any
-/// other about its title.
-fn about(ws: &Workspace, caller: &Caller, storyboard: &Path) -> About {
+/// other about its title. Only the first has chapters: they are parts of what was asked for.
+fn about(ws: &Workspace, caller: &Caller, storyboard: &Path, chapter: Option<Part>) -> Result<About, Reply> {
     if let Some((session, film)) = film_session(ws, caller, storyboard) {
-        return About {
+        let group = || films::story(&film.subject, &film.request, Some(&session.project_id));
+        return Ok(About {
             subject: Some(film.subject.clone()),
             request: film.request.clone(),
             project: Some(session.project_id.clone()),
             session: film.session.clone(),
             film_session: Some(session.id.clone()),
             length: Some(film.length),
-            chapter: None,
-        };
+            chapter: chapter.map(|part| Chapter { group: group(), number: part.number, of: part.of }),
+        });
+    }
+    if chapter.is_some() {
+        return Err(usage("--chapter is for a session that was started to make a film: start one with `glasscode video make --length walkthrough`."));
     }
     let session = caller.session.as_deref().and_then(|id| ws.state.session(id));
     let project = session.map(|session| session.project_id.clone()).or_else(|| ws.world(caller).project_at(storyboard));
-    About { project, session: session.map(|session| session.id.clone()), ..About::default() }
+    Ok(About { project, session: session.map(|session| session.id.clone()), ..About::default() })
 }
 
 /// The voice that was asked for when a storyboard's film session was started.
@@ -337,33 +398,48 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked_voice = Reader::asked(op.text("voice")).map_err(usage)?.or_else(|| film_voice(ws, caller, &asked.path));
     let default = ws.state.film_defaults.voice;
     let draft = op.on("draft");
-    let about = about(ws, caller, &asked.path);
+    let chapter = op.text("chapter").map(Part::parse).transpose().map_err(usage)?;
+    let about = about(ws, caller, &asked.path, chapter)?;
     let (env, session, person) = (ws.env.clone(), caller.session.clone(), ws.caller_is_person(caller));
+    // The person who makes it themselves has seen what they make.
+    let shown_first = !person && film_session(ws, caller, &asked.path).is_some_and(|(_, film)| film.storyboard_first);
     let planned = plan(Kind::Board, format!("make a film from {}", short(&asked.path)), {
         let asked = asked.clone();
         move |ws, r, _, cx| {
             // `glasscode wait` and `glasscode cancel` reach the caller's job. One that only waits for
             // the answer has none: the window still shows how far it is, and stops it.
-            let job = r.job().unwrap_or_else(Job::new);
+            let (held, job) = (r.job().is_none(), r.job().unwrap_or_else(Job::new));
+            let asker = session.clone();
             let number = ws.video.begin(asked.path.clone(), session, job.clone());
+            let first_look = shown_first.then(FirstLook::new);
+            if let Some(making) = ws.video.making.last_mut() {
+                (making.chapter, making.first_look, making.held) = (chapter, first_look.clone(), held);
+            }
             ws.watch_film(number, cx);
             let task = cx.background_spawn(async move {
                 let root = paths::root();
                 let voice = voice::for_film(asked_voice, default, about.project.as_deref());
-                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts.clone(), about }, &job));
+                let made = asked.find().map_err(make::Unmade::from).and_then(|source| make::render(&Order { root: root.clone(), env: (*env).clone(), source, draft, tts: voice.tts.clone(), about, first_look }, &job));
                 let film = made.as_ref().ok().map(|made| (made.film.id.clone(), made.replaced.iter().map(|film| film.id.clone()).collect()));
-                let ready = made.as_ref().ok().map(|made| made.film.clone());
+                // The list says whether a walkthrough has all its chapters now.
+                let ready = made.as_ref().ok().map(|made| shelf::news(&shelf::read(&root).unwrap_or_default(), &made.film));
                 (film, ready, answers::render(&Films::at(&root), made, &voice, &job))
             });
             cx.spawn(async move |this, cx| {
                 let (film, ready, reply) = task.await;
                 let _ = this.update(cx, |ws, cx| {
                     ws.video.end(number, film.as_ref(), &reply);
+                    // It was told that its storyboard waits, and now it has more to say.
+                    if film.is_none() && let Some(session) = &asker {
+                        ws.film_not_told(session);
+                    }
                     ws.film_tabs_look(cx);
                     ws.clean_films(cx);
-                    if let Some(ready) = ready {
+                    if let Some(news) = ready {
                         ws.films_look(cx);
-                        ws.film_is_ready(&ready, cx);
+                        if let Some((film, name)) = news {
+                            ws.film_is_ready(&film, name, cx);
+                        }
                     }
                     cx.notify();
                     // The window keeps the plain words: they are for the person.
@@ -457,7 +533,11 @@ impl Workspace {
             loop {
                 cx.background_executor().timer(LOOK).await;
                 let going = this.update(cx, |ws, cx| {
-                    if ws.video.look() {
+                    let news = ws.video.look();
+                    if news == News::Storyboard {
+                        ws.film_storyboards_wait(cx);
+                    }
+                    if news > News::Nothing {
                         cx.notify();
                     }
                     ws.video.is_making(number)
@@ -485,9 +565,9 @@ mod tests {
         let storyboard = PathBuf::from("/wt/shop/.show-me-how/a-video/storyboard.json");
         let job = Job::new();
         let first = state.begin(storyboard.clone(), Some("s-1".into()), job.clone());
-        assert!(!state.look(), "nothing said yet");
+        assert_eq!(state.look(), News::Nothing, "nothing said yet");
         job.step(2, 3, "drawing the film, 41%");
-        assert!(state.look() && !state.look(), "only what is new");
+        assert_eq!((state.look(), state.look()), (News::Words, News::Nothing), "only what is new");
         assert_eq!(state.making[0].progress.as_ref().map(|progress| progress.text.as_str()), Some("drawing the film, 41%"));
 
         // It failed, by the narrator; tried again, that is forgotten.
@@ -500,7 +580,17 @@ mod tests {
 
         // Stopped as asked is no failure.
         state.end(second, None, &Reply::Done { code: 1, text: "Cancelled.".into(), data: json!({ "status": "cancelled" }) });
+        // Nor is a storyboard the person wants changed.
+        let third = state.begin(storyboard.clone(), Some("s-1".into()), Job::new());
+        state.end(third, None, &answers::asked("make the ending shorter"));
         assert!(state.failed.is_empty() && state.making.is_empty() && state.ready.is_empty());
+
+        // A chapter that failed is made as that chapter again.
+        let chapter = Part { number: 2, of: 3 };
+        let number = state.begin(storyboard.clone(), None, Job::new());
+        state.making[0].chapter = Some(chapter);
+        state.end(number, None, &Reply::fail(1, "The disk is full."));
+        assert_eq!(state.failed.remove(&storyboard).and_then(|failure| failure.chapter), Some(chapter));
 
         // A film made again takes the place of the earlier one.
         for film in [made("a", &[]), made("b", &[]), made("c", &["a"])] {
@@ -529,7 +619,7 @@ mod tests {
         // What went wrong and what was drawn are found by the folder too: the person's own command
         // names no session.
         let other = Path::new("/wt/shop/.show-me-how/a-vide");
-        state.failed.insert(folder.join("storyboard.json"), Failure { why: "No.".into(), try_system: false });
+        state.failed.insert(folder.join("storyboard.json"), Failure { why: "No.".into(), chapter: None, try_system: false });
         state.sheets.insert(String::new(), Sheet { storyboard: folder.join("storyboard.json"), seconds: 65. });
         assert!(state.failure(folder).is_some_and(|(storyboard, failure)| storyboard.ends_with("storyboard.json") && failure.why == "No.") && state.failure(other).is_none());
         assert!(state.sheet(folder).is_some() && state.sheet(other).is_none());
@@ -537,6 +627,27 @@ mod tests {
         assert!(!state.is_from("s-1", Path::new("/wt/shop/.show-me-how/a-vide")));
         state.stop_from("s-1", folder);
         assert!(job.cancelled() && !state.making[1].job.cancelled());
+    }
+
+    /// Who asked hears the answer when it holds the line or asks for it. An agent that ended its
+    /// turn does neither: it is told in a message then (`Workspace::film_change`).
+    #[test]
+    fn a_film_knows_whether_who_asked_for_it_still_listens() {
+        let mut state = VideoState::default();
+        state.begin("/wt/shop/.show-me-how/a-video/storyboard.json".into(), Some("s-1".into()), Job::new());
+        let making = &mut state.making[0];
+        assert!(!making.draws_first(), "this one goes straight to its film");
+        making.first_look = Some(FirstLook::new());
+        assert!(making.draws_first());
+        making.told = true;
+        assert!(!making.draws_first(), "they have it before them, or have answered");
+        assert!(!making.heard());
+        making.job.ask();
+        assert!(making.heard());
+        making.held = true;
+        assert!(making.heard());
+        // It is not one that waits for the person.
+        assert!(!making.say(Said::Render) && state.waiting("s-1", Path::new("/elsewhere")).is_none());
     }
 
     #[test]
