@@ -474,7 +474,7 @@ impl Modal {
     pub fn render(&self, ws: &Workspace, window: &mut Window, cx: &mut Context<Workspace>) -> AnyElement {
         let main = self.main_action(ws, cx).map(|main| main.button(self.main_id(), cx.listener(|this, _: &ClickEvent, window, cx| this.modal_go(window, cx))).into_any_element());
         let Parts { title, subtitle, width, body, notice, aside, quiet } = self.parts(ws, window, cx);
-        let frame = Frame { id: "modal", title, subtitle, width, body, notice, aside, buttons: quiet.into_iter().chain(main).collect(), layer: 5 };
+        let frame = Frame { id: "modal", title, subtitle, width, body: Some(body), notice, aside, buttons: quiet.into_iter().chain(main).collect(), layer: 5 };
         let weak = cx.weak_entity();
         let press = |act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>)| -> crate::dialog_frame::Press {
             let weak = weak.clone();
@@ -604,7 +604,14 @@ impl Modal {
                     vec![quiet("always-cancel", "Cancel", cx)],
                 )
             }
-            Modal::TrustChange(pending) => parts(ws.with_project_names(&pending.title).into(), "".into(), Width::Form, lines(&pending.lines), vec![quiet("trust-cancel", "Cancel", cx)]),
+            Modal::TrustChange(pending) => parts(ws.with_project_names(&pending.title).into(), "".into(), Width::Form, {
+                let told = trust_lines(&pending.change, &pending.lines).into_iter().map(|(line, what)| {
+                    let line = div().text_color(theme::text()).child(ws.with_project_names(&line));
+                    let what = what.into_iter().map(|what| div().pl(theme::sz(14.)).text_color(theme::text_soft()).child(what));
+                    div().flex().flex_col().gap_1().child(line).children(what)
+                });
+                div().flex().flex_col().gap_2().text_size(theme::sz(13.)).line_height(theme::sz(19.)).children(told).into_any_element()
+            }, vec![quiet("trust-cancel", "Cancel", cx)]),
             Modal::MoveIn => match ws.movein.as_ref() {
                 Some(form) => {
                     let (title, subtitle) = crate::movein_ui::heading(form);
@@ -635,6 +642,39 @@ impl Modal {
             ),
         }
     }
+}
+
+/// The lines of a change of trust, each with what it is about under it: what moves in the same way
+/// is told once, and the change's own project is in the title already.
+fn trust_lines(change: &glasscode_core::trust::Change, lines: &[String]) -> Vec<(String, Vec<String>)> {
+    let level = match change {
+        glasscode_core::trust::Change::Level { project, .. } => Some(project.as_str()),
+        _ => None,
+    };
+    let capital = |words: &str| {
+        let mut letters = words.chars();
+        letters.next().map(|first| first.to_uppercase().chain(letters).collect::<String>()).unwrap_or_default()
+    };
+    let mut told: Vec<(String, Vec<String>)> = Vec::new();
+    for line in lines {
+        // "It starts a session: asks until now, without asking from now on."
+        let moved = line.strip_prefix("It ").and_then(|line| line.strip_suffix(" from now on.")).and_then(|line| line.split_once(": "));
+        if let Some((what, moved)) = moved {
+            let head = format!("{} from now on:", capital(moved));
+            match told.iter_mut().find(|(line, _)| *line == head) {
+                Some((_, all)) => all.push(capital(what)),
+                None => told.push((head, vec![capital(what)])),
+            }
+            continue;
+        }
+        // "acme-3f9a1c: added, Standard" and "acme-3f9a1c: Trust level: Careful to Standard"
+        match level.and_then(|key| line.strip_prefix(key)?.strip_prefix(": ")) {
+            Some(own) if own.starts_with("added, ") => {}
+            Some(own) => told.push((own.to_string(), Vec::new())),
+            None => told.push((line.clone(), Vec::new())),
+        }
+    }
+    told
 }
 
 /// What the main button of a change of trust says: the change itself.
@@ -1943,7 +1983,7 @@ fn add_cli_field(label: &str, hint: &str, input: Entity<TextInput>) -> AnyElemen
         .gap(theme::sz(6.))
         .child(dialog_frame::label(label.to_string()))
         .child(input)
-        .child(dialog_frame::hint(hint.to_string()))
+        .when(!hint.is_empty(), |d| d.child(dialog_frame::hint(hint.to_string())))
         .into_any_element()
 }
 
@@ -1976,11 +2016,8 @@ pub(crate) fn render_add_cli(form: &AddCliForm, cx: &mut Context<Workspace>) -> 
                     ))
             } else {
                 d.child(add_cli_field("npm package", "Installed with npm install -g.", form.npm_package.clone()))
-                    .child(add_cli_field(
-                        "Command (optional)",
-                        "Only if the command differs from the package name.",
-                        form.npm_bin.clone(),
-                    ))
+                    // Its placeholder says what an empty one means.
+                    .child(add_cli_field("Command (optional)", "", form.npm_bin.clone()))
             }
         })
         .into_any_element()
@@ -2877,6 +2914,27 @@ mod tests {
         }
         let level = trust(Change::Level { project: project(), level: Level::Autopilot });
         assert_eq!(level.question().expect("it has one").label, "Set to Autopilot");
+    }
+
+    #[test]
+    fn a_change_of_trust_tells_each_thing_once() {
+        let level = Change::Level { project: project(), level: Level::Standard };
+        let lines = [
+            "github.com-example-shop: added, Standard",
+            "github.com-example-shop: Trust level: Careful to Standard",
+            "It starts a session: asks until now, without asking from now on.",
+            "It makes a worktree: asks until now, without asking from now on.",
+            "It moves a ticket: never until now, asks from now on.",
+            "“Fix CI” starts acting by itself here.",
+        ]
+        .map(String::from);
+        let told = trust_lines(&level, &lines);
+        let heads: Vec<&str> = told.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(heads, ["Trust level: Careful to Standard", "Asks until now, without asking from now on:", "Never until now, asks from now on:", "“Fix CI” starts acting by itself here."]);
+        assert_eq!(told[1].1, ["Starts a session", "Makes a worktree"]);
+        // Another change says whose it is.
+        let other = trust_lines(&Change::RemoveCondition { project: project(), index: 0 }, &lines[..1]);
+        assert_eq!(other[0].0, lines[0]);
     }
 
     #[test]

@@ -176,7 +176,8 @@ pub struct Frame {
     /// One line under the title; empty for none.
     pub subtitle: SharedString,
     pub width: Width,
-    pub body: AnyElement,
+    /// None for a question that its title and subtitle tell whole.
+    pub body: Option<AnyElement>,
     /// What went wrong, or has to be known before the main button: it stays in view over the
     /// buttons (a `ui::notice`).
     pub notice: Option<AnyElement>,
@@ -220,7 +221,7 @@ impl Frame {
             .pl_5()
             .pr_3()
             .pt_3()
-            .pb_1p5()
+            .pb(px(if self.body.is_some() { 6. } else { 16. }))
             .child(
                 div()
                     .flex()
@@ -234,19 +235,21 @@ impl Frame {
             )
             .child(ui::quiet_icon((self.id, 0usize), icons::CLOSE, "Close (Esc)").on_click(move |_, window, cx| close(window, cx)));
         let list = keeps.list.clone();
-        let body = div()
-            .relative()
-            .flex()
-            .flex_col()
-            .min_h_0()
-            // A list does not follow its field out of the dialog.
-            .on_scroll_wheel(move |_, window, _| {
-                if list.take().is_some() {
-                    window.refresh();
-                }
-            })
-            .child(ui::scroll_box("dialog-body", &keeps.scroll, div().flex().flex_col().flex_none().gap_4().px_5().py_3().child(self.body)))
-            .child(revealer(fields, keeps));
+        let body = self.body.map(|body| {
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .min_h_0()
+                // A list does not follow its field out of the dialog.
+                .on_scroll_wheel(move |_, window, _| {
+                    if list.take().is_some() {
+                        window.refresh();
+                    }
+                })
+                .child(ui::scroll_box("dialog-body", &keeps.scroll, div().flex().flex_col().flex_none().gap_4().px_5().py_3().child(body)))
+                .child(revealer(fields, keeps))
+        });
         let foot = div()
             .flex()
             .flex_wrap()
@@ -315,7 +318,7 @@ impl Frame {
                         .bg(theme::dialog())
                         .shadow_lg()
                         .child(head)
-                        .child(body)
+                        .children(body)
                         .children(self.notice.map(|notice| div().flex_none().px_5().pb_3().child(notice)))
                         .child(foot),
                 ),

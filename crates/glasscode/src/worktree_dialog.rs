@@ -249,7 +249,7 @@ impl Workspace {
                 );
                 items.push(ui::menu_line().into_any_element());
                 if is_main {
-                    items.push(ui::menu_row("menu-wt-main", "The main checkout can't be removed", None, false, false).into_any_element());
+                    items.push(ui::menu_row("menu-wt-main", "Remove worktree…", Some("main folder".into()), false, false).into_any_element());
                 } else {
                     items.push(
                         item("menu-wt-remove", "Remove worktree…".into(), true)
@@ -666,8 +666,10 @@ pub fn render_remove(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyEleme
                 .child(div().flex_none().text_size(theme::sz(11.5)).text_color(color).child(status))
                 .child(
                     div()
+                        .flex()
                         .flex_none()
-                        .min_w(theme::sz(84.))
+                        .justify_end()
+                        .min_w(theme::sz(76.))
                         .whitespace_nowrap()
                         .text_size(theme::sz(11.5))
                         .text_color(theme::muted())
@@ -686,21 +688,24 @@ pub fn render_remove(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyEleme
                 .flex_wrap()
                 .items_center()
                 .gap_2()
-                .child(
-                    ui::chip("rm-select-clean", false, if loading { "Checking…".to_string() } else { format!("Select clean ones ({clean})") })
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            with_form(this, |form| {
-                                for item in form.items.iter_mut() {
-                                    item.selected = item.clean() && !item.removed();
-                                }
-                            });
-                            cx.notify();
-                        })),
-                )
-                .child(ui::chip("rm-select-none", false, "Clear").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    with_form(this, |form| form.items.iter_mut().for_each(|i| i.selected = false));
-                    cx.notify();
-                })))
+                .child(match (loading, clean) {
+                    (true, _) => ui::disabled_button("rm-select-clean", "Checking…"),
+                    (_, 0) => ui::disabled_button("rm-select-clean", "None is clean"),
+                    _ => ui::button("rm-select-clean", format!("Select clean ones ({clean})")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        with_form(this, |form| {
+                            for item in form.items.iter_mut() {
+                                item.selected = item.clean() && !item.removed();
+                            }
+                        });
+                        cx.notify();
+                    })),
+                })
+                .when(form.items.iter().any(|item| item.selected), |d| {
+                    d.child(ui::button("rm-select-none", "Clear").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        with_form(this, |form| form.items.iter_mut().for_each(|i| i.selected = false));
+                        cx.notify();
+                    })))
+                })
                 .child(
                     div()
                         .ml_auto()
@@ -807,7 +812,7 @@ fn render_single(form: &RemoveForm, cx: &mut Context<Workspace>) -> AnyElement {
                         });
                         cx.notify();
                     }))
-                    .child(ui::checkbox("rm-branch-check", form.delete_branches))
+                    .child(ui::checkbox("rm-branch-check", form.delete_branches).mt_0p5())
                     .child(
                         div()
                             .flex()

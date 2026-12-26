@@ -1040,7 +1040,7 @@ impl Workspace {
         };
         // The title of one tab's question names its file: the path only where it says more.
         let said = matches!(ask.closing, Closing::Tab(_));
-        let names = names.into_iter().filter(|name| !said || name.contains(['/', '\\'])).map(|name| div().truncate().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(name));
+        let names = names.into_iter().filter(|name| !said || name.contains(['/', '\\'])).map(|name| div().truncate().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(name).into_any_element()).collect::<Vec<_>>();
         let answers = |answer: Answer| cx.listener(move |this, _: &ClickEvent, window, cx| this.answer_unsaved(answer, window, cx));
         let save = if ask.saving { MainAction::new("Saving…").when(false) } else { MainAction::new(if one { "Save" } else { "Save all" }).key("Enter") };
         let enters = save.takes_enter();
@@ -1057,7 +1057,7 @@ impl Workspace {
             title: title.into(),
             subtitle: why.into(),
             width: Width::Confirm,
-            body: div().flex().flex_col().gap(theme::sz(2.)).children(names).into_any_element(),
+            body: (!names.is_empty()).then(|| div().flex().flex_col().gap(theme::sz(2.)).children(names).into_any_element()),
             notice: ask.error.clone().map(|error| ui::notice(ui::Tone::Bad, error, None, Vec::new()).into_any_element()),
             aside: None,
             buttons: vec![
