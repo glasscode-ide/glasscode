@@ -1211,7 +1211,7 @@ impl Workspace {
             sheet: tab.kept.sheet,
             draws_first: making.is_some_and(|making| making.draws_first()),
             your_turn: making.is_some_and(|making| making.waits.is_some()),
-            making: making.map(|making| making.progress.as_ref()),
+            making: making.map(|making| making.says()),
             failed: failed.map(|(_, failure)| (failure.why.as_str(), failure.try_system)),
             film: tab.kept.whole(),
             chapters: tab.kept.unfinished(),
@@ -1817,7 +1817,7 @@ impl Workspace {
         let whole = choices.iter().find(|choice| choice.on).map_or_else(|| value.clone(), |choice| choice.label.clone());
         let mut pill = ui::value_pill(SharedString::from(id.clone()), mark, value, open).aria_label(format!("{}: {whole}", field.name()));
         if self.film_room() < TIGHT {
-            pill = pill.px(theme::sz(5.));
+            pill = pill.px(theme::sz(5.)).gap(theme::sz(3.));
         }
         // The menu has its name on it.
         if !open {
@@ -1864,8 +1864,7 @@ impl Workspace {
         match screen {
             Screen::Working => out.push(self.film_progress(tab, stage, &offer, cx)),
             Screen::YourTurn => {
-                let seconds = self.film_waits(tab).map(|shown| format!("about {}", glasscode_core::video::answers::length(shown.seconds)));
-                out.push(div().flex().items_start().gap(theme::sz(12.)).child(div().flex_1().min_w_0().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(stage.words_of(self.film_chapter(tab)))).children(seconds.map(|seconds| quiet(seconds).flex_none().pt(theme::sz(1.)))).into_any_element());
+                out.push(div().flex().items_start().gap(theme::sz(12.)).child(div().flex_1().min_w_0().text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(stage.words_of(self.film_chapter(tab)))).children(self.film_runs(tab, stage).map(|runs| quiet(runs).flex_none().pt(theme::sz(1.)))).into_any_element());
                 if tab.kept.unseen {
                     out.push(ui::notice(ui::Tone::Attention, "The pictures of this storyboard cannot be shown.", Some("Stop it, or ask for a change: then they are drawn again.".into()), Vec::new()).into_any_element());
                 }
@@ -1897,6 +1896,10 @@ impl Workspace {
         // In the dock while the storyboard waits.
         if screen != Screen::YourTurn {
             out.extend(self.film_change_line(tab, stage, window, cx));
+        }
+        // The field for a change is gone with the session that would make it.
+        if screen == Screen::Ready && tab.film_session().is_some_and(|id| self.state.session(id).is_none()) {
+            out.push(quiet("Its session was closed, so this film can no longer be changed. “New film” makes another.").into_any_element());
         }
         out
     }
@@ -1949,6 +1952,16 @@ impl Workspace {
         [subject, length.map(|length| length.label().to_string()), narrator, agent].into_iter().flatten().collect::<Vec<_>>().join(" · ")
     }
 
+    /// "about 1:07", of a storyboard that is drawn and not recorded.
+    fn film_runs(&self, tab: &FilmTab, stage: &Stage) -> Option<String> {
+        let seconds = match stage {
+            Stage::YourTurn => self.film_waits(tab)?.seconds,
+            Stage::Looking => self.video.sheet(&self.film_left(tab)?.folder)?.seconds,
+            _ => return None,
+        };
+        Some(format!("about {}", glasscode_core::video::answers::length(seconds)))
+    }
+
     /// How far it is: the steps, what is done now, and one thin line.
     fn film_progress(&self, tab: &FilmTab, stage: &Stage, offer: &Offer, cx: &mut Context<Self>) -> AnyElement {
         let asks = *stage == Stage::Asks;
@@ -1966,6 +1979,7 @@ impl Workspace {
                 .gap(theme::sz(8.))
                 .min_h(theme::sz(ui::COMPACT))
                 .child(div().flex_1().min_w(theme::sz(160.)).text_size(theme::sz(13.)).line_height(theme::sz(19.)).text_color(theme::text()).child(words))
+                .children(self.film_runs(tab, stage).map(|runs| quiet(runs).flex_none()))
                 .child(div().flex().flex_none().gap(theme::sz(6.)).children(quiets))
         };
         // One step can say a part of itself, and then something else without one.

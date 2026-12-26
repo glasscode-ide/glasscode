@@ -272,7 +272,7 @@ impl Workspace {
         }
         let (from, to) = (self.place(), Place { view, session: self.state.active_session.clone().filter(|_| view == View::Sessions) });
         record(&mut self.history, from, &to);
-        self.films.arrives |= view == View::Films && self.view != View::Films;
+        self.films_view_changes(view);
         self.view = view;
     }
 

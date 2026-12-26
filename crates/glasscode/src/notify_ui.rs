@@ -158,7 +158,8 @@ impl Popup {
     fn look(&mut self, cx: &mut Context<Self>) {
         let About::Film { id, .. } = &self.about else { return };
         let id = id.clone();
-        let read = cx.background_spawn(async move { crate::films_view::read_picture(&id) });
+        // Twice as large as it shows, so that it is sharp on a dense screen and its lines stay whole.
+        let read = cx.background_spawn(async move { crate::films_view::read_picture(&id, 240) });
         cx.spawn(async move |this, cx| {
             let picture = read.await.map(|(_, picture)| picture);
             let _ = this.update(cx, |popup, cx| {

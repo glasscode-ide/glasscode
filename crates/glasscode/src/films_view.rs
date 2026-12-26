@@ -44,7 +44,7 @@ const MAX_WIDTH: f32 = 960.;
 const MARGIN: f32 = 20.;
 const GAP: f32 = 16.;
 /// The least width of a card; as many stand in a row as fit.
-const CARD: f32 = 260.;
+const CARD: f32 = 220.;
 /// The height of what stands in the header.
 const BAR: f32 = 32.;
 /// Below this room the search field and the projects have a line of their own.
@@ -112,12 +112,14 @@ pub struct FilmsPage {
     up: bool,
     /// What opened it with the keyboard, which goes back there.
     from: Option<FocusHandle>,
+    /// What had the keyboard before a list outside the page took it.
+    back: Option<FocusHandle>,
     /// The menu that a press outside it closed, and when: the press may be on its own button.
     closed: Option<(Menu, Instant)>,
     /// The keyboard is on the page, and on no control of it.
     focus: FocusHandle,
     /// The page was not shown yet since the person came to it: it takes the keyboard then.
-    pub(crate) arrives: bool,
+    arrives: bool,
     /// The film sessions whose turn "Film ready" told of: their "finished" would say it again.
     pub(crate) told: HashSet<String>,
 }
@@ -131,7 +133,7 @@ impl FilmsPage {
             InputEvent::Submit => {}
         })
         .detach();
-        FilmsPage { list: Vec::new(), known: false, error: None, pictures: HashMap::new(), asked: Default::default(), look: 0, query, project: None, keys: false, menu: None, up: false, from: None, closed: None, focus: cx.focus_handle(), arrives: false, told: HashSet::new() }
+        FilmsPage { list: Vec::new(), known: false, error: None, pictures: HashMap::new(), asked: Default::default(), look: 0, query, project: None, keys: false, menu: None, up: false, from: None, closed: None, back: None, focus: cx.focus_handle(), arrives: false, told: HashSet::new() }
     }
 
     fn get(&self, id: &str) -> Option<&Shelved> {
@@ -144,10 +146,10 @@ fn columns(room: f32) -> u16 {
     ((room + GAP) / (CARD + GAP)).floor().clamp(1., 4.) as u16
 }
 
-/// The picture of the film `id`, read and drawn: call it in the background.
-pub(crate) fn read_picture(id: &str) -> Option<(Stamp, Arc<RenderImage>)> {
+/// The picture of the film `id`, read and drawn at most `most` pixels wide: call it in the background.
+pub(crate) fn read_picture(id: &str, most: u32) -> Option<(Stamp, Arc<RenderImage>)> {
     let picture = shelf::picture(&paths::root(), id, None)?;
-    Some((picture.stamp, to_image(&picture.bytes?, PIXELS)?))
+    Some((picture.stamp, to_image(&picture.bytes?, most)?))
 }
 
 /// `element` does `act`.
@@ -159,6 +161,15 @@ fn does(element: Stateful<Div>, act: Act, cx: &mut Context<Workspace>) -> Statef
 }
 
 impl Workspace {
+    /// The person goes to the view `to`: a list left open stays behind, and the Films page takes the
+    /// keyboard when it is shown.
+    pub(crate) fn films_view_changes(&mut self, to: View) {
+        if self.view != to {
+            self.films.menu = None;
+            self.films.arrives = to == View::Films;
+        }
+    }
+
     /// Show the page, and read the list again.
     pub fn show_films(&mut self, cx: &mut Context<Self>) {
         self.enter(View::Films);
@@ -250,7 +261,7 @@ impl Workspace {
         let film = id.to_string();
         cx.spawn(async move |this, cx| {
             let id = film.clone();
-            let Some(drawn) = cx.background_spawn(async move { read_picture(&film) }).await else { return };
+            let Some(drawn) = cx.background_spawn(async move { read_picture(&film, PIXELS) }).await else { return };
             let _ = this.update(cx, |ws, cx| {
                 if let Some((_, old)) = ws.films.pictures.insert(id, drawn) {
                     cx.drop_image(old, None);
@@ -314,7 +325,16 @@ impl Workspace {
                 let just_closed = closed.is_some_and(|(closed, at)| closed == which && at.elapsed() < Duration::from_millis(400));
                 if menu.as_ref() != Some(&which) && !just_closed {
                     self.films.up = event.position().y > window.viewport_size().height * 0.6;
-                    self.films.from = window.focused(cx).filter(|_| matches!(event, ClickEvent::Keyboard(_)));
+                    let had = window.focused(cx);
+                    match event {
+                        ClickEvent::Keyboard(_) => self.films.from = had,
+                        // In Settings and beside a session the list takes the keyboard, so that Esc closes it.
+                        _ if matches!(which, Menu::Narrator | Menu::Pull(_)) => {
+                            self.films.back = had;
+                            window.focus(&self.films.focus.clone(), cx);
+                        }
+                        _ => {}
+                    }
                     self.films.menu = Some(which);
                 }
             }
@@ -341,10 +361,15 @@ impl Workspace {
 
     /// Close the open menu. The keyboard goes back to what opened it. Whether one was open.
     fn films_menu_shut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if let Some(from) = self.films.from.take() {
-            window.focus(&from, cx);
-        }
+        self.films_keys_back(window, cx);
         self.films.menu.take().is_some()
+    }
+
+    fn films_keys_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (from, back) = (self.films.from.take(), self.films.back.take());
+        if let Some(to) = from.or(back) {
+            window.focus(&to, cx);
+        }
     }
 
     /// Tab goes from control to control, Esc closes the menu that is open and the arrows go through it.
@@ -526,7 +551,7 @@ impl Workspace {
             .child(div().text_size(theme::sz(13.)).line_height(theme::sz(18.)).font_weight(FontWeight::MEDIUM).text_color(theme::text()).overflow_hidden().whitespace_nowrap().text_ellipsis().child(film.title.clone()))
             .child(one_line(if there { length } else { "Its file is gone.".into() }));
         let line = div().flex().items_center().gap(theme::sz(8.)).child(div().flex_none().w(theme::sz(64.)).child(picture)).child(words).children(play).child(more);
-        Some(div().mt_1().pt(theme::sz(10.)).border_t_1().border_color(theme::border()).on_key_down(cx.listener(Self::films_key_down)).child(line).into_any_element())
+        Some(div().mt_1().pt(theme::sz(10.)).border_t_1().border_color(theme::border()).track_focus(&self.films.focus).on_key_down(cx.listener(Self::films_key_down)).child(line).into_any_element())
     }
 
     /// Who narrates a film when nobody says otherwise: a row of Settings.
@@ -539,7 +564,7 @@ impl Workspace {
             let rows = rows.map(|(i, one)| does(ui::menu_row(("settings-narrator", i), one.label(), None, one == chosen, true), Act::Narrator(one), cx).into_any_element()).collect();
             self.films_menu(220., rows, cx)
         });
-        ui::below(does(ui::opens(button, open), Act::Menu(Menu::Narrator), cx), rows, ui::MenuPlace { right: true, up: self.films.up }).on_key_down(cx.listener(Self::films_key_down))
+        ui::below(does(ui::opens(button, open), Act::Menu(Menu::Narrator), cx), rows, ui::MenuPlace { right: true, up: self.films.up }).track_focus(&self.films.focus).on_key_down(cx.listener(Self::films_key_down))
     }
 
     // ----- the page -----------------------------------------------------------------------------------
@@ -683,7 +708,7 @@ impl Workspace {
         Some(InProgress {
             title: shelf::working_title(maker.map(|session| self.session_title(session)).as_deref(), &making.storyboard),
             project: session.map(|session| session.project_id.clone()),
-            stage: if making.waits.is_some() { Stage::YourTurn } else { Stage::Making(making.progress.clone()) },
+            stage: if making.waits.is_some() { Stage::YourTurn } else { Stage::Making(making.says().cloned()) },
             chapter: making.chapter,
             maker: maker.map(|session| session.id.clone()),
             job: making.job.clone(),
@@ -750,7 +775,9 @@ impl Workspace {
         ui::menu("films-menu", width)
             .max_h(theme::sz(360.))
             .overflow_y_scroll()
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| {
+                // Before the press is felt by what it is on, which may take the keyboard itself.
+                this.films_keys_back(window, cx);
                 this.films.closed = this.films.menu.take().map(|which| (which, Instant::now()));
                 cx.notify();
             }))
@@ -1056,9 +1083,9 @@ mod tests {
     #[test]
     fn as_many_cards_stand_in_a_row_as_fit() {
         assert_eq!(columns(MAX_WIDTH - 2. * MARGIN), 3);
-        assert_eq!([columns(540.), columns(300.), columns(60.), columns(5_000.)], [2, 1, 1, 4]);
+        assert_eq!([columns(480.), columns(300.), columns(60.), columns(5_000.)], [2, 1, 1, 4]);
         // Never narrower than a card needs, but for one that has the row to itself.
-        for room in 260..1_300 {
+        for room in 220..1_300 {
             let count = f32::from(columns(room as f32));
             assert!((room as f32 - GAP * (count - 1.)) / count >= CARD - 0.01, "{room}");
         }

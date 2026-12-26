@@ -13,7 +13,7 @@ use glasscode_core::ops::job::{Job, Progress};
 use glasscode_core::ops::{self, Op, World};
 use glasscode_core::video::answers::{self, told};
 use glasscode_core::video::films::{self, Chapter, Film, Films, Filter, Part};
-use glasscode_core::video::first_look::{FirstLook, Said, Shown};
+use glasscode_core::video::first_look::{FirstLook, Said, Shown, WAITS};
 use glasscode_core::video::make::{self, About, Order, Source, Strangers};
 use glasscode_core::video::shelf;
 use glasscode_core::video::start::{self, Left};
@@ -91,6 +91,12 @@ impl Making {
     pub(crate) fn say(&mut self, said: Said) -> bool {
         self.waits = None;
         self.first_look.as_ref().is_some_and(|look| look.say(said))
+    }
+
+    /// How far it is, for the person. That it waits for them is not said once they answered: the job
+    /// says so until its next step.
+    pub(crate) fn says(&self) -> Option<&Progress> {
+        self.progress.as_ref().filter(|progress| self.waits.is_some() || progress.text != WAITS)
     }
 
     /// The storyboard's pictures are drawn for the person, who has not seen them yet.
@@ -701,6 +707,14 @@ mod tests {
         job.step(2, 3, "drawing the film, 41%");
         assert_eq!((state.look(), state.look()), (News::Words, News::Nothing), "only what is new");
         assert_eq!(state.making[0].progress.as_ref().map(|progress| progress.text.as_str()), Some("drawing the film, 41%"));
+
+        // The person agreed, and the job has not said anything since.
+        job.step(1, 3, WAITS);
+        state.look();
+        state.making[0].waits = Some(Shown { seconds: 67., sheet: storyboard.with_file_name("sheet.png") });
+        assert!(state.making[0].says().is_some());
+        state.making[0].say(Said::Render);
+        assert_eq!(state.making[0].says(), None);
 
         // It failed, by the narrator; tried again, that is forgotten.
         let why = "The narrator could not record it.";
