@@ -425,7 +425,8 @@ impl Kept {
     /// and the last one of an unfinished one.
     pub fn film(&self, chosen: Option<u32>) -> Option<&Shelved> {
         let chapter = self.films.iter().find(|one| chosen.is_some() && one.film.chapter.as_ref().map(|chapter| chapter.number) == chosen);
-        chapter.or(if self.whole() { self.films.first() } else { self.films.last() })
+        let of = shelf::so_far(&self.films).map(|there| there.of);
+        chapter.or(if self.whole() { self.films.first() } else { self.films.iter().rfind(|one| of.is_none_or(|of| one.is_one_of(of))) })
     }
 
     /// There is a film and nothing of it is missing.
@@ -435,14 +436,13 @@ impl Kept {
 
     /// How many chapters there are of an unfinished walkthrough.
     pub fn unfinished(&self) -> Option<Part> {
-        let of = self.films.first()?.film.chapter.as_ref()?.of;
-        (!self.whole()).then_some(Part { number: self.films.len() as u32, of })
+        shelf::so_far(&self.films).filter(|_| !self.whole())
     }
 
     /// The chapter an unfinished walkthrough still needs first.
     pub fn next(&self) -> Option<Part> {
         let of = self.unfinished()?.of;
-        let there = |number: u32| self.films.iter().any(|one| one.film.chapter.as_ref().is_some_and(|chapter| chapter.number == number));
+        let there = |number: u32| self.films.iter().any(|one| one.is_one_of(of) && one.film.chapter.as_ref().is_some_and(|chapter| chapter.number == number));
         (1..=of).find(|number| !there(*number)).map(|number| Part { number, of })
     }
 }
@@ -485,7 +485,8 @@ pub fn earlier(root: &Path, session: &str) -> Option<String> {
     films.into_iter().find_map(|film| film.film_session)
 }
 
-/// The film it made last; when that is a chapter, all it made of that story, in order.
+/// The film it made last; when that is a chapter, all it made of that story, in order. A draft of a
+/// chapter can stand beside the whole one: the whole one counts.
 fn made_by(films: &Films, film_session: &str) -> Vec<Film> {
     let mut made = films.list(&Filter { session: Some(film_session.into()), ..Filter::default() }).unwrap_or_default();
     made.retain(|film| film.film_session.as_deref() == Some(film_session));
@@ -493,7 +494,8 @@ fn made_by(films: &Films, film_session: &str) -> Vec<Film> {
     match group {
         Some(group) => {
             made.retain(|film| film.chapter.as_ref().is_some_and(|chapter| chapter.group == group));
-            made.sort_by_key(|film| film.chapter.as_ref().map(|chapter| chapter.number));
+            made.sort_by_key(|film| (film.chapter.as_ref().map(|chapter| chapter.number), film.draft));
+            made.dedup_by_key(|film| film.chapter.as_ref().map(|chapter| chapter.number));
         }
         None => made.truncate(1),
     }
@@ -842,5 +844,33 @@ mod tests {
         assert_eq!(all.films.iter().map(|one| one.film.id.as_str()).collect::<Vec<_>>(), ["c1", "c2", "c3"]);
         assert_eq!(line(&all.film(Some(2)).unwrap().film), "The cache that lied · chapter 2 of 3 · 1:07 · 3.1 MB");
         assert_eq!(all.film(Some(9)).unwrap().film.id, "c1", "a chapter that is gone gives way to the first");
+    }
+
+    /// The films of a session that made these chapters, each `(id, number, of, draft)`, in this order.
+    fn chapters_kept(chapters: &[(&str, u32, u32, bool)]) -> Kept {
+        let scratch = Scratch::new();
+        let films = Films::at(&scratch.at("home"));
+        std::fs::create_dir_all(&films.dir).unwrap();
+        for (created, (id, number, of, draft)) in (1..).zip(chapters.iter().copied()) {
+            films.add(Film { chapter: Some(crate::video::films::Chapter { group: "g".into(), number, of }), draft, created, ..film(id, "f-1") }).unwrap();
+        }
+        kept(&scratch.at("home"), "f-1", None, None, None, None)
+    }
+
+    /// A draft of the first chapter stands beside the whole one, and is no third chapter.
+    #[test]
+    fn the_draft_of_a_chapter_does_not_count_twice() {
+        let kept = chapters_kept(&[("c1", 1, 3, false), ("c1-draft", 1, 3, true), ("c2", 2, 3, false)]);
+        assert_eq!(kept.films.iter().map(|one| one.film.id.as_str()).collect::<Vec<_>>(), ["c1", "c2"]);
+        assert_eq!((kept.whole(), kept.next()), (false, Some(Part { number: 3, of: 3 })));
+    }
+
+    /// The first chapter was made again as one of three: what there is of the telling in two says
+    /// neither that it is whole nor what comes next.
+    #[test]
+    fn a_walkthrough_that_is_told_again_counts_its_new_chapters() {
+        let kept = chapters_kept(&[("old1", 1, 2, false), ("old2", 2, 2, false), ("new1", 1, 3, false)]);
+        assert_eq!((kept.whole(), kept.unfinished(), kept.next()), (false, Some(Part { number: 1, of: 3 }), Some(Part { number: 2, of: 3 })));
+        assert_eq!(kept.film(None).unwrap().film.id, "new1", "the one that was made last of it");
     }
 }

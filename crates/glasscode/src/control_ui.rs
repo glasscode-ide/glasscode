@@ -348,8 +348,9 @@ pub struct ControlUi {
     pub approvals: Vec<Approval>,
     next_approval: u64,
     /// Answers to requests that waited (for `glasscode wait`), with whose request it was
-    /// (`Caller::follower`): only it, or the person, reads one.
-    results: HashMap<u64, (String, Reply)>,
+    /// (`Caller::follower`): only it, or the person, reads one. The job of an op that ran knows
+    /// whether it did (`Job::taken`).
+    results: HashMap<u64, (String, Reply, Option<Arc<ops::job::Job>>)>,
     /// Ops a caller started without waiting for them (`Request.detach`, M33.2), and those the
     /// person allowed on a card: their id (a card's own, or one from the same count) and what they
     /// do, until their result is in `results`.
@@ -2056,12 +2057,12 @@ impl Workspace {
             Called::Done(reply) => Again::Answer(repeated(reply)),
             Called::Waiting(number) if self.control.approvals.iter().any(|a| a.id == *number) => Again::Join(*number),
             Called::Waiting(number) => match self.control.results.get(number) {
-                Some((_, reply)) => Again::Answer(repeated(reply)),
+                Some((_, reply, _)) => Again::Answer(repeated(reply)),
                 None => Again::Join(*number),
             },
             Called::Running(id) => match self.control.running.get(id) {
                 Some(running) => Again::Answer(running_reply(*id, running)),
-                None => Again::Answer(self.control.results.get(id).map(|(_, reply)| repeated(reply)).unwrap_or_else(|| Reply::fail(code::FAILED, format!("#{id} ended, and its answer was not kept.")))),
+                None => Again::Answer(self.control.results.get(id).map(|(_, reply, _)| repeated(reply)).unwrap_or_else(|| Reply::fail(code::FAILED, format!("#{id} ended, and its answer was not kept.")))),
             },
             Called::Taken => Again::Answer(crate::ops_run::with_op(crate::ops_run::error_reply(&ops::OpError::new(ops::ErrorCode::Busy, format!("The first call with the op id {} is still being looked at: ask again once it answered.", key.1))), Some(op))),
         })
@@ -2073,7 +2074,7 @@ impl Workspace {
 
     /// Wait along with the request `number` that waits for the person: its answer when it has one.
     fn control_join(&mut self, number: u64, mut sinks: Vec<Sink>) {
-        if let Some((_, reply)) = self.control.results.get(&number).cloned() {
+        if let Some((_, reply, _)) = self.control.results.get(&number).cloned() {
             for sink in &sinks {
                 sink.send(&reply);
             }
@@ -2242,8 +2243,8 @@ impl ControlUi {
     /// the same op id.
     fn answered(&mut self, responder: &Responder, reply: &Reply) {
         if let Some(id) = responder.approval {
-            self.results.insert(id, (responder.caller.channel.follower(), reply.clone()));
-            self.running.remove(&id);
+            let job = self.running.remove(&id).map(|running| running.job);
+            self.results.insert(id, (responder.caller.channel.follower(), reply.clone(), job));
         }
         if let (Some(key), Reply::Done { .. }) = (&responder.op_id, reply) {
             self.op_ids.set(key, Called::Done(reply.clone()));
@@ -2253,7 +2254,10 @@ impl ControlUi {
     /// What `asker` hears of `id` at once: its answer, or how far it got. None for a card, and for
     /// a number that is nothing or another caller's.
     fn look(&mut self, id: u64, asker: &caller::Caller) -> Option<Reply> {
-        if let Some((_, reply)) = self.results.get(&id).filter(|(whose, _)| asker.may_follow(whose)) {
+        if let Some((whose, reply, job)) = self.results.get(&id).filter(|(whose, ..)| asker.may_follow(whose)) {
+            if let Some(job) = job.as_ref().filter(|_| asker.follower() == *whose) {
+                job.take();
+            }
             return Some(reply.clone());
         }
         let running = self.running.get(&id).filter(|running| asker.may_follow(&running.origin))?;
@@ -2261,11 +2265,14 @@ impl ControlUi {
         // it would ask for ever.
         if Arc::strong_count(&running.job) == 1 {
             let lost = Reply::fail(code::FAILED, format!("#{id} ({}) ended without an answer.", running.what));
-            self.results.insert(id, (running.origin.clone(), lost.clone()));
+            self.results.insert(id, (running.origin.clone(), lost.clone(), None));
             self.running.remove(&id);
             return Some(lost);
         }
-        running.job.ask();
+        // The person may look too. That does not say that the one who asked for it follows it.
+        if asker.follower() == running.origin {
+            running.job.ask();
+        }
         Some(running_reply(id, running))
     }
 
@@ -2448,6 +2455,23 @@ mod tests {
         control.answered(&responder, &Reply::ok("Film 7", serde_json::Value::Null));
         assert!(matches!(control.look(3, &LATER), Some(Reply::Done { code: code::OK, text, .. }) if text == "Film 7"));
         assert!(control.running.is_empty() && control.stop(3, &LATER).is_none());
+    }
+
+    /// The window sends a session what the person said when it did not take it as its answer: what the
+    /// person themselves read of the op says nothing of the session.
+    #[test]
+    fn only_the_one_that_asked_for_an_op_follows_it() {
+        let mut control = ControlUi::new();
+        let (mut responder, _rx) = asked("video.render", serde_json::json!({ "storyboard": "s.json" }), true);
+        control.runs(3, "video.render", "make a film", &mut responder);
+        let job = responder.job().unwrap();
+        assert_eq!(status(&control.look(3, &caller::Caller::Ui).unwrap()), "running");
+        assert!(!job.followed(), "the person asked");
+        control.look(3, &LATER);
+        assert!(job.followed() && !job.taken());
+        control.answered(&responder, &Reply::ok("Film 7", serde_json::Value::Null));
+        assert!(control.look(3, &caller::Caller::Ui).is_some() && !job.taken());
+        assert!(control.look(3, &LATER).is_some() && job.taken());
     }
 
     #[test]

@@ -21,10 +21,9 @@ use std::time::{Duration, Instant};
 use glasscode_core::control::{Reply, code};
 use glasscode_core::model::{AgentKind, Session, pr_ref};
 use glasscode_core::ops::job::{Job, Progress};
-use glasscode_core::video::answers;
 use glasscode_core::video::catch_up::Missed;
 use glasscode_core::video::films::{CHAPTERS, Length, Part, SubjectKind};
-use glasscode_core::video::first_look::{Said, Shown, WAITS};
+use glasscode_core::video::first_look::{Shown, WAITS};
 use glasscode_core::video::shelf::{self, Shelved};
 use glasscode_core::video::start::Left;
 use glasscode_core::video::tab::{self, Agent, Asking, Explain, Facts, Kept, Needs, STEPS, Stage, Stamp};
@@ -266,7 +265,7 @@ impl FilmTabs {
         beside(self.tabs.iter().filter(|tab| tab.open).map(|tab| (tab.worktree.as_path(), tab.film_session())), session).map(Path::to_path_buf)
     }
 
-    fn bring_to_front(&mut self, worktree: &Path, over: Option<&str>) {
+    pub(crate) fn bring_to_front(&mut self, worktree: &Path, over: Option<&str>) {
         if let Some(tab) = self.get_mut(worktree) {
             tab.open = true;
         }
@@ -560,13 +559,13 @@ impl Workspace {
 
     /// Storyboards were put before the person: the tabs show them, and each is told of once.
     pub(crate) fn film_storyboards_wait(&mut self, cx: &mut Context<Self>) {
-        let mut new: Vec<(u64, PathBuf)> = Vec::new();
+        let mut new: Vec<(u64, Option<String>, PathBuf)> = Vec::new();
         for making in self.video.making.iter_mut().filter(|making| making.waits.is_some() && !making.told) {
             making.told = true;
-            new.push((making.number, making.storyboard.clone()));
+            new.push((making.number, making.session.clone(), making.storyboard.clone()));
         }
-        for (number, storyboard) in new {
-            let maker = self.state.sessions.iter().find(|session| Left::of(session).is_some_and(|left| paths::below(&left.folder, &storyboard).is_some()));
+        for (number, asker, storyboard) in new {
+            let maker = crate::video_ops::maker(&self.state.sessions, asker.as_deref(), &storyboard);
             let Some((id, title, hidden)) = maker.map(|session| (session.id.clone(), shelf::working_title(Some(&self.session_title(session)), &storyboard), self.state.session_hidden(session))) else { continue };
             for tab in self.film_tabs.tabs.iter_mut().filter(|tab| tab.film_session() == Some(&id)) {
                 (tab.chapter, tab.changed) = (None, None);
@@ -801,24 +800,9 @@ impl Workspace {
         }
     }
 
-    /// The person's words end the render that waits for them. What is left to send: nothing when
-    /// the session hears them as the answer of its render. One that ended its turn meanwhile hears
-    /// nothing, and gets the same answer as a message.
-    fn film_ask_change(&mut self, left: Option<&Left>, words: &str) -> Option<String> {
-        let waiting = left.and_then(|left| self.video.waiting(&left.session, &left.folder));
-        let Some(making) = waiting else { return Some(words.to_string()) };
-        let heard = making.heard();
-        if !making.say(Said::Change(words.to_string())) {
-            return Some(words.to_string());
-        }
-        match answers::asked(words) {
-            Reply::Done { text, .. } if !heard => Some(text),
-            _ => None,
-        }
-    }
-
-    /// "Change something": to the film session, through the queue of its messages (`session.send`),
-    /// which starts it when it does not run.
+    /// "Change something": to the film session. One that follows the render that waited for the person
+    /// hears their words as its answer. Any other gets them as a message, and so does one that asked a
+    /// moment ago and does not come for the answer.
     fn film_change(&mut self, worktree: &Path, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.film_tabs.get(worktree) else { return };
         let Some(id) = tab.film_session().map(str::to_string) else { return };
@@ -826,36 +810,53 @@ impl Workspace {
         if words.is_empty() {
             return;
         }
-        let place = worktree.to_path_buf();
-        let left = self.film_left(tab);
-        let message = self.film_ask_change(left.as_ref(), &words);
+        let (message, follower) = match self.film_left(tab) {
+            Some(left) => self.video.change(&left.session, &left.folder, &words),
+            None => (words.clone(), None),
+        };
         let Some(tab) = self.film_tabs.get_mut(worktree) else { return };
         tab.changed = Some(Instant::now());
         tab.change.update(cx, |change, cx| change.set_text("", cx));
-        let Some(message) = message else { return self.film_start_ends(cx) };
+        self.film_start_ends(cx);
+        let place = worktree.to_path_buf();
+        let Some(job) = follower else { return self.film_change_send(place, id, words, message, window, cx) };
+        cx.spawn_in(window, async move |this, cx| {
+            // Who follows it asks every second, and has the answer with the next question.
+            while job.followed() && !job.taken() {
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            if !job.taken() {
+                let _ = this.update_in(cx, |ws, window, cx| ws.film_change_send(place, id, words, message, window, cx));
+            }
+        })
+        .detach();
+    }
+
+    /// The person's `words` go to the film session `id` as this `message`, through the queue of its
+    /// messages (`session.send`), which starts it when it does not run. What did not go in goes back in
+    /// their field.
+    fn film_change_send(&mut self, place: PathBuf, id: String, words: String, message: String, window: &mut Window, cx: &mut Context<Self>) {
+        let back = move |ws: &mut Workspace, why: String, cx: &mut Context<Workspace>| {
+            if let Some(tab) = ws.film_tabs.get_mut(&place) {
+                tab.changed = None;
+                let change = tab.change.clone();
+                let field = before(&words, &change.read(cx).text());
+                change.update(cx, |change, cx| change.set_text(field, cx));
+            }
+            ws.show_toast(why, cx);
+        };
         let op = match ops::typed("session.send", json!({ "session": id, "message": message })) {
             Ok(op) => op,
-            Err(error) => return self.show_toast(error.text, cx),
+            Err(error) => return back(self, error.text, cx),
         };
         let (tell, heard) = async_channel::bounded(1);
         let answer = move |_: &mut Workspace, reply: &Reply| {
             let _ = tell.try_send(refused(reply).map(str::to_string));
         };
         self.run_op(&op, Caller::you(), answer, window, cx);
-        self.film_start_ends(cx);
         cx.spawn(async move |this, cx| {
             let Ok(Some(why)) = heard.recv().await else { return };
-            // It did not go in: nothing says "changing", and the person's words go back in their field.
-            let _ = this.update(cx, |ws, cx| {
-                if let Some(tab) = ws.film_tabs.get_mut(&place) {
-                    tab.changed = None;
-                    let change = tab.change.clone();
-                    if change.read(cx).text().is_empty() {
-                        change.update(cx, |change, cx| change.set_text(words, cx));
-                    }
-                }
-                ws.show_toast(why, cx);
-            });
+            let _ = this.update(cx, |ws, cx| back(ws, why, cx));
         })
         .detach();
     }
@@ -1575,6 +1576,11 @@ fn film_picture(image: Arc<RenderImage>, high: f32) -> AnyElement {
     div().flex().w_full().child(frame.child(img(image).size_full().rounded(theme::sz(9.)).object_fit(ObjectFit::Contain))).into_any_element()
 }
 
+/// `words` that come back to a field in which the person `typed` since.
+fn before(words: &str, typed: &str) -> String {
+    if typed.trim().is_empty() { words.to_string() } else { format!("{words} {typed}") }
+}
+
 // ----- the hook --------------------------------------------------------------------------------------
 
 /// `GLASSCODE_DEBUG_OPEN=video[:<state>][:<theme>][:<scale>]` (a debug build): the tab of the session
@@ -1845,6 +1851,12 @@ mod tests {
         let stop = &source[source.find("    pub fn stop_terminal(").unwrap()..];
         let stop = &stop[..stop.find("\n    }\n").unwrap()];
         assert!(stop.contains("self.finishes.forget(session_id);") && stop.contains("self.film_not_told(session_id);"), "{stop}");
+    }
+
+    /// The person may have begun the next sentence when the first one comes back.
+    #[test]
+    fn words_that_come_back_stand_before_what_was_typed_since() {
+        assert_eq!((before("shorter", ""), before("shorter", "and louder")), ("shorter".into(), "shorter and louder".into()));
     }
 
     #[test]

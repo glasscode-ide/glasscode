@@ -20,7 +20,6 @@ use glasscode_core::ops::job::Job;
 use glasscode_core::video::answers;
 use glasscode_core::video::films::{Film, Part};
 use glasscode_core::video::shelf::{self, Deed, Look, Shelved};
-use glasscode_core::video::start::Left;
 use glasscode_core::video::tab::{Stage, Stamp};
 use glasscode_core::{day, paths};
 use gpui::{AnyElement, AppContext as _, ClickEvent, Context, Div, Entity, FontWeight, ObjectFit, Pixels, Point, RenderImage, SharedString, Stateful, Window, anchored, deferred, div, img, prelude::*};
@@ -499,8 +498,7 @@ impl Workspace {
 
     /// None for one of a hidden project.
     fn film_in_progress(&self, making: &Making) -> Option<InProgress> {
-        let of_folder = |session: &&Session| Left::of(session).is_some_and(|left| paths::below(&left.folder, &making.storyboard).is_some());
-        let maker = self.state.sessions.iter().find(of_folder);
+        let maker = crate::video_ops::maker(&self.state.sessions, making.session.as_deref(), &making.storyboard);
         let asked = making.session.as_deref().and_then(|id| self.state.session(id));
         let here = || self.state.sessions.iter().find(|session| paths::below(&session.worktree, &making.storyboard).is_some());
         let session = maker.or(asked).or_else(here);

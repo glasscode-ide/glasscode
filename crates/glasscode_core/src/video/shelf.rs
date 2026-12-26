@@ -14,7 +14,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 
 use super::answers;
-use super::films::{Film, Films, Filter, SubjectKind};
+use super::films::{Film, Films, Filter, Part, SubjectKind};
 use super::tab::{self, Picture, Stamp};
 use crate::day::{self, Day};
 
@@ -53,11 +53,20 @@ fn told_with<'a>(films: &'a [Shelved], one: &'a Shelved) -> Vec<&'a Shelved> {
     chapters
 }
 
-/// Whether nothing of a card is missing: the film is there, or every chapter of the walkthrough is.
+/// How many chapters the walkthrough of a card has, and how many of them are there. Its newest one
+/// says so: when a story is told again in more chapters or in fewer, old ones stand among the new
+/// until each has its place taken. None for one film.
+pub(super) fn so_far<'a>(card: impl IntoIterator<Item = &'a Shelved>) -> Option<Part> {
+    let card: Vec<&Shelved> = card.into_iter().collect();
+    let of = card.iter().max_by_key(|one| one.film.created)?.film.chapter.as_ref()?.of;
+    Some(Part { number: card.iter().filter(|one| one.is_one_of(of)).count() as u32, of })
+}
+
+/// Whether nothing of a card is missing: the film is there, or every chapter of the walkthrough is,
+/// and none of an earlier telling.
 pub fn whole<'a>(card: impl IntoIterator<Item = &'a Shelved>) -> bool {
     let card: Vec<&Shelved> = card.into_iter().collect();
-    let Some(last) = card.last() else { return false };
-    last.film.chapter.as_ref().is_none_or(|chapter| chapter.of as usize == card.len())
+    !card.is_empty() && so_far(card.iter().copied()).is_none_or(|there| there.number == there.of && card.len() == there.of as usize)
 }
 
 /// What the person hears once `film` was made: which film Open plays, and what it is called. A
@@ -71,8 +80,8 @@ pub fn news(films: &[Shelved], film: &Film) -> Option<(Film, String)> {
 
 /// "3 chapters", or "2 of 3 chapters" while it is unfinished. None for one film.
 pub fn chapters(card: &[&Shelved]) -> Option<String> {
-    let of = card.first()?.film.chapter.as_ref()?.of;
-    Some(if whole(card.iter().copied()) { format!("{of} chapters") } else { format!("{} of {of} chapters", card.len()) })
+    let Part { number, of } = so_far(card.iter().copied())?;
+    Some(if whole(card.iter().copied()) { format!("{of} chapters") } else { format!("{number} of {of} chapters") })
 }
 
 /// How long all of a card runs, in seconds.
@@ -192,6 +201,11 @@ impl Shelved {
         Shelved { path: there(films.film(&film.id)), small: there(films.small(&film.id)), film }
     }
 
+    /// It is a chapter of a walkthrough in `of` parts.
+    pub(super) fn is_one_of(&self, of: u32) -> bool {
+        self.film.chapter.as_ref().is_some_and(|chapter| chapter.of == of)
+    }
+
     /// What a card offers, in this order. `session`: one of its sessions is still there.
     pub fn deeds(&self, session: bool) -> Vec<Deed> {
         if self.path.is_none() {
@@ -247,7 +261,8 @@ pub fn strip<'a>(films: &'a [Shelved], session: &str, dismissed: &BTreeSet<Strin
 /// its walkthrough.
 pub fn of_pull_request<'a>(films: &'a [Shelved], reference: &str) -> Option<Vec<&'a Shelved>> {
     let newest = films.iter().find(|shelved| shelved.path.is_some() && shelved.film.subject.kind == SubjectKind::PullRequest && shelved.film.subject.reference.eq_ignore_ascii_case(reference))?;
-    Some(told_with(films, newest).into_iter().filter(|one| one.path.is_some()).collect())
+    let card: Vec<&Shelved> = told_with(films, newest).into_iter().filter(|one| one.path.is_some()).collect();
+    (!card.is_empty()).then_some(card)
 }
 
 /// Forget the strips of films that are gone; whether there were any. `films` is the whole list as it
@@ -441,6 +456,27 @@ mod tests {
         assert_eq!(news(&[], &film("x", "The cache", SubjectKind::Topic, "x")).map(|(film, name)| (film.id, name)), Some(("x".into(), "The cache".into())));
     }
 
+    /// The story is told again in three chapters, and the first of them is there. The old second one,
+    /// "2 of 2", does not make it whole: the chapters that count are those of the newest telling.
+    #[test]
+    fn chapters_of_two_tellings_make_no_whole_walkthrough() {
+        let made = |id: &str, number: u32, of: u32, created: u64| shelved(Film { created, ..chapter(id, "a", number, of) });
+        let old = made("old2", 2, 2, 10);
+        let says = |films: &[Shelved]| (whole(cards(films)[0].iter().copied()), chapters(&cards(films)[0]));
+        let films = vec![made("new1", 1, 3, 20), old.clone()];
+        assert_eq!(says(&films), (false, Some("1 of 3 chapters".into())));
+        assert!(strip(&films, "s-1", &BTreeSet::new()).is_none());
+        // The last one is there before the second one was told again.
+        let films = vec![made("new3", 3, 3, 30), made("new1", 1, 3, 20), old.clone()];
+        assert_eq!(says(&films), (false, Some("2 of 3 chapters".into())));
+        assert!(news(&films, &films[0].film).is_none());
+        let films = vec![made("new2", 2, 3, 40), films[0].clone(), films[1].clone()];
+        assert_eq!(says(&films), (true, Some("3 chapters".into())));
+        // Told in fewer chapters: the old ones after them say nothing of how many there are now.
+        let films = vec![made("short1", 1, 2, 50), films[0].clone(), films[1].clone()];
+        assert_eq!(says(&films), (false, Some("1 of 2 chapters".into())));
+    }
+
     /// The newest film of a session is spoken of once, in the session it is about and in the one that
     /// made it.
     #[test]
@@ -483,5 +519,9 @@ mod tests {
         assert_eq!(of(&films, "acme/app#7"), None);
         films[2].path = None;
         assert_eq!(of(&films, "acme/app#42").as_deref(), Some("a"));
+        // The draft of a chapter whose whole film is gone from the folder.
+        let part = |id: &str, draft: bool| shelved(Film { draft, subject: Subject { kind: SubjectKind::PullRequest, reference: "acme/app#7".into() }, ..chapter(id, "g", 1, 2) });
+        let films = [part("draft", true), Shelved { path: None, ..part("whole", false) }];
+        assert_eq!(of_pull_request(&films, "acme/app#7"), None);
     }
 }

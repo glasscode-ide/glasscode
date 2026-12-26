@@ -349,10 +349,7 @@ impl Workspace {
     pub(crate) fn film_session_closed(&mut self, closed: &Session, cx: &mut Context<Self>) {
         let Some(left) = Left::of(closed) else { return };
         let goes = self.removing.contains(&closed.worktree);
-        if goes {
-            // Its pictures and its storyboard are about to go: a film of them cannot be finished.
-            self.video.stop_from(&left.session, &left.folder);
-        }
+        self.video.leave(&left, goes);
         self.video.gone.0.push((left, goes));
         self.clean_films(cx);
     }

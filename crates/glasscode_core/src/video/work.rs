@@ -17,6 +17,7 @@
 //! Every function reads or writes the disk: call them from a background task.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use super::storyboard::{self, SHEET, Storyboard};
@@ -45,6 +46,14 @@ pub fn folder(root: &Path, worktree: &Path, folder: &Path) -> PathBuf {
     home(root).join(crate::effects::short_hash(&if cfg!(any(target_os = "macos", windows)) { whole.to_lowercase() } else { whole }))
 }
 
+/// The takes that are in use. A computer that sleeps for days wakes with files that look old, and the
+/// film that waits for the person says only later that they are its own ([`Work::keep`]).
+static IN_USE: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn in_use() -> MutexGuard<'static, Vec<PathBuf>> {
+    IN_USE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// One call of the engine: the files it gets, in a folder that goes with this.
 pub struct Work {
     /// Where the recordings and the half-made files are: the engine's `--scratch`.
@@ -65,6 +74,7 @@ impl Work {
         let beside = storyboard.parent().unwrap_or(storyboard);
         let scratch = folder(root, worktree, beside);
         let take = scratch.join(format!("{TAKE}{}", crate::model::new_id()));
+        in_use().push(take.clone());
         let work = Work { storyboard: take.join("storyboard.json"), scratch, read, take, worktree: worktree.to_path_buf() };
         let put = |file: &Path, bytes: &[u8]| {
             let made = std::fs::create_dir_all(file.parent().unwrap_or(file)).and_then(|()| std::fs::write(file, bytes));
@@ -144,6 +154,7 @@ impl Work {
 impl Drop for Work {
     fn drop(&mut self) {
         clear(&self.take);
+        in_use().retain(|take| *take != self.take);
     }
 }
 
@@ -174,7 +185,7 @@ pub fn sweep(root: &Path) {
 
 /// Whether nothing was made from it for so long: a folder's own time is that of the last take in it.
 fn unused(at: &Path, kept: Duration) -> bool {
-    std::fs::metadata(at).and_then(|meta| meta.modified()).is_ok_and(|used| used.elapsed().is_ok_and(|ago| ago > kept))
+    !in_use().iter().any(|take| take.starts_with(at)) && std::fs::metadata(at).and_then(|meta| meta.modified()).is_ok_and(|used| used.elapsed().is_ok_and(|ago| ago > kept))
 }
 
 /// Remove a folder that was found unused. A preview can begin in it at that very moment, and would
@@ -227,6 +238,35 @@ mod tests {
         let (root, folder) = used(KEPT / 2);
         sweep(root.path());
         assert!(folder.join("voice").join("one.wav").is_file());
+    }
+
+    /// The computer slept for a week while a film waited for the person: its files look old, and are
+    /// still in use.
+    #[test]
+    fn a_take_that_is_in_use_stays_however_old_it_looks() {
+        let (root, worktree) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let beside = worktree.path().join(storyboard::FOLDER).join("a-video");
+        std::fs::create_dir_all(&beside).unwrap();
+        std::fs::write(beside.join("storyboard.json"), "{}").unwrap();
+        let work = Work::begin(root.path(), worktree.path(), &beside.join("storyboard.json"), false).unwrap();
+        let long_ago = |at: &Path, ago: Duration| filetime::set_file_mtime(at, filetime::FileTime::from_system_time(std::time::SystemTime::now() - ago)).unwrap();
+        for (take, folder) in [(TAKE_KEPT * 2, Duration::ZERO), (KEPT * 2, KEPT * 2)] {
+            long_ago(&work.take, take);
+            long_ago(&work.scratch, folder);
+            sweep(root.path());
+            assert!(work.storyboard.is_file(), "{take:?}, {folder:?}");
+        }
+        // One that a closed Glasscode left behind goes.
+        let left = work.scratch.join(format!("{TAKE}left"));
+        std::fs::create_dir(&left).unwrap();
+        long_ago(&left, TAKE_KEPT * 2);
+        sweep(root.path());
+        assert!(!left.exists() && work.storyboard.is_file());
+        let scratch = work.scratch.clone();
+        drop(work);
+        long_ago(&scratch, KEPT * 2);
+        sweep(root.path());
+        assert!(!scratch.exists());
     }
 
     /// A preview began in it after the look that found it unused.

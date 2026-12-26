@@ -73,6 +73,16 @@ impl FirstLook {
         }
     }
 
+    /// Whether nothing was decided yet: its pictures are being drawn, or the person has it before them.
+    pub fn undecided(&self) -> bool {
+        matches!(*self.state(), State::Drawing | State::Waits(_))
+    }
+
+    /// The pictures are there: from now on it waits for the person's word.
+    pub fn show(&self, shown: Shown) {
+        *self.state() = State::Waits(shown);
+    }
+
     /// The person's word. False when nothing waits for it: it was given already, or the render was
     /// stopped.
     pub fn say(&self, said: Said) -> bool {
@@ -87,7 +97,7 @@ impl FirstLook {
     /// Wait for the person's word on what is `shown`; None when the job was stopped. `keep` is called now
     /// and then: the files the film is made of must still be there after a night.
     pub(super) fn wait(&self, shown: Shown, job: &Job, keep: impl Fn()) -> Option<Said> {
-        *self.state() = State::Waits(shown);
+        self.show(shown);
         let mut kept = Instant::now();
         loop {
             {
@@ -118,6 +128,7 @@ mod tests {
     fn a_word_counts_only_while_it_is_waited_for() {
         let (look, job) = (FirstLook::new(), Job::new());
         assert!(!look.say(Said::Render) && look.waits().is_none(), "the pictures are not there yet");
+        assert!(look.undecided());
         let shown = Shown { seconds: 61., sheet: "take-1/sheet.png".into() };
         let waiter = std::thread::spawn({
             let (look, job, shown) = (look.clone(), job.clone(), shown.clone());
@@ -127,9 +138,10 @@ mod tests {
             std::thread::sleep(Duration::from_millis(5));
         }
         assert_eq!(look.waits(), Some(shown));
+        assert!(look.undecided());
         assert!(look.say(Said::Change("shorter".into())));
         assert!(!look.say(Said::Render), "the first word counts");
         assert_eq!(waiter.join().unwrap(), Some(Said::Change("shorter".into())));
-        assert!(!look.say(Said::Render) && look.waits().is_none());
+        assert!(!look.say(Said::Render) && look.waits().is_none() && !look.undecided());
     }
 }

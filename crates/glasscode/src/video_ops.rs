@@ -80,8 +80,6 @@ pub struct Making {
     pub waits: Option<Shown>,
     /// The person was told that it waits.
     pub(crate) told: bool,
-    /// Who asked holds the line until there is an answer.
-    held: bool,
 }
 
 impl Making {
@@ -100,9 +98,10 @@ impl Making {
         self.first_look.is_some() && self.waits.is_none() && !self.told
     }
 
-    /// Whether who asked for the film hears how it ends.
-    pub(crate) fn heard(&self) -> bool {
-        self.held || self.job.followed()
+    /// The person sees its storyboard first, and has not decided on it yet. It is asked of the render
+    /// itself, which can be ahead of what the window knows.
+    fn undecided(&self) -> bool {
+        self.first_look.as_ref().is_some_and(|look| look.undecided())
     }
 }
 
@@ -135,7 +134,7 @@ impl VideoState {
     pub(crate) fn begin(&mut self, storyboard: PathBuf, session: Option<String>, job: Arc<Job>) -> u64 {
         self.asked += 1;
         self.failed.remove(&storyboard);
-        self.making.push(Making { number: self.asked, storyboard, session, job, progress: None, chapter: None, first_look: None, waits: None, told: false, held: false });
+        self.making.push(Making { number: self.asked, storyboard, session, job, progress: None, chapter: None, first_look: None, waits: None, told: false });
         self.asked
     }
 
@@ -200,6 +199,39 @@ impl VideoState {
         self.making.iter_mut().find(|making| making.waits.is_some() && making.is_from(session, folder))
     }
 
+    /// The person asks for a change of the storyboard that waits for them, if one does: the message that
+    /// tells the session so, and the render that ends with the same words when somebody follows it.
+    /// They are not lost on one who asked once and went away: the message is for when that answer is
+    /// not taken (`Job::taken`).
+    pub(crate) fn change(&mut self, session: &str, folder: &Path, words: &str) -> (String, Option<Arc<Job>>) {
+        let Some(making) = self.waiting(session, folder) else { return (words.to_string(), None) };
+        let follower = making.job.followed().then(|| making.job.clone());
+        if !making.say(Said::Change(words.to_string())) {
+            return (words.to_string(), None);
+        }
+        match answers::asked(words) {
+            Reply::Done { text, .. } => (text, follower),
+            Reply::Waiting { .. } => (words.to_string(), None),
+        }
+    }
+
+    /// The person sees the storyboard of a film of `folder` or `session` first, and has not decided on
+    /// it yet.
+    fn undecided(&self, session: &str, folder: &Path) -> bool {
+        self.made_from(session, folder).any(Making::undecided)
+    }
+
+    /// The film session `left` is no more. What it asked the person about is asked no more either: only
+    /// its tab could show it, and the render would wait for ever. A film they agreed with is still made,
+    /// unless its folder goes with the worktree (`goes`).
+    pub(crate) fn leave(&self, left: &Left, goes: bool) {
+        if goes {
+            // Its pictures and its storyboard are about to go: a film of them cannot be finished.
+            self.stop_from(&left.session, &left.folder);
+        }
+        self.stop_undecided(&left.session);
+    }
+
     /// What waits for the person of the film of `folder` or `session`.
     pub(crate) fn waits(&self, session: &str, folder: &Path) -> Option<&Shown> {
         self.making.iter().filter(|making| making.is_from(session, folder)).find_map(|making| making.waits.as_ref())
@@ -224,6 +256,11 @@ impl VideoState {
 
     pub(crate) fn is_from(&self, session: &str, folder: &Path) -> bool {
         self.made_from(session, folder).next().is_some()
+    }
+
+    /// Stop what `session` asked the person about, while they have not decided.
+    pub(crate) fn stop_undecided(&self, session: &str) {
+        self.making.iter().filter(|making| making.session.as_deref() == Some(session) && making.undecided()).for_each(|making| making.job.cancel());
     }
 
     pub(crate) fn stop_from(&self, session: &str, folder: &Path) {
@@ -283,8 +320,7 @@ fn asked(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Asked, Reply> {
             Some(session) => Place::Worktree(session.worktree.clone()),
             None => return Err(failed("This session has no worktree on this computer, so no film is made of it here.")),
         },
-        // A button of the app names the whole path.
-        Channel::Ui => Place::Folder(whole(None).parent().unwrap_or(Path::new("")).to_path_buf()),
+        Channel::Ui => place_of(&ws.state.sessions, &whole(None)),
         _ => match &caller.cwd {
             Some(cwd) => Place::Folder(cwd.clone()),
             None => return Err(failed("Run this in the worktree the storyboard is in.")),
@@ -295,6 +331,22 @@ fn asked(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Asked, Reply> {
         Place::Folder(_) => None,
     })));
     Ok(Asked { place, path, world: Arc::new(world), strangers: Arc::new(strangers(ws)?) })
+}
+
+/// Where the storyboard lies whose whole path a button of the app names: in the worktree of its film
+/// session, as the app has it, which can be a folder without git.
+fn place_of(sessions: &[model::Session], storyboard: &Path) -> Place {
+    match maker(sessions, None, storyboard) {
+        Some(session) => Place::Worktree(session.worktree.clone()),
+        None => Place::Folder(storyboard.parent().unwrap_or(Path::new("")).to_path_buf()),
+    }
+}
+
+/// The film session that makes a film of `storyboard`: the one that asked for it, whichever folder of
+/// its worktree that lies in, else the one whose folder it is. The person's own render names none.
+pub(crate) fn maker<'a>(sessions: &'a [model::Session], asker: Option<&str>, storyboard: &Path) -> Option<&'a model::Session> {
+    let asked = sessions.iter().find(|session| asker == Some(session.id.as_str()) && session.film.is_some());
+    asked.or_else(|| sessions.iter().find(|session| Left::of(session).is_some_and(|left| paths::below(&left.folder, storyboard).is_some())))
 }
 
 /// Which worktrees have a stranger's files. It is asked of the worktree and not of who calls: the
@@ -334,7 +386,7 @@ fn film_session<'a>(ws: &'a Workspace, caller: &Caller, storyboard: &Path) -> Op
     match caller.session.as_deref().and_then(|id| ws.state.session(id)) {
         Some(session) if session.film.is_some() || !ws.caller_is_person(caller) => makes(session),
         _ if !ws.caller_is_person(caller) => None,
-        _ => ws.state.sessions.iter().filter_map(makes).find(|(session, _)| Left::of(session).is_some_and(|left| paths::below(&left.folder, storyboard).is_some())),
+        _ => maker(&ws.state.sessions, None, storyboard).and_then(makes),
     }
 }
 
@@ -414,9 +466,9 @@ fn video_preview(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let asked = asked(ws, caller, op)?;
     // They look at the app's own copy, so this could not change it. It would only leave the session
     // with another storyboard than the one that is decided on.
-    let looks = ws.video.waits(caller.session.as_deref().unwrap_or_default(), asked.path.parent().unwrap_or(&asked.path)).is_some();
-    if looks && !ws.caller_is_person(caller) {
-        return Err(failed("The person is looking at this film's storyboard, so it is not drawn again now. The render that waits for them ends with their answer: go on from that."));
+    let theirs = ws.video.undecided(caller.session.as_deref().unwrap_or_default(), asked.path.parent().unwrap_or(&asked.path));
+    if theirs && !ws.caller_is_person(caller) {
+        return Err(failed("This film's storyboard is shown to the person, so it is not drawn again now. The render that waits for them ends with their answer: go on from that."));
     }
     let at = make::seconds(op.text("at")).map_err(usage)?;
     let tts = film_voice(ws, caller, &asked.path).unwrap_or(ws.state.film_defaults.voice).to_look();
@@ -466,14 +518,18 @@ fn video_render(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
         move |ws, r, _, cx| {
             // `glasscode wait` and `glasscode cancel` reach the caller's job. One that only waits for
             // the answer has none: the window still shows how far it is, and stops it.
-            let (held, job) = (r.job().is_none(), r.job().unwrap_or_else(Job::new));
+            let job = r.job().unwrap_or_else(Job::new);
             let asker = session.clone();
             let number = ws.video.begin(asked.path.clone(), session, job.clone());
             ws.video.reads_by(ws.state.film_defaults.voice);
             let default_voice = ws.video.default_voice.clone();
             let first_look = shown_first.then(FirstLook::new);
             if let Some(making) = ws.video.making.last_mut() {
-                (making.chapter, making.first_look, making.held) = (chapter, first_look.clone(), held);
+                (making.chapter, making.first_look) = (chapter, first_look.clone());
+            }
+            // The session was closed while the person was asked whether it may.
+            if let Some(gone) = asker.as_deref().filter(|id| ws.state.session(id).is_none()) {
+                ws.video.stop_undecided(gone);
             }
             ws.watch_film(number, cx);
             let task = cx.background_spawn(async move {
@@ -747,10 +803,115 @@ mod tests {
         assert!(job.cancelled() && !state.making[1].job.cancelled());
     }
 
-    /// Who asked hears the answer when it holds the line or asks for it. An agent that ended its
-    /// turn does neither: it is told in a message then (`Workspace::film_change`).
+    /// The person has the storyboard of `state`'s last film before them.
+    fn show(state: &mut VideoState) {
+        let making = state.making.last_mut().unwrap();
+        let (look, shown) = (FirstLook::new(), Shown { seconds: 61., sheet: "/home/work/take-1/sheet.png".into() });
+        look.show(shown.clone());
+        (making.first_look, making.waits) = (Some(look), Some(shown));
+    }
+
+    /// Only the tab of a film session can show its storyboard: once it is closed nobody can answer.
     #[test]
-    fn a_film_knows_whether_who_asked_for_it_still_listens() {
+    fn a_storyboard_is_not_waited_for_once_its_session_is_closed() {
+        let folder = Path::new("/wt/shop/.show-me-how/a-video");
+        let left = Left { session: "s-1".into(), worktree: "/wt/shop".into(), folder: folder.to_path_buf() };
+        let mut state = VideoState::default();
+        // Before the person, still drawn for them, agreed with, and one that nobody has to see.
+        for file in ["waits.json", "drawn.json", "agreed.json", "plain.json"] {
+            state.begin(folder.join(file), Some("s-1".into()), Job::new());
+            match file {
+                "waits.json" => show(&mut state),
+                "drawn.json" => state.making.last_mut().unwrap().first_look = Some(FirstLook::new()),
+                "agreed.json" => {
+                    show(&mut state);
+                    assert!(state.making.last_mut().unwrap().say(Said::Render));
+                }
+                _ => {}
+            }
+        }
+        // Another film session makes one of its folder, and is there to show it.
+        state.begin(folder.join("other.json"), Some("s-2".into()), Job::new());
+        show(&mut state);
+        let stopped = |state: &VideoState| state.making.iter().map(|making| making.job.cancelled()).collect::<Vec<_>>();
+        state.leave(&left, false);
+        assert_eq!(stopped(&state), [true, true, false, false, false]);
+        state.leave(&left, true);
+        assert_eq!(stopped(&state), [true; 5], "the folder goes with its worktree");
+    }
+
+    /// A session that asks once how far its render is and ends its turn looks for a moment as one that
+    /// follows it. The person's words are there to be sent all the same.
+    #[test]
+    fn the_words_of_the_person_are_kept_until_somebody_has_them() {
+        let folder = Path::new("/wt/shop/.show-me-how/a-video");
+        let change = |waits: bool, asks: bool| {
+            let mut state = VideoState::default();
+            state.begin(folder.join("storyboard.json"), Some("s-1".into()), Job::new());
+            if waits {
+                show(&mut state);
+            }
+            if asks {
+                state.making[0].job.ask();
+            }
+            state.change("s-1", folder, "shorter")
+        };
+        let (message, follower) = change(true, true);
+        assert!(message.starts_with("Not rendered, the person asks: shorter"), "{message:?}");
+        assert!(follower.is_some_and(|job| job.followed() && !job.taken()));
+        let (message, follower) = change(true, false);
+        assert!(message.starts_with("Not rendered, the person asks: shorter") && follower.is_none());
+        // No render waits for them: the words go as they are.
+        assert!(matches!(change(false, true), (message, None) if message == "shorter"));
+    }
+
+    /// The window looks every half second, and the pictures take a while to be drawn.
+    #[test]
+    fn a_storyboard_is_the_persons_from_the_first_picture_on() {
+        let folder = Path::new("/wt/shop/.show-me-how/a-video");
+        let mut state = VideoState::default();
+        state.begin(folder.join("storyboard.json"), Some("s-1".into()), Job::new());
+        assert!(!state.undecided("s-1", folder), "nobody has to see this one");
+        state.making[0].first_look = Some(FirstLook::new());
+        assert!(state.undecided("s-1", folder) && !state.undecided("s-2", Path::new("/wt/shop/.show-me-how/another")));
+        show(&mut state);
+        state.making[0].waits = None;
+        assert!(state.undecided("s-1", folder), "the window has not looked yet");
+        state.making[0].say(Said::Render);
+        assert!(!state.undecided("s-1", folder));
+    }
+
+    fn film_session(id: &str, worktree: &Path, folder: &str) -> model::Session {
+        let film = json!({ "folder": folder, "subject": { "kind": "topic", "reference": "t" }, "length": "quick", "storyboard_first": true });
+        serde_json::from_value(json!({ "id": id, "project_id": "p", "worktree": worktree, "branch": "", "title": id, "agent": "claude", "created_at": 0, "film": film })).unwrap()
+    }
+
+    /// A film session can name another folder of its worktree. It is told of, and shown, as its film.
+    #[test]
+    fn a_film_is_made_by_the_session_that_asked_for_it() {
+        let worktree = Path::new("/wt/shop");
+        let sessions = [film_session("f-1", worktree, "a-video"), film_session("f-2", worktree, "b-video")];
+        let storyboard = |folder: &str| worktree.join(".show-me-how").join(folder).join("storyboard.json");
+        let of = |asker: Option<&str>, folder: &str| maker(&sessions, asker, &storyboard(folder)).map(|session| session.id.as_str());
+        assert_eq!(of(Some("f-1"), "other"), Some("f-1"));
+        assert_eq!(of(Some("f-1"), "b-video"), Some("f-1"));
+        // The person's own, and one of a session that makes no film.
+        assert_eq!((of(None, "b-video"), of(Some("s-1"), "b-video"), of(None, "other")), (Some("f-2"), Some("f-2"), None));
+    }
+
+    /// "Try again" in a project that is a plain folder.
+    #[test]
+    fn a_button_finds_the_storyboard_of_a_folder_without_git() {
+        let shop = Path::new("/notes/shop");
+        let folder = shop.join(".show-me-how").join("a-video");
+        let place = |sessions: &[model::Session]| place_of(sessions, &folder.join("storyboard.json"));
+        assert_eq!(place(&[film_session("f-1", shop, "a-video")]), Place::Worktree(shop.into()), "git is not asked");
+        assert_eq!(place(&[]), Place::Folder(folder.clone()), "no film session: where git says");
+    }
+
+    /// A film that waits for the person is not one that is only being made.
+    #[test]
+    fn a_film_knows_whether_its_storyboard_is_shown_first() {
         let mut state = VideoState::default();
         state.begin("/wt/shop/.show-me-how/a-video/storyboard.json".into(), Some("s-1".into()), Job::new());
         let making = &mut state.making[0];
@@ -759,11 +920,6 @@ mod tests {
         assert!(making.draws_first());
         making.told = true;
         assert!(!making.draws_first(), "they have it before them, or have answered");
-        assert!(!making.heard());
-        making.job.ask();
-        assert!(making.heard());
-        making.held = true;
-        assert!(making.heard());
         // It is not one that waits for the person.
         assert!(!making.say(Said::Render) && state.waiting("s-1", Path::new("/elsewhere")).is_none());
     }

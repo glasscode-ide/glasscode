@@ -440,16 +440,32 @@ impl<'a> Ahead<'a> {
     }
 }
 
-/// The value at `from` when it stands in quotes, and is not replaced yet.
+/// The value at `from` when it stands in quotes, and is not replaced yet. A quote that is escaped is a
+/// part of it. The next value in such quotes begins with one that is not, so no two of them read the
+/// same text.
 fn quoted_at(text: &str, from: usize) -> Option<Range<usize>> {
     let quote = ["\"", "'", "\\\""].into_iter().find(|quote| text[from..].starts_with(quote))?;
     let from = from + quote.len();
-    let end = text[from..].find(quote).map_or(text.len(), |length| from + length);
+    let mut slashes = 0;
+    let end = text[from..].bytes().position(|byte| {
+        // In a text that is itself quoted, each backslash of the value is two, and its quotes have one
+        // more: `\"` ends it, and `\\\"` does not.
+        let ends = quote.ends_with(char::from(byte)) && if quote.len() == 1 { slashes % 2 == 0 } else { slashes % 4 == 1 };
+        slashes = if byte == b'\\' { slashes + 1 } else { 0 };
+        ends
+    });
+    let end = end.map_or(text.len(), |length| from + length + 1 - quote.len());
     (from < end && &text[from..end] != SECRET).then_some(from..end)
 }
 
 /// The brackets that close what a value is in.
 const CLOSING: [char; 3] = ['}', ']', ')'];
+
+/// Whether a value goes on after a bracket in it, from what follows: a password does, and what closes
+/// a call or an object is followed by nothing, or by a sign (`).then(`, `}</script>`).
+fn goes_on(after: &str) -> bool {
+    after.trim_start_matches(CLOSING).trim_start_matches(['@', '#', '$', '%', '^', '~', '!']).starts_with(|c: char| c.is_alphanumeric() || c == '_')
+}
 
 /// The values without quotes, up to a space.
 struct Bare<'a> {
@@ -469,7 +485,7 @@ impl<'a> Bare<'a> {
     /// The value at `from`, when it is long enough to be a secret, is not replaced yet, and is no number
     /// and no `true`, `false` or `null`. A bracket at its end closes what it is in
     /// (`{"reset": false}`); one in the middle of it can be a part of a password, which is never
-    /// replaced by halves.
+    /// replaced by halves, and never left because its first half is a number.
     fn at(&mut self, from: usize) -> Option<Range<usize>> {
         let end = self.end.of(from);
         if self.trimmed.0 != end {
@@ -479,8 +495,9 @@ impl<'a> Bare<'a> {
         if self.text[from..end].starts_with(SECRET) && value.len() <= SECRET.len() {
             return None;
         }
-        let first = &self.text[from..self.closing.of(from).min(end)];
-        if matches!(first, "true" | "false" | "null") || !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit()) {
+        let (first, after) = self.text[from..end].split_at(self.closing.of(from).min(end) - from);
+        // Such a first part belongs to one value only, so what follows it is read once.
+        if (matches!(first, "true" | "false" | "null") || !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit())) && !goes_on(after) {
             return None;
         }
         (value.len() >= 6).then_some(value)
@@ -1579,6 +1596,66 @@ mod tests {
         assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
         // A long value goes as a whole.
         assert_eq!(scrub(&format!("PRIVATE_KEY={}", "aB3/+".repeat(20_000))), format!("PRIVATE_KEY={SECRET}"));
+    }
+
+    /// What begins as a number or as `true` does may still be a password: no half of it stays.
+    #[test]
+    fn a_password_that_begins_like_a_number_goes_as_a_whole() {
+        for (text, kept) in [
+            ("DB_PASSWORD=123)s3cr3tPass", "DB_PASSWORD=[secret]"),
+            ("API_KEY=true}hunter22 and more", "API_KEY=[secret] and more"),
+            ("log_in(password=2024])$ummer)", "log_in(password=[secret])"),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+        for text in ["ask(password=1234567)!", "f(password=true).then(g)", r#"{"passwordReset":null}]}</script>"#, "{passwordLength:1234567}/2"] {
+            assert_eq!(scrub(text), text);
+        }
+    }
+
+    /// A quote in a password does not end it.
+    #[test]
+    fn a_password_with_a_quote_in_it_goes_as_a_whole() {
+        for (text, kept) in [
+            (r#"{"password": "abc\"def", "user": "ada"}"#, r#"{"password": "[secret]", "user": "ada"}"#),
+            (r#"{"password": "abc\\", "user": "ada"}"#, r#"{"password": "[secret]", "user": "ada"}"#),
+            (r"password = 'it\'s mine'", "password = '[secret]'"),
+            // In a text that is itself quoted, each of the value's own quotes has two more.
+            (r#"-d "{\"password\": \"abc\\\"def\", \"n\": 1}""#, r#"-d "{\"password\": \"[secret]\", \"n\": 1}""#),
+            (r#"-d "{\"password\": \"abc\\\\\", \"n\": 1}""#, r#"-d "{\"password\": \"[secret]\", \"n\": 1}""#),
+            // Cut off before its end.
+            (r#"{"password": "abc\"def"#, r#"{"password": "[secret]"#),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+        for text in [r#"{"password": ""}"#, r#"\"password\": \"\""#] {
+            assert_eq!(scrub(text), text);
+        }
+    }
+
+    /// Four times the text takes about four times as long, not sixteen: whatever a value ends with, it
+    /// is read by that value only.
+    #[test]
+    fn values_with_brackets_and_quotes_are_read_once() {
+        let time = |line: &str| {
+            (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(scrub(line));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        for part in [r#"token=\\\""#, r#"token=\""#, r#"token="\""#, "token='\\'", "token=1)", "token=1))))x", "token=true}!", r#"token="a\"b","#] {
+            let (short, long) = (time(&part.repeat(8_000)), time(&part.repeat(32_000)));
+            assert!(long < short * 9 + std::time::Duration::from_millis(50), "{part}: {short:?}, then {long:?}");
+        }
+        let brackets = |count: usize| format!("{}1{}", "token=".repeat(count), ")".repeat(count * 5));
+        let (short, long) = (time(&brackets(5_000)), time(&brackets(20_000)));
+        assert!(long < short * 9 + std::time::Duration::from_millis(50), "{short:?}, then {long:?}");
     }
 
     /// The names that end at one place are judged together, and each for itself.

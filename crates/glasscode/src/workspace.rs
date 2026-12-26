@@ -1331,6 +1331,7 @@ impl Workspace {
     pub fn remove_session_quietly(&mut self, session_id: &str) {
         let Some(index) = self.state.sessions.iter().position(|s| s.id == session_id) else { return };
         let removed = self.state.sessions.remove(index);
+        self.video.stop_undecided(session_id);
         self.stop_terminal(session_id);
         agents::remove_session_files(session_id);
         self.state.pr_of.remove(session_id);

@@ -46,8 +46,10 @@ pub struct Job {
     progress: Mutex<Option<Progress>>,
     /// The steps that ran, in order: what a stop's reply says was done.
     done: Mutex<Vec<String>>,
-    /// When somebody last asked how far it is.
+    /// When the one who asked for it last asked how far it is.
     asked: Mutex<Option<Instant>>,
+    /// They have its answer.
+    taken: AtomicBool,
 }
 
 /// Who follows an op asks every second: after this long without a question nobody does.
@@ -95,16 +97,26 @@ impl Job {
         self.progress.lock().ok().and_then(|p| p.clone())
     }
 
-    /// Somebody asks how far it is.
+    /// Who asked for it asks how far it is.
     pub fn ask(&self) {
         if let Ok(mut asked) = self.asked.lock() {
             *asked = Some(Instant::now());
         }
     }
 
-    /// Whether somebody follows it now, and so hears its answer as it comes.
+    /// Whether they follow it now, and so may hear its answer as it comes. One who asked a single time
+    /// looks the same for a moment: only [`Job::taken`] says that they have it.
     pub fn followed(&self) -> bool {
         self.asked.lock().is_ok_and(|asked| asked.is_some_and(|at| at.elapsed() < FOLLOWED))
+    }
+
+    /// Its answer goes to who asked for it.
+    pub fn take(&self) {
+        self.taken.store(true, Ordering::SeqCst);
+    }
+
+    pub fn taken(&self) -> bool {
+        self.taken.load(Ordering::SeqCst)
     }
 
     /// A step ran (what a later stop says was done).

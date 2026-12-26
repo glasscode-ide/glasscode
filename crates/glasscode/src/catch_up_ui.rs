@@ -4,26 +4,36 @@
 //! the core (`glasscode_core::video::catch_up`); the film it starts is the tab's
 //! ([`Workspace::film_catch_up`]).
 
+use std::time::Instant;
+
 use glasscode_core::clock;
 use glasscode_core::model::AgentKind;
 use glasscode_core::video::catch_up;
 use gpui::{AnyElement, AppContext as _, ClickEvent, Context, prelude::*};
 
 use crate::center::Center;
+use crate::file_view::FileTabs;
 use crate::films_view::{put_away_button, small_word, strip_line};
 use crate::shell::View;
+use crate::video_tab::FilmTabs;
 use crate::workspace::Workspace;
+
+/// Whether the session's own tab is in front, and not Show me how or a file. `shown` is when a
+/// session was shown last (`TodayUi::navigated_at`).
+fn in_sight(session: &str, films: &mut FilmTabs, files: &mut FileTabs, shown: Option<Instant>) -> bool {
+    films.front(Some(session), shown).is_none() && files.front(session, shown).is_none()
+}
 
 impl Workspace {
     /// Note which session is on the screen now, when it is another than before. The window calls
     /// this for every change of its own, so nothing that shows a session has to think of it.
     pub(crate) fn visit_look(&mut self, cx: &mut Context<Self>) {
         let here = self.window_active && self.view == View::Sessions && self.center == Center::Session;
-        let on = self.state.active_session.as_deref().filter(|_| here);
-        if on == self.visits.on() {
+        let on = self.state.active_session.clone().filter(|id| here && in_sight(id, &mut self.film_tabs, &mut self.gh.files.tabs, self.today.navigated_at));
+        if on.as_deref() == self.visits.on() {
             return;
         }
-        let back = self.visits.look(on, &mut self.state.last_shown, clock::now_ms());
+        let back = self.visits.look(on.as_deref(), &mut self.state.last_shown, clock::now_ms());
         let sessions = &self.state.sessions;
         self.visits.keep(&mut self.state.last_shown, |id| sessions.iter().any(|session| session.id == id));
         self.save();
@@ -76,5 +86,26 @@ impl Workspace {
         let Some(session) = self.state.active_session.clone() else { return };
         self.visits.missed(&catch_up::Return { session, since_ms: clock::now_ms().saturating_sub(3 * catch_up::AWAY) }, 5);
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::*;
+
+    /// Someone who reads a file or looks at a film sees nothing of what the session behind it does.
+    #[test]
+    fn a_session_behind_another_tab_is_not_seen() {
+        let (mut films, mut files) = (FilmTabs::default(), FileTabs::default());
+        assert!(in_sight("s-1", &mut films, &mut files, None));
+        let (file, _) = files.open(Path::new("/w/shop"), "a.rs");
+        files.bring_to_front(file, "s-1");
+        assert!(!in_sight("s-1", &mut films, &mut files, None));
+        assert!(in_sight("s-1", &mut films, &mut files, Some(Instant::now())), "its own tab was picked since");
+        films.bring_to_front(Path::new("/w/shop"), Some("s-1"));
+        assert!(!in_sight("s-1", &mut films, &mut files, None));
+        assert!(in_sight("s-2", &mut films, &mut files, None), "another session came there");
     }
 }
