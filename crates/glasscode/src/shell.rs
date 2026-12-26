@@ -415,6 +415,7 @@ impl Workspace {
     }
 
     pub fn toggle_popover(&mut self, popover: Popover, cx: &mut Context<Self>) {
+        self.close_menus();
         self.popover = if self.popover == Some(popover) { None } else { Some(popover) };
         cx.notify();
     }

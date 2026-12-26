@@ -239,6 +239,7 @@ impl Workspace {
     /// Show a dialog, from its top and with the keyboard in it, over nothing that is still open.
     pub(crate) fn open_modal(&mut self, modal: Modal, cx: &mut Context<Self>) {
         self.close_menus();
+        self.popover = None;
         self.modal = Some(modal);
         self.dialog.opens();
         cx.notify();
@@ -325,6 +326,15 @@ mod tests {
         let menu = check(at(100., 480., 80., 38.), size(px(200.), px(170.)), LEFT);
         assert!(menu.up);
         assert_eq!((menu.at.y, menu.height), (px(306.), px(170.)));
+    }
+
+    #[test]
+    fn a_menu_stays_in_the_window_when_its_trigger_is_scrolled_away() {
+        for top in [-300., 700.] {
+            let menu = hangs(at(100., top, 80., 28.), size(px(200.), px(170.)), WINDOW, LEFT);
+            assert!(menu.at.y >= px(EDGE) && menu.at.y + menu.height <= WINDOW.height - px(EDGE), "{menu:?}");
+            assert_eq!(menu.height, px(170.));
+        }
     }
 
     #[test]
