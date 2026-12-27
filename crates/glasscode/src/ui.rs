@@ -109,7 +109,7 @@ pub fn choice_card(
         .py_2p5()
         .rounded(theme::sz(8.))
         .border_1()
-        .border_color(if selected { theme::accent() } else { theme::border() })
+        .border_color(if selected { theme::accent() } else { theme::button_edge() })
         .when(selected, |d| d.bg(theme::selected()))
         .cursor_pointer()
         .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))

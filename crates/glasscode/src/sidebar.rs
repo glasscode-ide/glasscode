@@ -566,7 +566,7 @@ pub fn project_row(line: ProjectLine, actions: RowActions) -> AnyElement {
             .text_ellipsis()
             .rounded_full()
             .border_1()
-            .border_color(theme::border())
+            .border_color(theme::button_edge())
             .text_size(theme::sz(10.5))
             .text_color(theme::muted())
             .font_weight(FontWeight::NORMAL)
