@@ -2,7 +2,7 @@
 //! status bar and the popovers over them. Where the person is (the view, and the session in
 //! Sessions) goes on a back list each time it changes, for the title bar's back and forward.
 
-use gpui::{Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, Stateful, Window, deferred, div, prelude::*, px};
+use gpui::{Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, MouseUpEvent, Stateful, Window, canvas, deferred, div, prelude::*, px};
 
 use crate::theme;
 use crate::ui;
@@ -428,6 +428,12 @@ impl Workspace {
             .flex()
             .bg(theme::rail())
             .children(frames::first_mark())
+            // For the tips (`ui::tip`): anywhere in the window, dialogs and menus too.
+            .child(
+                canvas(|_, _, _| (), |_, (), window, _| window.on_mouse_event(|_: &MouseUpEvent, phase, _, _| if phase.capture() { ui::pointer_released() }))
+                    .absolute()
+                    .size_0(),
+            )
             .child(rail)
             .child(
                 div()

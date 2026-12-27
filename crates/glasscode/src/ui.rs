@@ -657,15 +657,43 @@ pub fn picture_badge(words: impl Into<SharedString>) -> Div {
 
 /// The words that show when the pointer rests on a control: `.tooltip(ui::tip("Board"))`. For a
 /// control that shows an icon without its word, so that the word is one rest of the pointer away.
+///
+/// A press can change the word ("Hide the sidebar"), and the wait for the tip of the last frame can
+/// end just after it: that tip shows nothing, not the old word ([`is_stale`]).
 pub fn tip(words: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let words: SharedString = words.into();
-    move |_, cx| cx.new(|_| Tip(words.clone())).into()
+    let made = RELEASES.get().0;
+    move |_, cx| {
+        let (now, at) = RELEASES.get();
+        let words = (!is_stale(made, now, at.map(|at| at.elapsed()))).then(|| words.clone());
+        cx.new(|_| Tip(words)).into()
+    }
 }
 
-struct Tip(SharedString);
+thread_local! {
+    /// How many times a mouse button was let go over the window, and when last.
+    static RELEASES: std::cell::Cell<(u64, Option<Instant>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+/// The longest a tip waits before it shows (GPUI's own delay is half a second).
+const TIP_WAIT: Duration = Duration::from_millis(600);
+
+/// The window's root says when a mouse button was let go.
+pub(crate) fn pointer_released() {
+    RELEASES.set((RELEASES.get().0 + 1, Some(Instant::now())));
+}
+
+/// Whether a tip made after `made` releases is of a frame from before the last one, `ago`. Later than
+/// the wait it is not: nothing drew its control again, so its word still holds.
+fn is_stale(made: u64, now: u64, ago: Option<Duration>) -> bool {
+    made != now && ago.is_some_and(|ago| ago < TIP_WAIT)
+}
+
+struct Tip(Option<SharedString>);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let Some(words) = self.0.clone() else { return div() };
         div()
             .max_w(theme::sz(360.))
             .px(theme::sz(8.))
@@ -677,7 +705,7 @@ impl gpui::Render for Tip {
             .shadow_md()
             .text_size(theme::sz(12.))
             .text_color(theme::text())
-            .child(self.0.clone())
+            .child(words)
     }
 }
 
@@ -999,6 +1027,15 @@ fn paint_thumb(area: Bounds<Pixels>, hitbox: Hitbox, handle: ScrollHandle, windo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tip_from_before_a_click_shows_nothing_just_after_it() {
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert!(is_stale(3, 4, ms(80)), "the control may say another word now");
+        assert!(!is_stale(4, 4, ms(80)), "drawn after the click");
+        assert!(!is_stale(3, 4, ms(2000)), "the click changed nothing here");
+        assert!(!is_stale(0, 0, None));
+    }
 
     #[test]
     fn the_thumb_moves_from_top_to_end() {
