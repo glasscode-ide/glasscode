@@ -284,6 +284,8 @@ pub struct Texts<'a> {
 const VERSIONS_FROM: f32 = 1100.;
 /// The manager's orb, where it is in the bar.
 pub const ORB: f32 = 18.;
+/// What it takes of the bar.
+pub const ORB_ITEM: f32 = ORB + 10.;
 
 // Estimates at 100 %, for 11.5 px text; generous, so that an item goes before the bar clips one.
 const CHAR: f32 = 6.4;
@@ -371,8 +373,7 @@ pub fn widths(usage: &[Account], texts: &Texts, counts: Option<&Summary>) -> (f3
         + texts.account.map_or(0., |(short, _)| account(short))
         + fullest_width(&shown)
         + counts.map_or(0., counts_width)
-        + ORB
-        + 10.
+        + ORB_ITEM
         + mic_width(crate::glasscode_ui::VOICE);
     let optional = [
         usage_width(&shown, true, true) - usage_width(&shown, false, true),
@@ -406,7 +407,10 @@ pub fn fit(window: f32, width: f32, usage: &[Account], texts: &Texts, counts: Op
     let versions = window >= VERSIONS_FROM || texts.warning;
     let texts = Texts { cli: texts.cli.filter(|_| versions), ..*texts };
     let (kept, optional) = widths(usage, &texts, counts);
-    let shown = give_way(width, kept, &optional);
+    let mut shown = give_way(width, kept, &optional);
+    // Where the week meters gave way after them, there can be room for the versions again.
+    let taken = kept + optional.iter().zip(&shown).filter(|(_, shown)| **shown).map(|(width, _)| width).sum::<f32>();
+    shown[2] = shown[2] || taken + optional[2] <= width;
     Fit { words: shown[0], saved: shown[1], cli: shown[2] && versions, week: shown[3], plan: shown[4], github: shown[5], meters: shown[6] }
 }
 
@@ -2466,6 +2470,20 @@ mod tests {
         assert!(fit_in(1100., 1., &[], &texts).cli && !fit_in(1099., 1., &[], &texts).cli);
         assert!(!fit_in(1300., 1.3, &[], &texts).cli, "as at 100 %");
         assert!(fit_in(900., 1., &[], &Texts { warning: true, ..texts }).cli);
+    }
+
+    /// No room for them stands empty: they are back where the week meters have given way.
+    #[test]
+    fn the_versions_take_the_room_that_is_left() {
+        // With four accounts the week meters are wider than the versions.
+        let (usage, texts, counts) = ([two_accounts(), two_accounts()].concat(), busy_texts(), counts());
+        let (kept, optional) = widths(&usage, &texts, Some(&counts));
+        assert!(optional[3] > optional[2]);
+        // The words, the saved sessions and the week meters go, and the rest has just the room.
+        let room = kept + optional.iter().sum::<f32>() - optional[0] - optional[1] - optional[3];
+        let shown = |room: f32| fit(2000., room, &usage, &texts, Some(&counts));
+        assert_eq!(shown(room + 0.5), Fit { words: false, saved: false, cli: true, week: false, plan: true, github: true, meters: true });
+        assert!(!shown(room - 1.).cli && shown(room - 1.).github, "with less they are the first to go");
     }
 
     #[test]

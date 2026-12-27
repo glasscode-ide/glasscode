@@ -430,7 +430,7 @@ Slice U17. Use a home with made-up limits for one Claude and one Codex account, 
 | # | Do | Must see | P / F / – |
 |---|---|---|---|
 | 1 | Look at the status bar. | Left: branch, changes, agent and account, then a usage meter for each account with limits (5 hours and week; hot colour from 80 %), refresh, the GitHub account, CLI versions, saved sessions. Right: memory, terminals, ports. | |
-| 2 | Make the window narrower. | The branch, the changes and the agent's account always show, and the right side stays. The others give way in this order: the meters' words, the saved sessions, the CLI versions (always under 1100 px), the week meters, the account's plan, the GitHub account. Last the meters become one item with the highest percent; a click on it opens the same list. | |
+| 2 | Make the window narrower. | The branch, the changes and the agent's account always show, and the right side stays. The others give way in this order: the meters' words, the saved sessions, the CLI versions (always under 1100 px; they are back where the week meters leave them the room), the week meters, the account's plan, the GitHub account. Last the meters become one item with the highest percent; a click on it opens the same list. | |
 | 3 | Click a meter. Click "Open usage". | The Usage popover: each account with its limits and reset times. "Open usage" opens the Usage page. | |
 | 4 | Click the memory. | The Resources popover: project, worktree and program, with processor and memory. | |
 | 5 | Click × on a program; confirm. | One confirm line ("End <program> and N under it?"); the program ends. | |
