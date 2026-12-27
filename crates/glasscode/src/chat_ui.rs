@@ -52,6 +52,9 @@ const RECENT_ROWS: usize = 160;
 /// How often Glasscode presses the push-to-talk key while it listens: faster than Claude's
 /// release timer (200 ms), like a held key repeating.
 const HOLD_EVERY: Duration = Duration::from_millis(60);
+/// How long a clean-up of Claude's box goes on ([`clear_claude_box`]): Ctrl-L, then up to three
+/// rounds of backspaces 300 ms apart.
+const CLEARING: Duration = Duration::from_millis(1000);
 
 #[derive(Default)]
 pub struct ChatUi {
@@ -81,6 +84,8 @@ pub struct ChatPane {
     /// Sent, not in the session file yet (and when).
     pending: Vec<(String, Instant)>,
     voice: Voice,
+    /// Until when a clean-up of Claude's box goes on: a send waits for it before it pastes.
+    clearing_until: Option<Instant>,
     /// Text selected in the conversation (the copy key copies it), and the focus that takes that key.
     sel: Selection,
     focus: gpui::FocusHandle,
@@ -212,6 +217,7 @@ impl Workspace {
                     attached: 0,
                     pending: Vec::new(),
                     voice: Voice::Off,
+                    clearing_until: None,
                     sel: Selection::default(),
                     focus: cx.focus_handle(),
                     screen_seen: None,
@@ -432,7 +438,7 @@ impl Workspace {
             if let Some(pane) = self.chat.panes.get(id) {
                 pane.composer.update(cx, |c, cx| c.set_text(joined, cx));
             }
-            clear_claude_box(&terminal, cx);
+            self.clear_box(id, &terminal, in_box, cx);
             self.show_toast("Claude's own box had text typed in the Terminal view: it is in your message now. Check it and send.".to_string(), cx);
             return;
         }
@@ -443,13 +449,28 @@ impl Workspace {
             glasscode_core::words::record_with(glasscode_core::words::Origin::Composer(glasscode_core::words::ComposerKind::ChatView), &message, &untyped, Some(id), None);
         }
         let claude = session.agent == AgentKind::Claude;
+        let check_box = claude && attached == 0;
         let sid = id.to_string();
+        // A clean-up of Claude's box still going (the end of dictation) is waited out.
+        let wait = self.chat.panes.get(id).and_then(|p| p.clearing_until).map(|until| until.saturating_duration_since(Instant::now())).unwrap_or_default();
         cx.spawn(async move |this, cx| {
-            if leftover {
+            // Nothing erases in Claude's box once the message is in: a backspace that came after
+            // the paste took the message's end with it, and the Enter found nothing to send.
+            if !wait.is_zero() {
+                cx.background_executor().timer(wait).await;
+            }
+            // What is left in Claude's box (dictation, and the last of it still landing) goes
+            // before the paste, all of it: read again each round until the box is empty.
+            let left = if check_box { terminal.read_with(cx, |t, _| claude_box(t)) } else { String::new() };
+            if !left.is_empty() {
                 let _ = terminal.update(cx, |t, cx| t.write(b"\x0c".to_vec(), cx));
-                cx.background_executor().timer(Duration::from_millis(250)).await;
-                let _ = terminal.update(cx, |t, cx| erase_box(t, cx));
-                cx.background_executor().timer(Duration::from_millis(200)).await;
+                for _ in 0..4 {
+                    cx.background_executor().timer(Duration::from_millis(250)).await;
+                    if terminal.update(cx, |t, cx| erase_box(t, None, cx)) {
+                        break;
+                    }
+                }
+                cx.background_executor().timer(Duration::from_millis(150)).await;
             }
             // Paste the message into the agent's box, then give it a head start to land (a long
             // one takes longer) before the first Enter.
@@ -690,7 +711,7 @@ impl Workspace {
                     pane.composer.update(cx, |c, cx| c.set_text(joined, cx));
                 }
             }
-            clear_claude_box(&terminal, cx);
+            self.clear_box(id, &terminal, in_box, cx);
             let id = id.to_string();
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(700)).await;
@@ -762,7 +783,9 @@ impl Workspace {
                 // Done when the words have stopped changing for a moment (Claude transcribes
                 // the last bit after the key is let go), or nothing came at all.
                 let settled = !heard.is_empty() && since.elapsed() > Duration::from_millis(700) && steady.elapsed() > Duration::from_millis(900);
-                if settled || since.elapsed() > Duration::from_secs(12) {
+                // Nothing at all a few seconds after letting go: nothing more is coming.
+                let nothing = heard.trim().is_empty() && since.elapsed() > Duration::from_secs(4);
+                if settled || nothing || since.elapsed() > Duration::from_secs(12) {
                     done = Some((heard.trim().to_string(), *send, *discard, base.clone()));
                 }
             }
@@ -779,13 +802,16 @@ impl Workspace {
         };
         let Some(pane) = self.chat.panes.get_mut(id) else { return false };
         pane.voice = Voice::Off;
-        // The words stay in Glasscode's box (or go, when cancelled); Claude's own box is emptied.
-        if !words.is_empty() {
-            clear_claude_box(&terminal, cx);
-        }
         let text = if discard { base } else { join_words(&base, &words) };
+        let sending = send && !discard && !text.trim().is_empty();
         pane.composer.update(cx, |c, cx| c.set_text(text, cx));
-        if send && !discard && !words.is_empty() {
+        // The words stay in Glasscode's box (or go, when cancelled); Claude's own box is emptied.
+        // Not here when it is sent now: the send empties it first, then pastes, in that order (two
+        // clean-ups at once took the end of the pasted message).
+        if !words.is_empty() && !sending {
+            self.clear_box(id, &terminal, words, cx);
+        }
+        if sending {
             self.chat_send(id, cx);
         }
         cx.notify();
@@ -814,6 +840,14 @@ impl Workspace {
             *d |= discard;
         }
         cx.notify();
+    }
+
+    /// [`clear_claude_box`] for a session's Chat view, whose next send waits until it is over.
+    fn clear_box(&mut self, id: &str, terminal: &gpui::Entity<crate::terminal::TerminalView>, text: String, cx: &mut Context<Self>) {
+        clear_claude_box(terminal, text, cx);
+        if let Some(pane) = self.chat.panes.get_mut(id) {
+            pane.clearing_until = Some(Instant::now() + CLEARING);
+        }
     }
 
     // ----- drawing ---------------------------------------------------------------------------
@@ -1521,15 +1555,16 @@ pub(crate) fn claude_start_screen(tail: &str, typed: &str) -> (bool, bool) {
     (drawn, message_box)
 }
 
-/// Empty Claude's own box: Ctrl-L (Claude's "clear input"), then, if anything is still there
-/// (its last words came after, or the key does something else), End and a backspace a letter.
-fn clear_claude_box(terminal: &gpui::Entity<crate::terminal::TerminalView>, cx: &mut gpui::App) {
+/// Empty Claude's own box of `text` (dictation, or what moved into the message): Ctrl-L, then,
+/// while that text is still there, End and a backspace a letter. Claude 2.1.355 keeps the box on
+/// Ctrl-L, so the backspaces do it.
+fn clear_claude_box(terminal: &gpui::Entity<crate::terminal::TerminalView>, text: String, cx: &mut gpui::App) {
     terminal.update(cx, |t, cx| t.write(b"\x0c".to_vec(), cx));
     let terminal = terminal.clone();
     cx.spawn(async move |cx| {
         for _ in 0..3 {
             cx.background_executor().timer(Duration::from_millis(300)).await;
-            let done = terminal.update(cx, |t, cx| erase_box(t, cx));
+            let done = terminal.update(cx, |t, cx| erase_box(t, Some(&text), cx));
             if done {
                 break;
             }
@@ -1538,10 +1573,16 @@ fn clear_claude_box(terminal: &gpui::Entity<crate::terminal::TerminalView>, cx: 
     .detach();
 }
 
-/// Backspace away what is left in Claude's box; true when it was already empty.
-fn erase_box(t: &mut crate::terminal::TerminalView, cx: &mut Context<crate::terminal::TerminalView>) -> bool {
+/// Backspace away what is in Claude's box; true when there is nothing to take: the box is empty,
+/// or, with `only`, holds something other than (part of) that text (a message pasted since),
+/// which stays.
+fn erase_box(t: &mut crate::terminal::TerminalView, only: Option<&str>, cx: &mut Context<crate::terminal::TerminalView>) -> bool {
     let left = claude_box(t);
-    if left.is_empty() {
+    let take = match only {
+        Some(text) => only_part_of(&left, text),
+        None => !left.is_empty(),
+    };
+    if !take {
         return true;
     }
     let mut keys = b"\x1b[F".to_vec();
@@ -1565,6 +1606,12 @@ fn still_in_box(in_box: &str, message: &str) -> bool {
 fn same_message(recorded: &str, sent: &str) -> bool {
     let (recorded, sent) = (squash(recorded), squash(sent));
     !sent.is_empty() && (recorded == sent || recorded.starts_with(&sent) || sent.starts_with(&recorded) && recorded.len() > 40)
+}
+
+/// Whether Claude's box (`left`) holds something, and nothing but (part of) `text`.
+fn only_part_of(left: &str, text: &str) -> bool {
+    let left = squash(left);
+    !left.is_empty() && squash(text).contains(&left)
 }
 
 /// Text compared without its spacing (a transcript and its copy wrap differently).
@@ -1599,7 +1646,7 @@ fn status_line(tail: &str) -> Option<String> {
         }
     }
     let line = lines.iter().rev().take(14).find(|l| l.contains("esc to interrupt"))?;
-    let t = line.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    let t = before_gap(line).trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
     let t = t.replace("· esc to interrupt", "").replace("• esc to interrupt", "").replace("esc to interrupt", "");
     let t = t.replace(['(', ')'], " ").split_whitespace().collect::<Vec<_>>().join(" ");
     let t = t.trim_end_matches(['·', '•', ' ']).to_string();
@@ -1609,7 +1656,7 @@ fn status_line(tail: &str) -> Option<String> {
 /// "✻ Pondering… (12s · ↓ 1.2k tokens · esc to interrupt)" → "Pondering… 12s · ↓ 1.2k tokens":
 /// a spinner, one word ending in "…", then what it has done so far.
 fn spinner_line(line: &str) -> Option<String> {
-    let t = line.trim().trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
+    let t = before_gap(line).trim_start_matches(|c: char| !c.is_alphanumeric()).trim();
     let (word, rest) = t.split_once('…')?;
     let plain = |c: char| c.is_alphabetic() || c == '-' || c == '\'' || c == ' ';
     if word.is_empty() || word.len() > 32 || !word.chars().next()?.is_uppercase() || !word.chars().all(plain) || word.split_whitespace().count() > 3 {
@@ -1623,6 +1670,24 @@ fn spinner_line(line: &str) -> Option<String> {
     let detail = detail.split_whitespace().collect::<Vec<_>>().join(" ");
     let detail = detail.trim_end_matches(['·', ' ']).to_string();
     Some(if detail.is_empty() { format!("{word}…") } else { format!("{word}… {detail}") })
+}
+
+/// A line of Claude's up to a wide gap: right of one, on the rows beside its box, is its
+/// companion (`/buddy`), not the line.
+fn before_gap(line: &str) -> &str {
+    let line = line.trim();
+    let mut spaces = 0;
+    for (i, c) in line.char_indices() {
+        if c.is_whitespace() {
+            spaces += 1;
+            if spaces == 3 {
+                return line[..i].trim_end();
+            }
+        } else {
+            spaces = 0;
+        }
+    }
+    line
 }
 
 /// Claude's mode, from its footer: "⏵⏵ auto mode on (shift+tab to cycle)" → "Auto mode".
@@ -2162,6 +2227,30 @@ mod tests {
         assert_eq!(mode_line("  ⏸ plan mode on (shift+tab to cycle)").as_deref(), Some("Plan mode"));
         assert_eq!(mode_line("  ⏵⏵ accept edits on (shift+tab to cycle)").as_deref(), Some("Accept edits"));
         assert_eq!(mode_line("  ? for shortcuts").as_deref(), Some("Default"));
+    }
+
+    /// Claude Code 2.1.355 draws its companion (`/buddy`, here Stamp the owl) right of its box, on
+    /// the box's rows and the one above it: the status and mode read as without it.
+    #[test]
+    fn the_companion_is_not_in_the_status() {
+        let rule = "─".repeat(106);
+        let owl = " ".repeat(30);
+        let screen = format!("✻ Pondering… (12s · ↓ 1.2k tokens){owl}.-----.\n{rule}  ((◉)v(◉))\n❯ {owl}(\\\u{a0}'\u{a0}'\u{a0}/)\n{rule}   `-m-m-´\n  ⏵⏵ auto mode on (shift+tab to cycle){owl}\u{a0}Stamp");
+        assert_eq!(status_line(&screen).as_deref(), Some("Pondering… 12s · ↓ 1.2k tokens"));
+        assert_eq!(status_line(&format!("✳ Thinking…{owl}.-----.\n{rule}\n❯ \n{rule}")).as_deref(), Some("Thinking…"));
+        assert_eq!(mode_line(&screen).as_deref(), Some("Auto mode"));
+        assert_eq!(before_gap("  ✻ Pondering… (3s · thinking)  "), "✻ Pondering… (3s · thinking)");
+    }
+
+    /// A clean-up of Claude's box takes only the text it was told to: the dictation, or what is
+    /// left of it, never a message pasted since.
+    #[test]
+    fn a_clean_up_takes_only_its_own_text() {
+        assert!(only_part_of("fix the token refresh", "fix the token refresh"));
+        assert!(only_part_of("fix the tok", "Fix the token refresh"));
+        assert!(!only_part_of("", "fix the token refresh"));
+        assert!(!only_part_of("please also run the tests", "fix the token refresh"));
+        assert!(!only_part_of("earlier words fix the token refresh", "fix the token refresh"));
     }
 
     #[test]

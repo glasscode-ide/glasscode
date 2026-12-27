@@ -537,7 +537,7 @@ fn run_with_input(mut command: std::process::Command, input: &[u8]) -> std::io::
 /// what it sees). The first manager's words still parse for the sessions they taught (exec-8).
 pub const SKILL_V2: &str = r#"---
 name: glasscode
-description: Control Glasscode, the app this session runs in, with the `glasscode` command. Use it to read and update the person's Today board (their tasks, who asked what, deadlines), to search and add to the project's memory, to say how this session's work stands, to start new sessions (for a pull request, a ticket, a review) in their own worktrees, to see other sessions, accounts, projects, tickets and pull requests, and to rename, clean up or remove worktrees.
+description: Control Glasscode, the app this session runs in, with the `glasscode` command. Use it to read and update the person's Today board (their tasks, who asked what, deadlines), to search and add to the project's memory, to say how this session's work stands, to start new sessions (for a pull request, a ticket, a review) in their own worktrees, to send messages to other sessions and read their answers (to coordinate or check on them), to see other sessions, accounts, projects, tickets and pull requests, and to rename, clean up or remove worktrees.
 ---
 
 # The `glasscode` command
@@ -563,6 +563,12 @@ the mouse: run `glasscode help` (or `glasscode help board`) for every command.
   this one: `glasscode pr build 958`, `glasscode ticket start ENG-42`, or
   `glasscode session new --project my-app --branch fix/retry --message "…"`. New sessions start
   in the background; tell the person what you started.
+- **Talking to other sessions.** To tell another session something (what to do next, a review
+  finding, that a pull request merged), send it: `glasscode session send <session> "…"`.
+  Glasscode types it in when that session is free, never over a question or the person's own
+  text, and says whether it went in; `glasscode session read <session> --last 3` shows its answer
+  once its turn is over. Name the session by the whole id `glasscode session list` gives. Use
+  this for Glasscode's sessions (Claude and Codex alike), not Claude's own `SendMessage`.
 - **Looking around.** `glasscode session list`, `session read <session>`, `pr status 958`,
   `account list`, `worktree list`, `ticket show ENG-42`. Add `--json` to parse the answer.
 - **Cleaning up.** `glasscode worktree clean --merged --dry-run` first, then without `--dry-run`.
@@ -610,7 +616,7 @@ each one as a storyboard; Glasscode draws it, reads it aloud and keeps the film.
 "#;
 
 /// The short version for Codex's instructions.
-pub const CODEX_INSTRUCTIONS_V2: &str = "This session runs inside Glasscode, the app the person uses to run their agents. The `glasscode` command controls it (run `glasscode help`): the person's Today board (`glasscode board`, `glasscode board add \"…\" --asked-by Name --due fri` when they ask you to remember or track something), the project's memory (`glasscode memory search \"…\"` before you guess, `glasscode memory note \"…\"` for what you decide about this work, `glasscode memory propose \"…\"` for a lasting fact, which waits for the person), new sessions for other work (`glasscode pr build 958`, `glasscode ticket start ENG-42`, `glasscode session new …`), and the state of sessions, projects, worktrees, accounts, tickets and pull requests (`--json` to parse). When this session's work is done, blocked or ready for review, say so with `glasscode report done \"…\"` (or `glasscode report blocked \"…\"`, `glasscode report needs-review \"…\"`): a hint the manager checks, never proof. To make a film, or when the person asks for a video of something, run `glasscode video make` (about this session's work; or `glasscode video make \"a topic\"`, `glasscode video make --pr 42`): it starts a film session. Inside a film session, which its first message says it is, follow `glasscode video guide` instead, and if your shell stops long commands, add `--detach` to `glasscode video render <storyboard>` and then run `glasscode wait <id>`; when the render waits for the person to look at the storyboard, end your turn, and when it answers \"Not rendered, the person asks: …\", change the storyboard as they ask and render it again. Commands that need the person's OK wait for them in Glasscode and exit with code 4 if they have not answered: tell the person and do not retry in a loop. Exit code 5 means not allowed.";
+pub const CODEX_INSTRUCTIONS_V2: &str = "This session runs inside Glasscode, the app the person uses to run their agents. The `glasscode` command controls it (run `glasscode help`): the person's Today board (`glasscode board`, `glasscode board add \"…\" --asked-by Name --due fri` when they ask you to remember or track something), the project's memory (`glasscode memory search \"…\"` before you guess, `glasscode memory note \"…\"` for what you decide about this work, `glasscode memory propose \"…\"` for a lasting fact, which waits for the person), new sessions for other work (`glasscode pr build 958`, `glasscode ticket start ENG-42`, `glasscode session new …`), messages to other sessions (`glasscode session send <session> \"…\"` types it in when that session is free; `glasscode session read <session> --last 3` shows its answer), and the state of sessions, projects, worktrees, accounts, tickets and pull requests (`--json` to parse). When this session's work is done, blocked or ready for review, say so with `glasscode report done \"…\"` (or `glasscode report blocked \"…\"`, `glasscode report needs-review \"…\"`): a hint the manager checks, never proof. To make a film, or when the person asks for a video of something, run `glasscode video make` (about this session's work; or `glasscode video make \"a topic\"`, `glasscode video make --pr 42`): it starts a film session. Inside a film session, which its first message says it is, follow `glasscode video guide` instead, and if your shell stops long commands, add `--detach` to `glasscode video render <storyboard>` and then run `glasscode wait <id>`; when the render waits for the person to look at the storyboard, end your turn, and when it answers \"Not rendered, the person asks: …\", change the storyboard as they ask and render it again. Commands that need the person's OK wait for them in Glasscode and exit with code 4 if they have not answered: tell the person and do not retry in a loop. Exit code 5 means not allowed.";
 
 /// The skill this home's sessions get.
 pub fn skill() -> &'static str {
@@ -825,6 +831,8 @@ mod tests {
         for text in [SKILL_V2, CODEX_INSTRUCTIONS_V2] {
             assert!(text.contains("glasscode memory search") && text.contains("glasscode memory propose") && text.contains("glasscode report done"), "{text}");
             assert!(!text.contains("manager remember") && !text.contains("follow-up add"), "{text}");
+            // How a session talks to another: Glasscode's own send, which it tracks.
+            assert!(text.contains("glasscode session send <session>") && text.contains("glasscode session read <session>"), "{text}");
         }
     }
 
