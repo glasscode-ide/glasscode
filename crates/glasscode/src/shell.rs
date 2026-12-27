@@ -809,8 +809,9 @@ impl Workspace {
             // The left part keeps its buttons: in a narrow window the field narrows for them, and is
             // then a button among them.
             // The breadcrumb too keeps what it needs (`TitleFit` has the room for it).
-            .child(div().flex().flex_1().min_w(theme::sz(3. * BAR_BUTTON + 4. + if jump_button { JUMP_BUTTON } else { 0. } + if !flow && fit.breadcrumb { crumb } else { 0. })).items_center().gap_2().overflow_hidden()
-            .child(
+            .child(div().flex().flex_1().min_w(theme::sz(if flow { 0. } else { 3. * BAR_BUTTON + 4. } + if jump_button { JUMP_BUTTON } else { 0. } + if !flow && fit.breadcrumb { crumb } else { 0. })).items_center().gap_2().overflow_hidden()
+            // The first run has no sidebar, no side panel and no way back: their buttons wait for it.
+            .when(!flow, |d| d.child(
                 div()
                     .flex()
                     .flex_none()
@@ -834,7 +835,7 @@ impl Workspace {
                                 .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx))),
                         ))
                     }),
-            )
+            ))
             .when(fit.breadcrumb, |d| {
                 d.child(
                     div()
@@ -898,12 +899,12 @@ impl Workspace {
                     .when_some(self.render_glasses_icon(cx), |d, icon| d.child(crate::window_controls::clickable(icon)))
                     .when_some(switch, |d, buttons| d.child(crate::window_controls::clickable(buttons)))
                     .when_some(update, |d, pill| d.child(crate::window_controls::clickable(pill)))
-                    .child(div().flex().flex_shrink(1.).min_w_0().overflow_hidden().child(crate::window_controls::clickable(self.server_pill(fit.server_state, cx)))),
+                    .when(!flow, |d| d.child(div().flex().flex_shrink(1.).min_w_0().overflow_hidden().child(crate::window_controls::clickable(self.server_pill(fit.server_state, cx))))),
             )
-            .child(crate::window_controls::clickable(
+            .when(!flow, |d| d.child(crate::window_controls::clickable(
                 bar_button("title-right-panel", crate::icons::PANEL_RIGHT, right_tip, has_right, right_shows)
                     .when(has_right, |b| b.on_click(cx.listener(|this, click: &ClickEvent, _, cx| this.toggle_side(Side::Right, !click.is_keyboard(), cx)))),
-            ))
+            )))
             .when(cfg!(windows), |d| {
                 d.child(crate::window_controls::WindowControls)
             }))
