@@ -1350,8 +1350,8 @@ impl Workspace {
         let (send_id, mic_id, attach_id, mode_id, model_id) = (id.to_string(), id.to_string(), id.to_string(), id.to_string(), id.to_string());
         let button = |key: &str| div().id(SharedString::from(format!("chat-{key}"))).flex_none().size(theme::sz(32.)).flex().items_center().justify_center().rounded(theme::sz(10.)).cursor_pointer().hover(|s| s.bg(theme::tint()));
         // The text on a line of its own, and under it a bar of the box's buttons and what tells
-        // the mode, the context and the model, as in the prototype. The bar wraps in a narrow
-        // centre, so the text keeps its width.
+        // the mode, the context and the model, as in the prototype. The bar is one row: in a narrow
+        // centre the hints and the words of the context go, and long names end in an ellipsis.
         let input = div()
             .flex()
             .flex_col()
@@ -1363,20 +1363,23 @@ impl Workspace {
             .line_height(theme::sz(21.))
             .when(attached > 0, |d| d.child(div().pb_1().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(format!("{} attached · goes with your message", plural(attached, "file")))))
             .child(composer.clone());
+        // The hints only where the bar has the room for them.
+        let roomy = crate::centre_head::roomy(self.centre_width());
         let meter = context.map(|p| {
             let full = p >= 80.;
+            let words = format!("Context {}%", p.round() as u32);
             div()
+                .id("chat-context")
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_1p5()
-                .child(format!("Context {}%", p.round() as u32))
+                .whitespace_nowrap()
+                .map(|d| if roomy { d.child(words) } else { d.tooltip(crate::ui::tip(words)) })
                 .child(div().w(theme::sz(34.)).h(theme::sz(6.)).rounded_full().bg(theme::hover()).overflow_hidden().child(div().h_full().w(theme::sz(34. * (p as f32 / 100.).clamp(0., 1.))).bg(if full { theme::attention() } else { theme::added() })))
         });
-        // The hints only where the bar has the room for them on one line.
-        let roomy = crate::centre_head::roomy(self.centre_width());
         let bar = div()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap(theme::sz(6.))
             .font_family(theme::UI_FONT)
@@ -1393,6 +1396,8 @@ impl Workspace {
                 d.child(
                     div()
                         .id("chat-mode")
+                        .flex_shrink(1.)
+                        .min_w_0()
                         .h(theme::sz(26.))
                         .px_2()
                         .flex()
@@ -1405,11 +1410,12 @@ impl Workspace {
                         .font_weight(FontWeight::MEDIUM)
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::hover()))
+                        .active(|s| s.bg(theme::selected()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.chat_cycle_mode(&mode_id, cx)))
-                        .child(mode),
+                        .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(mode)),
                 )
             })
-            .when(roomy, |d| d.child(div().child("⏎ send · ⇧⏎ new line · ⇧⇥ mode")))
+            .when(roomy, |d| d.child(div().flex_shrink(1000.).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child("⏎ send · ⇧⏎ new line · ⇧⇥ mode")))
             .child(div().flex_1())
             .children(meter)
             .child({
@@ -1417,6 +1423,8 @@ impl Workspace {
                 let label = model.unwrap_or_else(|| "Model".into());
                 div()
                     .id("chat-model")
+                    .flex_shrink(1.)
+                    .min_w_0()
                     .h(theme::sz(26.))
                     .px_2()
                     .flex()
@@ -1440,7 +1448,7 @@ impl Workspace {
                             .detach();
                         }
                     }))
-                    .child(label)
+                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
                     .child(icons::icon(icons::CHEVRON, theme::sz(10.), theme::sz(10.), theme::card_soft_text()).with_transformation(Transformation::rotate(percentage(0.25))))
             })
             .when(agent == AgentKind::Claude, |d| {

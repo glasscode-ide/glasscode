@@ -634,14 +634,13 @@ impl Workspace {
                 .border_color(theme::border())
                 .bg(theme::raised())
                 .shadow_sm()
-                // In a narrow panel the refresh link and GitHub go to a second line.
+                // One row: in a narrow panel the refresh link is short.
                 .child(
                     div()
                         .flex()
-                        .flex_wrap()
                         .items_center()
-                        .gap_x_2()
-                        .gap_y_1()
+                        .gap_2()
+                        .whitespace_nowrap()
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(format!("#{}", d.number)))
                         .child(state_badge(state_label, state_color))
                         .child(div().flex_1())
@@ -650,6 +649,7 @@ impl Workspace {
                             div()
                                 .id("gh-open")
                                 .flex()
+                                .flex_none()
                                 .items_center()
                                 .gap(theme::sz(4.))
                                 .text_size(theme::sz(13.))
@@ -1141,15 +1141,20 @@ impl Workspace {
         } else {
             self.gh.fetched.get(key).map(|t| format!("updated {}", if t.elapsed().as_secs() < 60 { "just now".into() } else { format!("{} min ago", t.elapsed().as_secs() / 60) })).unwrap_or_default()
         };
+        // In a narrow panel the tip alone says when.
+        let short = self.shown_width(crate::workspace::Side::Right) < theme::scale() * 370.;
+        let tip = if updated.is_empty() { "Read this from GitHub again.".to_string() } else { format!("Read from GitHub: {updated}. A click reads it again.") };
         div()
             .id("gh-refresh")
             .flex_none()
+            .whitespace_nowrap()
+            .tooltip(crate::ui::tip(tip))
             .text_size(theme::sz(11.5))
             .text_color(theme::faint())
             .cursor_pointer()
             .hover(|s| s.text_color(theme::text_strong()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.gh_fetch(cx)))
-            .child(if updated.is_empty() { "refresh".to_string() } else { format!("{updated} · refresh") })
+            .child(if updated.is_empty() || short { "refresh".to_string() } else { format!("{updated} · refresh") })
             .into_any_element()
     }
 

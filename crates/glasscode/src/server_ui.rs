@@ -735,22 +735,66 @@ impl Workspace {
             .map(|a| a.display());
         let (status, color) = activity_label(&remote);
         let terminal = self.server.terminals.get(id).cloned();
-        let (stop_id, close_id, open_id) = (id.to_string(), id.to_string(), id.to_string());
+        let open_id = id.to_string();
+        // One row, as a local session's header: in a narrow centre the buttons are in its "…" menu.
+        let centre = self.centre_width();
+        let folded = centre < 700.;
+        let keeps = format!("on {name} · keeps running when {} sleeps", crate::platform::this_computer());
+        let bring = format!("Bring to {}", crate::platform::this_computer());
+        let (move_id, stop_id, close_id) = (id.to_string(), id.to_string(), id.to_string());
+        let bring_home = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.close_menus();
+            this.move_one(crate::switch_ui::Direction::ToLaptop, move_id.clone(), cx)
+        });
+        let stop = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.close_menus();
+            this.stop_server_session(&stop_id, window, cx)
+        });
+        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.close_menus();
+            this.close_server_session(&close_id, window, cx)
+        });
+        let actions = if folded {
+            let menu = self.session_more.then(|| {
+                ui::menu("server-more-menu", 220.)
+                    .on_mouse_down_out(cx.listener(Self::press_beside_menu))
+                    .child(ui::menu_row("server-to-mac", bring, None, false, true).on_click(bring_home))
+                    .when(remote.running, |d| d.child(ui::menu_row("server-stop", "Stop", None, false, true).on_click(stop)))
+                    .child(ui::menu_row("server-close", "Close", None, false, true).on_click(close))
+                    .into_any_element()
+            });
+            let button = crate::session_view::header_button("server-more", crate::icons::MORE, "More", false).when(self.session_more, |d| d.bg(theme::tint())).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                this.session_more = this.menu_opens(crate::menus::MORE, click);
+                cx.notify();
+            }));
+            ui::below(button, menu, ui::MenuPlace { right: true, up: false }).flex_none()
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .child(ui::button("server-to-mac", format!("⇣ {bring}")).flex_none().on_click(bring_home))
+                .when(remote.running, |d| d.child(ui::button("server-stop", "Stop").flex_none().on_click(stop)))
+                .child(ui::button("server-close", "Close").flex_none().on_click(close))
+        };
         let header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_3()
+            .gap(theme::sz(10.))
+            .h(theme::sz(46.))
             .px_3p5()
-            .py_2()
+            .whitespace_nowrap()
             .bg(theme::header())
             .border_b_1()
             .border_color(theme::border())
             .child(div().flex().flex_none().items_center().gap_2().font_weight(FontWeight::SEMIBOLD).child(ui::dot(theme::agent_color(remote.session.agent))).child(remote.session.agent.name()))
-            .when_some(account, |d, a| d.child(div().flex_none().text_color(theme::text_soft()).child(a)))
-            .child(div().min_w(theme::sz(60.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(format!("⎇ {}", remote.session.branch)))
+            .when_some(account, |d, a| d.child(div().flex_shrink(1000.).min_w_0().overflow_hidden().text_ellipsis().text_color(theme::text_soft()).child(a)))
+            .child(crate::centre_head::path("server-place", remote.session.branch.clone()))
             .child(
                 div()
+                    .id("server-keeps")
                     .flex_none()
                     .px_2()
                     .py_0p5()
@@ -758,12 +802,12 @@ impl Workspace {
                     .bg(theme::success_bg())
                     .text_size(theme::sz(11.5))
                     .text_color(theme::added())
-                    .child(format!("on {name} · keeps running when {} sleeps", crate::platform::this_computer())),
+                    .map(|d| if centre >= 1000. { d.child(keeps) } else { d.tooltip(ui::tip(keeps)).child(format!("on {name}")) }),
             )
             .child(div().flex_none().text_size(theme::sz(11.5)).text_color(color).child(format!("● {status}")))
             .when(remote.signed_out, |d| {
                 let account = remote.session.account_id.clone();
-                d.child(div().flex_none().text_size(theme::sz(11.5)).text_color(theme::removed()).child(format!("{} is signed out on {name}", remote.session.agent.name())))
+                d.when(!folded, |d| d.child(div().flex_none().text_size(theme::sz(11.5)).text_color(theme::removed()).child(format!("{} is signed out on {name}", remote.session.agent.name()))))
                     .when_some(account, |d, account| {
                         d.child(ui::primary_button("server-relogin", "Sign in again").flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             // The sign-in terminal shows in the Server dialog.
@@ -772,17 +816,9 @@ impl Workspace {
                         })))
                     })
             })
-            .child(div().flex_1())
-            .child({
-                let id = id.to_string();
-                ui::button("server-to-mac", format!("⇣ Bring to {}", crate::platform::this_computer())).flex_none().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.move_one(crate::switch_ui::Direction::ToLaptop, id.clone(), cx)))
-            })
-            .when(remote.running, |d| {
-                d.child(ui::button("server-stop", "Stop").flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stop_server_session(&stop_id, window, cx))))
-            })
-            .child(ui::button("server-close", "Close").flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_server_session(&close_id, window, cx))));
+            .child(actions.ml_auto());
         let body = match terminal {
-            Some(terminal) => div().flex_1().min_h_0().child(terminal).into_any_element(),
+            Some(terminal) => div().flex_1().min_h_0().overflow_hidden().child(terminal).into_any_element(),
             None => div()
                 .flex()
                 .flex_col()
