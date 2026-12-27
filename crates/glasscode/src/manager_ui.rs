@@ -1221,7 +1221,7 @@ impl Workspace {
                 .child(self.render_chat_thread(view, cx));
             ui::scroll_area(if docked { "manager-chat" } else { "chat-overlay-scroll" }, &self.manager.page.chat_scroll, thread)
         };
-        div().flex().flex_col().flex_1().min_h_0().child(body).child(self.assistant_composer(docked, input, typing, cx)).into_any_element()
+        div().flex().flex_col().flex_1().min_h_0().child(body).children(self.chat_requests_line(docked, cx)).child(self.assistant_composer(docked, input, typing, cx)).into_any_element()
     }
 
     /// The box of the panel: the field of Today's start box at a smaller size (the same corners,

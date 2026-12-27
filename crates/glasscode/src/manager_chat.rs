@@ -1733,6 +1733,28 @@ impl Workspace {
         div().id(SharedString::from(format!("{}-log", view.id))).role(Role::Log).aria_label(format!("Conversation with {name}")).flex().flex_col().gap(theme::sz(14.)).children(out)
     }
 
+    /// Over the manager's box while requests wait for an OK, however long ago it said that nothing
+    /// needs you: how many, and the way to them.
+    pub(crate) fn chat_requests_line(&self, docked: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let words = crate::today_cards::requests_wait(self.control.approvals.len())?;
+        let id = if docked { "manager-requests" } else { "chat-overlay-requests" };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(theme::sz(8.))
+                .pl(theme::sz(16.))
+                .pr(theme::sz(10.))
+                .pt(theme::sz(8.))
+                .text_size(theme::sz(12.5))
+                .text_color(theme::text_soft())
+                .child(crate::ui::dot(theme::attention()))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
+                .child(crate::ui::word_link(id, "Open Inbox").role(Role::Link).aria_label("Open Inbox, where the requests are").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_inbox(window, cx)))),
+        )
+    }
+
     /// The manager's orb and name over what it says.
     fn chat_name_line(&self) -> Div {
         div()

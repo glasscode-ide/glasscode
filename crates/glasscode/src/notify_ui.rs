@@ -237,7 +237,7 @@ fn main_action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Di
     action_base(id, label).bg(theme::selected()).text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(theme::border_strong()))
 }
 
-/// Another action of the row ("Snooze 1 h", "Deny"): a quiet word.
+/// Another action of the row ("Snooze for 1 hour", "Deny"): a quiet word.
 fn action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     action_base(id, label).text_color(theme::text_soft()).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(theme::hover()).text_color(theme::text_strong()))
 }
@@ -277,7 +277,7 @@ impl Render for Popup {
                     return d;
                 }
                 // v2: what it stands for waits an hour as Inbox lines (M42).
-                d.child(action("popup-snooze", "Snooze 1 h").on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+                d.child(action("popup-snooze", "Snooze for 1 hour").on_click(cx.listener(|this, _: &ClickEvent, window, _| {
                     snooze(&this.session_id);
                     window.remove_window();
                 })))

@@ -895,6 +895,15 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Inbox on Today, from the manager's conversation on any page: where the requests are.
+    pub(crate) fn open_inbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view != View::Today {
+            self.mchat.overlay = false;
+            self.open_today(window, cx);
+        }
+        self.today_open(&Open::Inbox, window, cx);
+    }
+
     /// Today as phones see it (sent to the server with each sync).
     pub fn today_snapshot(&self, mac_id: &str, mac: &str) -> glasscode_core::remote::TodaySnapshot {
         let needs = self.today_needs();

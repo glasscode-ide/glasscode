@@ -630,6 +630,7 @@ pub const INVENTORY: &[Capability] = &[
     op("Manager", "Not useful, on a nudge in the chat", "render_chat_item", "manager.feedback"),
     op("Manager", "Fewer like this, on a nudge in the chat", "render_chat_item", "manager.feedback"),
     op("Manager", "a topic of the conversation in the panel on Today", "render_chat_topics", "ui.topic"),
+    local("Manager", "over its box, while requests wait: Open Inbox", "open_inbox"),
     person("Manager", "remove a queued message", "render_chat_thread", "Only you can take back a message you queued.", Place::Manager),
     op("Manager", "what the manager says", "manager_voice_speak", "manager.say"),
     op("Manager", "the walk through today's update", "manager_start_tour", "manager.tour"),
