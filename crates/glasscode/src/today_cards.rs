@@ -851,6 +851,9 @@ const OTHER_TAKES: f32 = 2. * 10. + 14. + 6.;
 /// its icon.
 const FOLDED_LEAST: f32 = 130.;
 
+/// The second action as its icon alone.
+const ICON_TAKES: f32 = 2. * 8. + 14.;
+
 /// The width of `text` in a pill, at 12.5.
 fn pill_words(text: &str) -> f32 {
     text.chars().count() as f32 * 6.5
@@ -892,9 +895,11 @@ pub fn start_fit(room: f32, agent: &str, project: &str, from: &str, other: Optio
         return StartFit { folded: false, short: true, words: true, start: true };
     }
     let one = pill_width(&folded_words(project, from, true));
-    let words = one.min(FOLDED_LEAST) + action <= room;
-    // A branch is worth its first letters; "New w…" is not.
-    let start = from != NEW_WORKTREE || !words || one + action <= room;
+    // A branch is worth its first letters; "New w…" is not, and the project then stands alone.
+    let new = from == NEW_WORKTREE;
+    let words = if new { pill_width(project) } else { one }.min(FOLDED_LEAST) + action <= room;
+    let beside = if words { action } else { other.map_or(0., |_| PILL_GAP + ICON_TAKES) };
+    let start = !new || one + beside <= room;
     StartFit { folded: true, short: true, words, start }
 }
 
@@ -1510,7 +1515,16 @@ mod tests {
         assert_eq!(fit(630.), StartFit { short: true, ..whole });
         assert_eq!(fit(538.), StartFit { folded: true, short: true, words: true, start: true });
         assert_eq!(fit(420.), StartFit { folded: true, short: true, words: true, start: false }, "1100 with the right panel: not “New w…”");
-        assert_eq!(fit(360.), StartFit { folded: true, short: true, words: false, start: true });
+        assert_eq!(fit(360.), StartFit { folded: true, short: true, words: false, start: false }, "1440 at 130 % with the right panel: not “New worktr…”");
+        // “New worktree” shows whole or not at all, also beside the icon.
+        for (centre, project) in (300..=700).flat_map(|centre| ["shop", "customer-notifications"].map(|project| (centre as f32, project))) {
+            let room = start_room(centre, false);
+            let fit = start_fit(room, "Claude · Personal", project, NEW_WORKTREE, Some("Start session"));
+            if fit.folded && fit.start {
+                let beside = if fit.words { OTHER_TAKES + pill_words("Start session") } else { ICON_TAKES };
+                assert!(pill_width(&folded_words(project, NEW_WORKTREE, true)) + PILL_GAP + beside <= room, "{centre} {project}");
+            }
+        }
         // What shows is in the room, and a narrower page never shows more.
         let mut before = 3;
         for centre in (320..=1000).rev() {
