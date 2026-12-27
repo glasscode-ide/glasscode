@@ -253,7 +253,7 @@ the program from starting, or the stand-in agents on the `PATH` show one.
 | 5 | Click a pill of the start box; click it again. Choose a project whose `.glasscode/settings.json` names a `default_agent`, then an account; type a few words, Send. | The list opens and closes. The agent pill begins at the project's default agent (Claude when it is the shell). A session starts with the words as its first message and shows (with the switch on, a line says that the agent does not start). | |
 | 6 | Scroll to "Your list". Add a task in its add box. Use its filters. | The task is in its section; the filters change the list. | |
 | 7 | Look at the right panel. Click Inbox, then Activity. | Inbox has what agents ask to do and what needs you now; Activity has what agents did. | |
-| 8 | Make a request that needs approval (as in test 11 of [`windows-acceptance.md`](windows-acceptance.md)). Answer it in Inbox: Approve; next time Deny; next time "Allow this for the rest of the session". | A card in Inbox and a notification (its × closes it, and the request stays in Inbox); each answer does what it says. The card says in words who asks for what, where it comes from, how long it waits and why it has to ask. One filled button, Approve; Deny is quiet. The operation and its data show only after "Details". When your own rules made it ask, the card says so in words and has the link "Permission settings", which opens them. | |
+| 8 | Make a request that needs approval (as in test 11 of [`windows-acceptance.md`](windows-acceptance.md)). Answer it in Inbox: Approve; next time Deny; next time "Approve this for the rest of the session". | A card in Inbox and a notification (its × closes it, and the request stays in Inbox); each answer does what it says. The card says in words who asks for what, where it comes from, how long it waits and why it has to ask. One filled button, Approve; Deny is quiet. The operation and its data show only after "Details". When your own rules made it ask, the card says so in words and has the link "Permission settings", which opens them. | |
 | 9 | Click another window, so that Glasscode is in the back. Look at Task Manager. Click Glasscode again. | In the back the backdrop stands still and Glasscode uses almost no processor time; in front it moves again. | |
 | 10 | Settings › Appearance › Backdrop: None. Open Today. | A plain ground; the cards are still cards and can be read. | |
 | 11 | Open the agent list of the start box where the left sidebar is under it, and click a part of the list that is over the sidebar. | The click chooses the entry; it does not reach the sidebar row below (U12 saw this defect with another menu). | |
@@ -576,7 +576,7 @@ Result note in the plan yet; their items come from their pull requests.
 ### Today
 
 - The agent and start-point lists, a failed Send, the box with no project (U11).
-- Deny and "Allow this for the rest of the session" in Inbox (U11).
+- Deny and "Approve this for the rest of the session" in Inbox (U11).
 - Rows of the Pull requests card with real data (U11).
 - The part below the first screen in the light theme and at 900 x 560 (U11).
 - Today after the change of `center::open_url` (U17).

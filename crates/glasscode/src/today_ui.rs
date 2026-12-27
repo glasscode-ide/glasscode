@@ -2550,7 +2550,7 @@ pub fn render_approval(a: &Approval, compact: bool, open: bool, cx: &mut Context
                         d.child(ui::word_link(SharedString::from(format!("approve-always-{id}-{compact}")), format!("Always allow this in {project}")).max_w_full().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.control_offer_always(id, cx))))
                     })
                     .when(a.caller.session.is_some() && a.allow_here, |d| {
-                        d.child(ui::word_link(SharedString::from(format!("approve-session-{id}-{compact}")), "Allow this for the rest of the session").max_w_full().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.control_decide(id, true, true, window, cx))))
+                        d.child(ui::word_link(SharedString::from(format!("approve-session-{id}-{compact}")), "Approve this for the rest of the session").max_w_full().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.control_decide(id, true, true, window, cx))))
                     }),
             )
         })

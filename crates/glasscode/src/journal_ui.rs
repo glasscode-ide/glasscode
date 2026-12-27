@@ -704,7 +704,7 @@ impl Workspace {
     /// its `work.changed` in the journal, its work file written in the background, and the ledger
     /// kept by the next tick (the tick is the ledger's one writer). The state it had, and the item.
     pub(crate) fn work_mark(&mut self, key: &glasscode_core::identity::WorkKey, mark: glasscode_core::work::Mark) -> Result<(glasscode_core::work::WorkState, glasscode_core::work::WorkItem), String> {
-        let machine = self.journal.machine.clone().ok_or("this Mac's id could not be read, so the ledger cannot be changed")?;
+        let machine = self.journal.machine.clone().ok_or_else(|| format!("The id of {} could not be read, so the ledger cannot be changed", crate::platform::this_computer()))?;
         let ledger = self.journal.work.as_mut().ok_or("the work ledger is not running here")?;
         let (before, event) = ledger.mark(key, mark, glasscode_core::clock::now_ms(), &machine)?;
         let item = ledger.item(key).cloned().ok_or("the work went from the ledger")?;
