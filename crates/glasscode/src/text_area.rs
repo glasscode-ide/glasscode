@@ -582,7 +582,7 @@ impl Render for TextArea {
                     .py_2()
                     .rounded(theme::sz(8.))
                     .border_1()
-                    .border_color(if focused { theme::accent() } else { theme::border_strong() })
+                    .border_color(if focused { theme::accent() } else { theme::field_edge() })
                     .bg(theme::input())
                     .text_size(theme::sz(12.5))
                     .line_height(self.line())

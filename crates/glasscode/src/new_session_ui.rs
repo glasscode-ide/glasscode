@@ -406,7 +406,7 @@ fn field(ws: &Workspace, name: &'static str, mark: Option<AnyElement>, value: Di
         .px(theme::sz(10.))
         .rounded(theme::sz(RADIUS))
         .border_1()
-        .border_color(if open { theme::accent() } else { theme::border_strong() })
+        .border_color(if open { theme::accent() } else { theme::field_edge() })
         .bg(theme::input())
         .text_size(theme::sz(13.))
         .line_height(theme::sz(20.))
@@ -423,9 +423,9 @@ fn field(ws: &Workspace, name: &'static str, mark: Option<AnyElement>, value: Di
 fn typed(input: &Entity<TextInput>, sign: &'static [u8], wrong: bool, window: &Window, cx: &App) -> Div {
     let focused = input.read(cx).focus_handle_clone().is_focused(window);
     let edge = match (wrong, focused) {
-        (true, _) => theme::error_border(),
+        (true, _) => theme::removed(),
         (_, true) => theme::accent(),
-        _ => theme::border_strong(),
+        _ => theme::field_edge(),
     };
     div()
         .flex()
@@ -1058,7 +1058,7 @@ fn agent_panel(ws: &Workspace, form: &NewSessionForm, window: &Window, cx: &mut 
         .px(theme::sz(8.))
         .rounded(theme::sz(6.))
         .border_1()
-        .border_color(if focused { theme::accent() } else { theme::border_strong() })
+        .border_color(if focused { theme::accent() } else { theme::field_edge() })
         .bg(theme::input())
         .child(form.other_model.clone());
     let models = column()
@@ -1098,7 +1098,7 @@ fn setting(name: &'static str, control: impl IntoElement) -> Div {
 /// A text field of a [`setting`].
 fn boxed(input: &Entity<TextInput>, window: &Window, cx: &App) -> Div {
     let focused = input.read(cx).focus_handle_clone().is_focused(window);
-    div().flex().items_center().h(theme::sz(FIELD)).px(theme::sz(10.)).rounded(theme::sz(RADIUS)).border_1().border_color(if focused { theme::accent() } else { theme::border_strong() }).bg(theme::input()).child(input.clone())
+    div().flex().items_center().h(theme::sz(FIELD)).px(theme::sz(10.)).rounded(theme::sz(RADIUS)).border_1().border_color(if focused { theme::accent() } else { theme::field_edge() }).bg(theme::input()).child(input.clone())
 }
 
 fn advanced(ws: &Workspace, form: &NewSessionForm, window: &mut Window, cx: &mut Context<Workspace>) -> Div {

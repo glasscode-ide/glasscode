@@ -551,7 +551,7 @@ impl Workspace {
             vec![
                 row(
                     "Run the manager",
-                    "One agent above all your sessions. Off: nothing of him runs and nothing of him shows.",
+                    "One agent above all your sessions. Off: he does not run and does not show.",
                     Some(switch("manager-enabled", settings.enabled).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.manager_set(|m| m.enabled = !m.enabled, cx))).into_any_element()),
                 ),
                 self.manager_budget_row(cx),

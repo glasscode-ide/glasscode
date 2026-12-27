@@ -1259,7 +1259,7 @@ impl Workspace {
             .pr(theme::sz(6.))
             .rounded(theme::sz(14.))
             .border(theme::sz(1.5))
-            .border_color(if typing { theme::accent() } else { theme::border_strong() })
+            .border_color(if typing { theme::accent() } else { theme::field_edge() })
             .bg(theme::input())
             .cursor(gpui::CursorStyle::IBeam)
             .on_click(cx.listener(move |_, _: &ClickEvent, window, cx| {

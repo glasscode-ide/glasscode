@@ -312,7 +312,7 @@ cards! {
 
     Shortcuts in Shortcuts, "": "Shortcuts", "Search, sessions, panels and the terminal.";
 
-    GlasscodeFolder in Advanced, "": "The Glasscode folder", "state.json keeps every setting on this page, with your projects, accounts and sessions; activity.json what Today counts; journal/ what agents did with the glasscode command, and what happened. Glasscode writes its other messages to the console that started it.";
+    GlasscodeFolder in Advanced, "": "The Glasscode folder", "Your settings, projects, accounts and sessions, and the journal of what happened.";
     UnsavedCopies in Advanced, "": "Unsaved copies", "When Glasscode quit and could not ask, the editor kept a copy of each file with unsaved changes here. Glasscode never removes them.";
     FirstRun in Advanced, "": "Run first run again", "Its steps once more: projects, agents and the look. What you have stays, and each step starts from it.";
 }

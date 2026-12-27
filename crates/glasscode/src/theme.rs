@@ -96,8 +96,9 @@ pub struct Palette {
     pub added: u32,
     pub removed: u32,
     pub modified: u32,
-    /// A text field's inside.
+    /// A text field's inside, and its edge at rest (3:1 or more on what a field lies on).
     pub input: u32,
+    pub field_edge: u32,
     /// A quiet background for a group of rows.
     pub subtle: u32,
     /// `code` inside text.
@@ -158,21 +159,22 @@ pub const GLASS_LIGHT: Palette = Palette {
     text: 0x15110c,
     text_strong: 0x15110c,
     text_soft: 0x3d372f,
-    muted: 0x746c60,
-    faint: 0x70685c,
+    muted: 0x6a6256,
+    faint: 0x6e665a,
     accent: 0x1c1812,
     on_accent: 0xfcfaf6,
     claude: 0xcf5604,
-    codex: 0x1c65c8,
-    shell: 0x746c60,
+    codex: 0x1b63c5,
+    shell: 0x6a6256,
     added: 0x0f6a31,
     removed: 0xb00a1d,
     modified: 0x9a3e00,
     input: 0xfefcfa,
+    field_edge: 0x928879,
     subtle: 0xf4efe8,
     code: 0x8a4b00,
-    link: 0x1c65c8,
-    attention: 0xc2410c,
+    link: 0x1b63c5,
+    attention: 0xb83a09,
     on_attention: 0xffffff,
     danger: 0xb00a1d,
     on_danger: 0xffffff,
@@ -228,16 +230,17 @@ pub const GLASS_DARK: Palette = Palette {
     text_strong: 0xfafafa,
     text_soft: 0xd0d0d6,
     muted: 0x9f9fa9,
-    faint: 0x91919b,
+    faint: 0x95959f,
     accent: 0xfafafa,
     on_accent: 0x18181b,
     claude: 0xf0834e,
     codex: 0x70a6f5,
     shell: 0xa1a1aa,
     added: 0x40cc6d,
-    removed: 0xfb2c36,
+    removed: 0xff6168,
     modified: 0xf3ba25,
     input: 0x0e0e10,
+    field_edge: 0x6a6a75,
     subtle: 0x131316,
     code: 0xe5c07b,
     link: 0x70a6f5,
@@ -298,7 +301,7 @@ pub const CLASSIC: Palette = Palette {
     text_strong: 0xf2f4f8,
     text_soft: 0xc9d1de,
     muted: 0x9aa4b6,
-    faint: 0x7f8a9d,
+    faint: 0x8893a7,
     accent: 0xf2b65a,
     on_accent: 0x17120a,
     claude: 0xe08a62,
@@ -308,6 +311,7 @@ pub const CLASSIC: Palette = Palette {
     removed: 0xf08c8c,
     modified: 0xf2c46d,
     input: 0x0e121a,
+    field_edge: 0x5f6b82,
     subtle: 0x121824,
     code: 0xe6c48a,
     link: 0x8db8ff,
@@ -378,6 +382,7 @@ pub const CONTRAST: Palette = Palette {
     removed: 0xff9e9e,
     modified: 0xffe07a,
     input: 0x000000,
+    field_edge: 0x8c8c8c,
     subtle: 0x0f0f0f,
     code: 0xffe07a,
     link: 0x9ccaff,
@@ -616,6 +621,10 @@ pub fn modified() -> Hsla {
 /// A text field's inside.
 pub fn input() -> Hsla {
     get(|p| p.input)
+}
+/// The edge of a text field, or of a button that opens a list and looks like one, at rest.
+pub fn field_edge() -> Hsla {
+    get(|p| p.field_edge)
 }
 /// A quiet background for a group of rows.
 pub fn subtle() -> Hsla {
@@ -1064,6 +1073,87 @@ mod tests {
         for p in PALETTES {
             for (name, surface) in [("dialog", p.dialog), ("raised", p.raised), ("panel", p.panel), ("input", p.input), ("selected", p.selected)] {
                 let edge = contrast(c(control_edge_of(p)), c(surface));
+                assert!(edge >= 3.0, "{}: the edge on {name} is {edge:.2}", p.name);
+            }
+        }
+    }
+
+    /// The words of the window read on each ground they can lie on: also on a row under the pointer
+    /// (`hover`), on the chosen row (`selected`) and on a tag.
+    #[test]
+    fn text_reads_on_each_ground_in_each_palette() {
+        for p in PALETTES {
+            let grounds = [
+                ("bg", p.bg),
+                ("panel", p.panel),
+                ("chrome", p.chrome),
+                ("raised", p.raised),
+                ("dialog", p.dialog),
+                ("input", p.input),
+                ("subtle", p.subtle),
+                ("hover", p.hover),
+                ("selected", p.selected),
+                ("tag_bg", p.tag_bg),
+            ];
+            let words = [
+                ("text", p.text),
+                ("text_strong", p.text_strong),
+                ("text_soft", p.text_soft),
+                ("card_soft_text", p.card_soft_text),
+                ("muted", p.muted),
+                ("faint", p.faint),
+                ("link", p.link),
+                ("code", p.code),
+                ("added", p.added),
+                ("removed", p.removed),
+                ("modified", p.modified),
+                ("attention", p.attention),
+                ("violet", p.violet),
+            ];
+            for (ground, under) in grounds {
+                for (name, colour) in words {
+                    let ratio = contrast(c(colour), c(under));
+                    assert!(ratio >= 4.5, "{}: {name} on {ground} is {ratio:.2}", p.name);
+                }
+                // The agents' colours are marks, not words.
+                for (name, colour) in [("claude", p.claude), ("codex", p.codex), ("shell", p.shell)] {
+                    let ratio = contrast(c(colour), c(under));
+                    assert!(ratio >= 3.0, "{}: {name} on {ground} is {ratio:.2}", p.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn words_read_on_the_filled_buttons_and_the_notes() {
+        for p in PALETTES {
+            for (name, words, fill) in [
+                ("on_accent", p.on_accent, p.accent),
+                ("on_attention", p.on_attention, p.attention),
+                ("on_danger", p.on_danger, p.danger),
+                ("error_text", p.error_text, p.error_bg),
+                ("removed on an error", p.removed, p.error_bg),
+                ("success_text", p.success_text, p.success_bg),
+                ("added on a success", p.added, p.success_bg),
+                ("text on a warning", p.text, p.warn_bg),
+                ("muted on a warning", p.muted, p.warn_bg),
+                ("modified on a warning", p.modified, p.warn_bg),
+                ("muted on a note", p.muted, p.info_bg),
+                ("link on a note", p.link, p.info_bg),
+                ("violet", p.violet, p.violet_bg),
+            ] {
+                let ratio = contrast(c(words), c(fill));
+                assert!(ratio >= 4.5, "{}: {name} is {ratio:.2}", p.name);
+            }
+        }
+    }
+
+    /// The edge is all that says where an empty field is.
+    #[test]
+    fn the_edge_of_a_field_is_plain_to_see_in_each_palette() {
+        for p in PALETTES {
+            for (name, surface) in [("bg", p.bg), ("panel", p.panel), ("raised", p.raised), ("dialog", p.dialog), ("input", p.input)] {
+                let edge = contrast(c(p.field_edge), c(surface));
                 assert!(edge >= 3.0, "{}: the edge on {name} is {edge:.2}", p.name);
             }
         }

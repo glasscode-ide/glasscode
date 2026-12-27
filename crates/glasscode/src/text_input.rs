@@ -751,7 +751,7 @@ impl Render for TextInput {
                     .px_3()
                     .rounded(theme::sz(8.))
                     .border_1()
-                    .border_color(if focused { theme::accent() } else { theme::border_strong() })
+                    .border_color(if focused { theme::accent() } else { theme::field_edge() })
                     .bg(theme::input())
                     .text_size(theme::sz(13.))
                     .line_height(theme::sz(20.))

@@ -696,7 +696,7 @@ fn account_dropdown(
         .px_3()
         .rounded_md()
         .border_1()
-        .border_color(if list.is_some() { theme::accent() } else { theme::border_strong() })
+        .border_color(if list.is_some() { theme::accent() } else { theme::field_edge() })
         .bg(theme::input())
         .cursor_pointer()
         .when(list.is_none(), |d| d.hover(|s| s.border_color(theme::faint())))

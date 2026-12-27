@@ -1440,7 +1440,7 @@ impl Workspace {
         let field = field
             .child(words)
             .child(pills)
-            .when_some(why_not, |d, why| d.child(div().px(theme::sz(18.)).pb(theme::sz(12.)).text_size(theme::sz(12.)).text_color(theme::muted()).child(format!("Enter starts a session: {why}."))));
+            .when_some(why_not, |d, why| d.child(div().px(theme::sz(18.)).pb(theme::sz(12.)).text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(format!("Enter starts a session: {why}."))));
         motion::fade_in("today-start", frame.child(field).children(tries).children(thread)).into_any_element()
     }
 

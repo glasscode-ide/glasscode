@@ -1908,7 +1908,7 @@ pub(crate) fn search_field(field: gpui::Entity<crate::text_input::TextInput>, fo
         .pl(theme::sz(10.))
         .pr(theme::sz(4.))
         .bg(theme::input())
-        .when(focused, |d| d.border_color(theme::accent()))
+        .border_color(if focused { theme::accent() } else { theme::field_edge() })
         .child(icons::icon(icons::SEARCH, theme::sz(14.), theme::sz(14.), theme::faint()))
         .child(div().relative().flex_1().min_w_0().h_full().overflow_hidden().child(div().absolute().top(px(-(2. * theme::scale() + 1.))).left(theme::sz(-8.)).right(theme::sz(-8.)).child(field)))
 }

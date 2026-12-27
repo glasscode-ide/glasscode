@@ -752,9 +752,9 @@ pub fn removing_row(key: &str, label: String) -> AnyElement {
         .h(theme::sz(row_height(false)))
         .px(theme::sz(ROW_X))
         .pl(theme::sz(ROW_X + CHEVRON + 6.))
-        .opacity(0.55)
+        // Quiet by its colour and its line: paler than this it does not read in every theme.
         .text_size(theme::sz(12.))
-        .text_color(theme::text_soft())
+        .text_color(theme::muted())
         .child(icons::icon(icons::BRANCH, theme::sz(ICON), theme::sz(ICON), theme::faint()))
         .child(fill_text(label).line_through().font_family(theme::MONO_FONT))
         .child(div().flex_none().text_size(theme::sz(11.)).text_color(theme::muted()).child("Removing…"))
