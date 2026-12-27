@@ -12,7 +12,7 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, SharedString, StyledText,
+    AnyElement, ClickEvent, Context, FontStyle, FontWeight, HighlightStyle, Hsla, InteractiveText, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Role, SharedString, StyledText,
     UnderlineStyle, Window, deferred, div, prelude::*, px,
 };
 use glasscode_core::linear::{self, Status, Ticket};
@@ -20,7 +20,9 @@ use glasscode_core::markdown::{self, Block, Span};
 use glasscode_core::model::{AgentKind, Provider, now};
 
 use crate::backdrop;
+use crate::board_fit::{self, ScopeWords};
 use crate::center::open_url;
+use crate::heads;
 use crate::icons::{self, Brand};
 use crate::motion;
 use crate::sidebar::{self, RowState};
@@ -30,6 +32,8 @@ use crate::ui;
 use crate::workspace::{Side, Workspace};
 
 pub(crate) const READER_WIDTH: f32 = 540.;
+/// From this width on the button that opens a ticket where it is has its words.
+const READER_NAMES_FROM: f32 = 440.;
 /// The strength of the backdrop behind the Board and the Pull requests page: Today's, as they
 /// are pages of the same kind (cards on glass).
 pub(crate) const BACKDROP: f32 = 0.85;
@@ -504,9 +508,9 @@ impl Workspace {
         }
         let expanded = if self.tickets.expanded { self.render_reader(window, cx) } else { None };
         let overlay = if reading && !self.tickets.expanded { self.render_reader_overlay(window, cx) } else { None };
-        // The toolbar and the quick filters on one glass panel over the backdrop. In the narrowest
-        // centre (900 x 560 at 130 %) it is four short rows, a little under half the height;
-        // should it ever need more than half, it scrolls, so the columns stay in view.
+        // The toolbar on one glass panel over the backdrop: two rows at most, and a line for an
+        // error. Should it ever need more than half the height, it scrolls, so the columns stay in
+        // view.
         let toolbar = backdrop::glass(theme::sz(12.))
             .flex()
             .flex_none()
@@ -679,20 +683,13 @@ impl Workspace {
         )
     }
 
-    /// The toolbar: where the tickets come from (the provider, and its repository or team with
-    /// the state of the connection), whose they are, then the filter, Board or List, and Sync;
-    /// under it the quick filters. Each control is `CONTROL` high. The three groups wrap as wholes
-    /// when the page is narrower, and the filter is what gives way first. In a page narrower than
-    /// `COMPACT_BELOW` (the smallest window with the sidebar, or 130 %) each group is a row of its
-    /// own with shorter words, and the quick filters are one row that scrolls sideways.
+    /// The toolbar: the page's name, where the tickets come from (the provider, and its repository
+    /// or team with the state of the connection), whose they are, the quick filters, then the search,
+    /// Board or List, and Sync. One row where that fits, else two: `board_fit::toolbar` says what
+    /// shows of it and where. Each control is `CONTROL` high.
     fn render_tickets_toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // What is left in the glass panel for the controls, as at 100 %.
-        let room = self.board_width() / theme::scale() - 2. * PAGE_MARGIN - 2. * TOOLBAR_PAD;
-        let compact = room < COMPACT_BELOW;
-        // Words beside the icons while there is room for them; then the icons stand for
-        // themselves (each says its word when the pointer rests on it), and the toolbar stays one
-        // row.
-        let words = room >= WORDS_FROM;
+        let fit = board_fit::toolbar(self.board_width() / theme::scale() - 2. * PAGE_MARGIN - 2. * TOOLBAR_PAD);
         // No counts before the first fetch is back: a 0 would say that there is nothing.
         let counted = !self.board_first_load();
         let mine = self.tickets.mine().into_iter().filter(|t| !t.is_done()).count();
@@ -720,7 +717,7 @@ impl Workspace {
                 Choice::new("GitHub Issues", detail(Provider::GitHub, "Issues in a GitHub repository"), provider == Provider::GitHub, |this, _, cx| this.tickets_pick_provider(Provider::GitHub, cx)),
                 Choice::new("Connection settings…", state_words, false, |this, window, cx| this.open_linear_settings(window, cx)).after_rule(),
             ];
-            select("tickets-provider", Some(icons::brand(source_brand(provider), 14.)), provider.label().to_string(), self.tickets.picker == Some("tickets-provider"), false, choices, cx)
+            select("tickets-provider", Some(icons::brand(source_brand(provider), 14.)), provider.label(), fit.service_name, self.tickets.picker == Some("tickets-provider"), choices, cx)
         };
         let project_select = {
             let mut choices: Vec<Choice> = Vec::new();
@@ -748,40 +745,31 @@ impl Workspace {
                 choices.push(Choice::new("Loading…", "", false, |_, _, _| {}));
             }
             // The dot is the connection: green when it works, red when the last sync failed.
-            select("tickets-project", Some(ui::dot(state_color).into_any_element()), value, self.tickets.picker == Some("tickets-project"), compact, choices, cx)
+            select("tickets-project", Some(ui::dot(state_color).into_any_element()), value, true, self.tickets.picker == Some("tickets-project"), choices, cx)
         };
-        let source = div()
-            .flex()
-            .items_center()
-            .gap(theme::sz(6.))
-            .min_w_0()
-            .child(div().flex_none().child(provider_select))
-            .child(div().min_w_0().when(compact, |d| d.flex_1()).when(!compact, |d| d.flex_none().w(theme::sz(190.))).child(project_select));
 
         // ----- whose
         let scope_tab = |id: &'static str, scope: Scope, glyph: &'static [u8], label: &'static str, short: &'static str, count: usize| {
             let on = self.tickets.scope == scope;
-            segment(id, on, compact)
+            segment(id, on)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.tickets.scope = scope;
                     cx.notify();
                 }))
                 .tooltip(ui::tip(label))
-                .child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), if on { theme::text_strong() } else { theme::text_soft() }))
-                // A compact page gives the control a row of its own, with room for short words.
-                .when(words || compact, |d| d.child(if words { label } else { short }))
-                .when(counted, |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(count.to_string())))
+                .when(fit.scope == ScopeWords::Long, |d| d.child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), if on { theme::text_strong() } else { theme::text_soft() })))
+                .child(if fit.scope == ScopeWords::Long { label } else { short })
+                .when(counted && fit.scope != ScopeWords::Bare, |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(count.to_string())))
         };
         let scope = segmented()
-            .when(compact, |d| d.w_full())
             .child(scope_tab("scope-mine", Scope::Mine, icons::USER, "Assigned to me", "Mine", mine))
             .child(scope_tab("scope-review", Scope::Review, icons::EYE, "To review", "Review", reviewing))
             .child(scope_tab("scope-both", Scope::Both, icons::LAYERS, "Both", "Both", mine + reviewing));
 
-        // ----- the filter, Board or List, Sync
+        // ----- the search, Board or List, Sync
         let layout_tab = |id: &'static str, layout: Layout, glyph: &'static [u8], label: &'static str| {
             let on = self.tickets.layout == layout;
-            segment(id, on, false)
+            segment(id, on)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.tickets.layout = layout;
                     cx.notify();
@@ -791,10 +779,10 @@ impl Workspace {
                 .child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), if on { theme::text_strong() } else { theme::text_soft() }))
         };
         let searching = self.tickets.query.read(cx).focus_handle_clone().is_focused(window);
-        let search = search_field(self.tickets.query.clone(), searching)
-            .flex_1()
-            .min_w(theme::sz(if compact { 96. } else { 140. }))
-            .when(!compact, |d| d.max_w(theme::sz(260.)));
+        let (project_least, search_least) = fit.least();
+        // The two that share what the others leave. At the right end, in the row it is in.
+        let search = search_field(self.tickets.query.clone(), searching).ml_auto().flex_grow(1.).flex_shrink(1.).flex_basis(theme::sz(search_least)).min_w(theme::sz(search_least)).max_w(theme::sz(board_fit::SEARCH_MOST));
+        let project = div().flex_grow(1.).flex_shrink(1.).flex_basis(theme::sz(project_least)).min_w(theme::sz(project_least)).max_w(theme::sz(board_fit::PROJECT_MOST)).child(project_select);
         let synced = if self.tickets.loading { "Syncing…".to_string() } else { synced_label(snapshot.map(|s| now().saturating_sub(s.fetched_at))) };
         // As wide while it syncs as after: the controls beside it do not move.
         let sync = control()
@@ -804,8 +792,11 @@ impl Workspace {
             .w(theme::sz(CONTROL))
             .justify_center()
             .tooltip(ui::tip(format!("{synced}. Sync now")))
+            .role(Role::Button)
+            .aria_label("Sync now")
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()))
+            .active(|s| s.bg(theme::selected()))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.tickets.last_fetch = None;
                 this.tickets_refresh(cx);
@@ -817,18 +808,7 @@ impl Workspace {
             } else {
                 icons::icon(icons::REFRESH, theme::sz(14.), theme::sz(14.), theme::text_soft()).into_any_element()
             });
-        let view = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(theme::sz(8.))
-            .min_w_0()
-            // On the line of the other groups while it has this much room; else on the next one,
-            // which it fills.
-            .when(!compact, |d| d.flex_grow(1.).flex_shrink(1.).flex_basis(theme::sz(VIEW_GROUP_ICONS)))
-            .child(search)
-            .child(segmented().child(layout_tab("layout-board", Layout::Board, icons::COLUMNS, "Board")).child(layout_tab("layout-list", Layout::List, icons::LIST, "List")))
-            .child(sync);
+        let layout = segmented().child(layout_tab("layout-board", Layout::Board, icons::COLUMNS, "Board")).child(layout_tab("layout-list", Layout::List, icons::LIST, "List"));
 
         // ----- the quick filters
         let (shown, rest) = self.cards(cx);
@@ -841,68 +821,108 @@ impl Workspace {
             (Quick::NoSession, "No session yet", icons::ADD, None),
             (Quick::DueSoon, "Due in 7 days", icons::CALENDAR, None),
         ];
-        let quick = div()
-            .id("tickets-quick")
-            .flex()
-            .items_center()
-            .gap(theme::sz(6.))
-            // One row that scrolls sideways in a narrow page; else the chips wrap.
-            .when(compact, |d| d.overflow_x_scroll())
-            .when(!compact, |d| d.flex_wrap())
-            .children(filters.into_iter().map(|(quick, label, glyph, tone)| {
-                let on = self.tickets.quick == quick;
-                let count = all.iter().filter(|c| quick_test(quick, c)).count();
-                div()
-                    .id(SharedString::from(format!("quick-{label}")))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(theme::sz(6.))
-                    .h(theme::sz(26.))
-                    .pl(theme::sz(8.))
-                    .pr(theme::sz(10.))
-                    .rounded_full()
-                    .tooltip(ui::tip(label))
-                    .border_1()
-                    .border_color(if on { theme::border_strong() } else { gpui::transparent_black() })
-                    .when(on, |d| d.bg(theme::selected()))
-                    .when(!on, |d| d.hover(|s| s.bg(theme::tint())))
-                    .text_size(theme::sz(12.))
-                    .text_color(if on { theme::text() } else { theme::text_soft() })
-                    .whitespace_nowrap()
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.tickets.quick = if this.tickets.quick == quick { Quick::All } else { quick };
-                        cx.notify();
-                    }))
-                    .child(icons::icon(glyph, theme::sz(13.), theme::sz(13.), tone.unwrap_or(if on { theme::text() } else { theme::text_soft() })))
-                    // A compact page has the icons and the counts: five chips fit its one row.
-                    .when(!compact, |d| d.child(label))
-                    .when(counted, |d| d.child(div().text_color(theme::card_soft_text()).child(count.to_string())))
-            }));
-        // Two calm rows. The first is the page: its name, where the tickets come from, and at the
-        // right what changes the view (the filter, Board or List, Sync). The second is what to
-        // show: whose tickets, then the quick filters. Only the fields have an edge; the rest
-        // are words and icons on the glass. A compact page gives each group a row of its own.
-        let title = div().flex_none().text_size(theme::sz(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Board");
-        let rule = div().flex_none().w(px(1.)).h(theme::sz(18.)).bg(theme::border());
-        let rows = if compact {
-            div().flex().flex_col().gap(theme::sz(8.)).child(source).child(scope).child(view).child(quick)
-        } else {
+        let count = |quick: Quick| all.iter().filter(|c| quick_test(quick, c)).count();
+        let quick: AnyElement = if fit.chips {
             div()
+                .id("tickets-quick")
                 .flex()
-                .flex_col()
-                .gap(theme::sz(12.))
-                .child(div().flex().flex_wrap().items_center().gap_x(theme::sz(14.)).gap_y(theme::sz(8.)).child(title).child(source.flex_none()).child(view))
-                .child(div().flex().flex_wrap().items_center().gap_x(theme::sz(12.)).gap_y(theme::sz(8.)).child(scope.flex_none()).child(rule).child(div().flex_1().min_w_0().child(quick)))
+                .flex_none()
+                .items_center()
+                .gap(theme::sz(6.))
+                .children(filters.into_iter().map(|(quick, label, glyph, tone)| {
+                    let on = self.tickets.quick == quick;
+                    div()
+                        .id(SharedString::from(format!("quick-{label}")))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(theme::sz(6.))
+                        .h(theme::sz(26.))
+                        .pl(theme::sz(8.))
+                        .pr(theme::sz(10.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(if on { theme::border_strong() } else { gpui::transparent_black() })
+                        .when(on, |d| d.bg(theme::selected()))
+                        .when(!on, |d| d.hover(|s| s.bg(theme::tint())))
+                        .active(|s| s.bg(theme::selected()))
+                        .text_size(theme::sz(12.))
+                        .text_color(if on { theme::text() } else { theme::text_soft() })
+                        .whitespace_nowrap()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.tickets.quick = if this.tickets.quick == quick { Quick::All } else { quick };
+                            cx.notify();
+                        }))
+                        .child(icons::icon(glyph, theme::sz(13.), theme::sz(13.), tone.unwrap_or(if on { theme::text() } else { theme::text_soft() })))
+                        .child(label)
+                        .when(counted, |d| d.child(div().text_color(theme::card_soft_text()).child(count(quick).to_string())))
+                }))
+                .into_any_element()
+        } else {
+            // One button, which says the filter that is on, and all of them with their counts in
+            // its menu.
+            let open = self.tickets.picker == Some(FILTERS_MENU);
+            let on = self.tickets.quick != Quick::All;
+            let (name, glyph, tone) = filters.iter().find(|f| on && f.0 == self.tickets.quick).map_or(("Filters", icons::FILTER, None), |f| (f.1, f.2, f.3));
+            let button = control()
+                .id(FILTERS_MENU)
+                .flex_none()
+                .gap(theme::sz(7.))
+                .px(theme::sz(10.))
+                .role(Role::Button)
+                .aria_label(if on { format!("Filter: {name}") } else { "Filters".to_string() })
+                .tooltip(ui::tip(if on { "Only some of the tickets show. Pick “Everything” for all" } else { "Show only some of the tickets" }))
+                .cursor_pointer()
+                .when(open || on, |d| d.bg(theme::selected()))
+                .hover(|s| s.border_color(theme::faint()))
+                .active(|s| s.bg(theme::hover()))
+                .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                    this.tickets.picker = this.menu_opens(FILTERS_MENU, click).then_some(FILTERS_MENU);
+                    cx.notify();
+                }))
+                .child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), tone.unwrap_or(theme::text_soft())))
+                .when(!fit.search_below, |d| {
+                    d.child(div().whitespace_nowrap().child(name)).when(on && counted, |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(count(self.tickets.quick).to_string())))
+                })
+                .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::faint()));
+            let menu = open.then(|| {
+                ui::menu("tickets-filters-menu", 232.)
+                    .role(Role::Menu)
+                    .aria_label("Filters")
+                    .on_mouse_down_out(cx.listener(Workspace::press_beside_menu))
+                    .child(ui::menu_title("Show"))
+                    .children(filters.into_iter().map(|(quick, label, _, _)| {
+                        ui::menu_row(SharedString::from(format!("filter-{label}")), label, counted.then(|| count(quick).to_string().into()), self.tickets.quick == quick, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.tickets.picker = None;
+                            this.tickets.quick = quick;
+                            cx.notify();
+                        }))
+                    }))
+                    .into_any_element()
+            });
+            ui::below(button, menu, ui::MenuPlace { right: false, up: false }).flex_none().into_any_element()
+        };
+        // The first row is the page: its name, where the tickets come from, and at the right what
+        // changes the view. What to show (whose tickets, which of them) is in it where it fits, else
+        // in a second row.
+        let row = || div().flex().items_center().min_w_0().gap(theme::sz(board_fit::GAP));
+        let source = heads::page_head(None, "Board", None).flex_none();
+        let source = row().gap(theme::sz(board_fit::GROUP_GAP)).child(source).child(row().flex_grow(1.).max_w(theme::sz(board_fit::PROJECT_MOST + 120.)).child(div().flex_none().child(provider_select)).child(project));
+        let shows = row().flex_none().gap(theme::sz(board_fit::GROUP_GAP)).child(scope).child(quick);
+        let rows = div().flex().flex_col().gap(theme::sz(10.));
+        let rows = match (fit.one_row, fit.search_below) {
+            (true, _) => rows.child(source.child(shows).child(search).child(layout).child(sync)),
+            (false, false) => rows.child(source.child(search).child(layout).child(sync)).child(shows),
+            (false, true) => rows.child(source.child(div().flex_1()).child(layout).child(sync)).child(shows.child(search)),
         };
         div()
             .flex()
             .flex_none()
             .flex_col()
             .gap(theme::sz(8.))
-            .px(theme::sz(TOOLBAR_PAD + 2.))
-            .py(theme::sz(if compact { 10. } else { 14. }))
+            .px(theme::sz(TOOLBAR_PAD))
+            .py(theme::sz(12.))
             .child(rows)
             // On glass the error reads in a text colour; the red dot says what it is.
             .when_some(error, |d, e| {
@@ -951,7 +971,10 @@ impl Workspace {
         if column.1 == -1 {
             return icons::icon(icons::PULL_REQUEST, theme::sz(14.), theme::sz(14.), theme::text_soft()).into_any_element();
         }
-        let status = list.first().and_then(|&i| cards[i].status.clone()).or_else(|| self.tickets.mine().iter().map(|t| &t.status).find(|s| s.name == column.2).cloned());
+        let status = list.first().and_then(|&i| cards[i].status.clone()).or_else(|| self.tickets.mine().iter().map(|t| &t.status).find(|s| s.name == column.2).cloned()).or_else(|| {
+            // GitHub's columns are there with no card in them too, each with its own mark.
+            glasscode_core::github_tickets::columns().into_iter().find(|s| self.tickets.fetched_from == Provider::GitHub && s.name == column.2)
+        });
         match status {
             Some(s) => status_icon(&s, 13.),
             None => status_icon(&Status { name: column.2.clone(), kind: if column.0 == 4 { "completed".into() } else { String::new() }, position: 0. }, 13.),
@@ -1029,11 +1052,9 @@ impl Workspace {
                     .gap(theme::sz(7.))
                     .h(theme::sz(34.))
                     .px(theme::sz(12.))
-                    .child(icon)
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::text_soft()).child(column.2.clone()))
-                    .child(div().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(count.to_string()))
+                    .child(heads::card_head(Some(icon), column.2.clone(), Some(count.to_string().into())).flex_1())
                     .when(done, |d| {
-                        d.child(div().flex_1()).child(ui::button("done-fold", "Fold").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        d.child(ui::quiet_button("done-fold", None, "Fold").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.tickets.done_open = false;
                             cx.notify();
                         })))
@@ -1055,7 +1076,7 @@ impl Workspace {
                     .child(
                         glass()
                             .child(header)
-                            .when(column.1 == -1, |d| d.child(div().flex_none().px(theme::sz(12.)).pb(theme::sz(6.)).text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child("Pull requests on GitHub that wait on your review")))
+                            .when(column.1 == -1, |d| d.child(div().flex_none().px(theme::sz(12.)).pb(theme::sz(6.)).overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child("Pull requests that wait for you")))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("col-cards-{}", column.2)))
@@ -1210,11 +1231,11 @@ impl Workspace {
 
     fn render_list(&self, cards: &[Card], cx: &mut Context<Self>) -> AnyElement {
         let columns = self.columns(cards);
+        let any_work = cards.iter().any(|card| !card.work.is_empty() || card.worktree.is_some());
         div()
             .flex()
             .flex_col()
             .gap_4()
-
             .children(columns.into_iter().enumerate().map(|(place, (column, list))| {
                 let done = column.0 == 4;
                 let open = !done || self.tickets.done_open;
@@ -1234,18 +1255,16 @@ impl Workspace {
                             .h(theme::sz(36.))
                             .px_3()
                             .when(done, |d| {
-                                d.cursor_pointer().on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                d.cursor_pointer().hover(|s| s.bg(theme::tint())).active(|s| s.bg(theme::selected())).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                                     this.tickets.done_open = !this.tickets.done_open;
                                     cx.notify();
                                 }))
                             })
-                            .child(icon)
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(column.2.clone()))
-                            .child(div().text_color(theme::card_soft_text()).child(list.len().to_string()))
-                            .when(done, |d| d.child(div().text_color(theme::card_soft_text()).child(if open { "▾" } else { "▸" }))),
+                            .child(heads::card_head(Some(icon), column.2.clone(), Some(list.len().to_string().into())))
+                            .when(done, |d| d.child(icons::icon(if open { icons::CHEVRON_DOWN } else { icons::CHEVRON }, theme::sz(12.), theme::sz(12.), theme::card_soft_text()))),
                     )
                     .when(open, |d| {
-                        d.children(list.iter().map(|&i| self.render_row(&cards[i], cx)))
+                        d.children(list.iter().map(|&i| self.render_row(&cards[i], any_work, cx)))
                             .when(list.is_empty(), |d| d.child(div().px_3().py_2().border_t_1().border_color(theme::glass_border()).text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child("Nothing here")))
                     });
                 motion::fade_in_after(group, place, card)
@@ -1253,46 +1272,79 @@ impl Workspace {
             .into_any_element()
     }
 
-    fn render_row(&self, card: &Card, cx: &mut Context<Self>) -> AnyElement {
+    /// A ticket in the list. Its title keeps its part of the row: the labels that do not fit are
+    /// "+N", and in a narrow page the marks of the agents stand for the session
+    /// (`board_fit::labels_shown`).
+    fn render_row(&self, card: &Card, any_work: bool, cx: &mut Context<Self>) -> AnyElement {
         let selected = self.tickets.selected.as_ref() == Some(&card.key);
         let key = card.key.clone();
         let worst = card.worst();
+        let room = board_fit::row_room(self.panels().centre);
+        let id_width = board_fit::id_width(room, matches!(card.key, Key::Pr(..)));
+        let agents = card_agents(&card.work);
+        let work_shows = board_fit::work_shows(room, any_work);
+        let due = card.due.clone().map(|(text, soon)| (format!("Due {text}"), soon));
+        let beside = [
+            card.review_tag.then_some(44.),
+            due.as_ref().map(|(text, _)| board_fit::chip_width(text)),
+            work_shows.then_some(board_fit::WORK),
+            (!work_shows && !agents.is_empty()).then(|| agents.len() as f32 * 21. + 8.),
+        ];
+        let beside: f32 = beside.into_iter().flatten().map(|width| width + board_fit::ROW_GAP).sum();
+        let labels: Vec<f32> = card.chips.iter().map(|(text, _)| board_fit::chip_width(text)).collect();
+        let shown = board_fit::labels_shown(room, id_width, card.title.chars().count(), beside, &labels);
+        let folded = card.chips[shown..].iter().map(|(text, _)| text.as_str()).collect::<Vec<_>>().join(", ");
+        let marks = div().flex().flex_none().items_center().gap(theme::sz(4.)).children(agents.into_iter().map(|(agent, running)| sidebar::agent_icon(agent, 17., running)));
+        let state = worst.filter(|s| *s != RowState::Idle).map(|s| ui::status_dot(s, false));
         div()
             .id(SharedString::from(format!("row-{}", card.label)))
             .flex()
             .items_center()
-            .gap_2p5()
+            .gap(theme::sz(board_fit::ROW_GAP))
             .h(theme::sz(40.))
-            .px_3()
+            .px(theme::sz(12.))
+            .overflow_hidden()
             .border_t_1()
             .border_color(theme::glass_border())
             .when(selected, |d| d.bg(theme::tint()))
             .cursor_pointer()
             .hover(|s| s.bg(theme::tint()))
+            .active(|s| s.bg(theme::selected()))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_ticket(key.clone(), cx)))
-            .child(icons::brand(card.source, 13.))
-            .child(div().w(theme::sz(16.)).flex().justify_center().children(card.priority.map(priority_icon)))
-            .child(div().w(theme::sz(if matches!(card.key, Key::Pr(..)) { 132. } else { 72. })).flex_none().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).whitespace_nowrap().overflow_hidden().text_ellipsis().child(card.label.clone()))
-            .child(match &card.status {
+            .child(div().flex_none().child(icons::brand(card.source, 13.)))
+            .child(div().w(theme::sz(16.)).flex().flex_none().justify_center().children(card.priority.map(priority_icon)))
+            .child(div().w(theme::sz(id_width)).flex_none().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).whitespace_nowrap().overflow_hidden().text_ellipsis().child(card.label.clone()))
+            .child(div().flex_none().child(match &card.status {
                 Some(s) => status_icon(s, 13.),
                 None => icons::icon(icons::PULL_REQUEST, theme::sz(13.), theme::sz(13.), theme::card_soft_text()).into_any_element(),
-            })
+            }))
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text()).child(card.title.clone()))
             .when(card.review_tag, |d| d.child(review_tag()))
-            .children(card.chips.iter().take(3).map(|(text, dot)| chip(text.clone(), *dot)))
-            .when_some(card.due.clone(), |d, (text, soon)| d.child(chip(format!("Due {text}"), soon.then(sidebar::attention))))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .w(theme::sz(190.))
-                    .flex_none()
-                    .children(card_agents(&card.work).into_iter().map(|(agent, running)| sidebar::agent_icon(agent, 17., running)))
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.)).text_color(theme::text_soft()).child(card.work.first().map(|w| w.title.clone()).or_else(|| card.worktree.as_ref().map(|b| format!("⎇ {b}"))).unwrap_or_default()))
-                    .children(worst.filter(|s| *s != RowState::Idle).map(|s| ui::status_dot(s, false))),
-            )
-            .child(div().w(theme::sz(20.)).flex_none().children(card.avatar.clone().map(|(i, c, _)| avatar(&i, c, 19.))))
+            .children(card.chips[..shown].iter().map(|(text, dot)| chip(text.clone(), *dot)))
+            .when(shown < labels.len(), |d| {
+                let more = SharedString::from(format!("+{}", labels.len() - shown));
+                d.child(chip(more, None).id(SharedString::from(format!("row-more-{}", card.label))).tooltip(ui::tip(folded)))
+            })
+            .when_some(due, |d, (text, soon)| d.child(chip(text, soon.then(sidebar::attention))))
+            .map(|d| {
+                if !work_shows {
+                    return d.when(!card.work.is_empty(), |d| d.child(marks.children(state)));
+                }
+                let title = card.work.first().map(|w| w.title.clone());
+                d.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(theme::sz(4.))
+                        .w(theme::sz(board_fit::WORK))
+                        .flex_none()
+                        .child(marks)
+                        .when(title.is_none() && card.worktree.is_some(), |d| d.child(icons::icon(icons::BRANCH, theme::sz(12.), theme::sz(12.), theme::card_soft_text())))
+                        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.)).text_color(theme::text_soft()).child(title.or_else(|| card.worktree.clone()).unwrap_or_default()))
+                        .children(state),
+                )
+            })
+            .child(div().w(theme::sz(board_fit::WHO)).flex_none().children(card.avatar.clone().map(|(i, c, _)| avatar(&i, c, 19.))))
             .into_any_element()
     }
 
@@ -1302,11 +1354,12 @@ impl Workspace {
         let key = self.tickets.selected.clone()?;
         let header = |this: &Self, source: Brand, id_text: String, branch: String, url: String, open_label: &'static str, cx: &mut Context<Self>| {
             let branch_copy = branch.clone();
+            // One line: the branch is what gets shorter, and in a narrow panel the way out to the
+            // service is its icon.
+            let named = this.tickets.expanded || this.reader_width() / theme::scale() >= READER_NAMES_FROM;
             div()
                 .flex()
                 .flex_none()
-                // In a narrow panel the buttons go to a second line, and are not cut.
-                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .min_h(theme::sz(44.))
@@ -1315,7 +1368,7 @@ impl Workspace {
                 .border_b_1()
                 .border_color(theme::border())
                 .child(icons::brand(source, 14.))
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_soft()).whitespace_nowrap().child(id_text))
+                .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_soft()).whitespace_nowrap().child(id_text))
                 .when(!branch.is_empty(), |d| {
                     d.child(
                         div()
@@ -1339,16 +1392,23 @@ impl Workspace {
                                 this.show_toast(format!("Copied {branch_copy}."), cx);
                             }))
                             .child(icons::icon(icons::BRANCH, theme::sz(12.), theme::sz(12.), theme::muted()))
-                            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(branch)),
+                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(branch)),
                     )
                 })
                 .child(div().flex_1())
-                .child(ui::button("reader-open", format!("{open_label} ↗")).on_click(move |_: &ClickEvent, _, cx| open_url(&url, cx)))
-                .child(ui::icon_button("reader-expand", if this.tickets.expanded { "⇥" } else { "⤢" }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                .child(
+                    if named {
+                        ui::button("reader-open", open_label).flex_none().gap(theme::sz(6.)).child(icons::icon(icons::OPEN_OUTSIDE, theme::sz(12.), theme::sz(12.), theme::muted()))
+                    } else {
+                        ui::quiet_icon("reader-open", icons::OPEN_OUTSIDE, open_label)
+                    }
+                    .on_click(move |_: &ClickEvent, _, cx| open_url(&url, cx)),
+                )
+                .child((if this.tickets.expanded { ui::quiet_icon("reader-expand", icons::PANEL_RIGHT, "Show it beside the board") } else { ui::quiet_icon("reader-expand", icons::EXPAND, "Fill the page") }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.tickets.expanded = !this.tickets.expanded;
                     cx.notify();
                 })))
-                .child(ui::icon_button("reader-close", "×").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_reader(cx))))
+                .child(ui::quiet_icon("reader-close", icons::CLOSE, "Close").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_reader(cx))))
         };
         let (head, content) = match &key {
             Key::Ticket(id) => {
@@ -1406,8 +1466,8 @@ impl Workspace {
                     .px_3()
                     .pt_2p5()
                     .pb_2()
-                    .child(ui::caps_label("SESSIONS"))
-                    .when(!work.is_empty(), |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::faint()).child("Found by the ticket’s ID and pull requests"))),
+                    .child(heads::label("Sessions"))
+                    .when(!work.is_empty(), |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::faint()).child("Found by its ID and its pull requests"))),
             )
             .children(work.iter().enumerate().map(|(i, w)| {
                 let w2 = w.clone();
@@ -1495,15 +1555,16 @@ impl Workspace {
         let days = t.due.as_deref().and_then(|d| linear::days_until(d, now()));
         let prop = |content: AnyElement| div().flex().items_center().gap_1p5().h(theme::sz(26.)).px_2().rounded_md().border_1().border_color(theme::border_strong()).bg(theme::raised()).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(content);
         let assignee = t.assignee.clone();
+        let thing = if t.provider == Provider::GitHub { "issue" } else { "ticket" };
         let start_note = if reviewing {
             match t.pull_requests().first() {
-                Some((repo, n)) => format!("Opens {}#{n} in a review worktree, with this ticket as context.", repo.rsplit('/').next().unwrap_or(repo)),
+                Some((repo, n)) => format!("Opens {}#{n} in a review worktree, with this {thing} as context.", repo.rsplit('/').next().unwrap_or(repo)),
                 None => "There is no pull request to review yet.".into(),
             }
         } else {
             // The branch the Start dialog fills in: the project's template, else the ticket's name.
             let project = self.ticket_project(t.pull_requests().first().map(|(repo, _)| repo.as_str()));
-            format!("A new worktree on {} from the latest main. The ticket goes in as the first message.", self.ticket_branch(&project, t))
+            format!("A new worktree on {} from the latest main. The {thing} goes in as the first message.", self.ticket_branch(&project, t))
         };
         // Each link with its icon: a pull request, a task (a check box), or another page (no
         // icon yet: the arrow stays a character).
@@ -1592,7 +1653,7 @@ impl Workspace {
             .child(self.sessions_box(&work, idle, Key::Ticket(t.identifier.clone()), reviewing, start_note, cx))
             .when(!links.is_empty(), |d| {
                 d.child(
-                    div().flex().flex_col().gap_1p5().child(ui::caps_label("LINKED")).children(links.into_iter().enumerate().map(|(i, (glyph, title, sub, state_color, url))| {
+                    div().flex().flex_col().gap_1p5().child(heads::label("Linked")).children(links.into_iter().enumerate().map(|(i, (glyph, title, sub, state_color, url))| {
                         div()
                             .id(SharedString::from(format!("link-{i}")))
                             .flex()
@@ -1688,7 +1749,7 @@ impl Workspace {
             .child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(format!("{} → {} · {} · opened {} · updated {}", r.hit.head, r.hit.base, r.repo, linear::short_date(&r.created_at), linear::short_date(&r.hit.updated_at))))
             .child(self.sessions_box(&work, Vec::new(), Key::Pr(r.repo.clone(), r.hit.number), true, note, cx))
             .child(
-                div().flex().flex_col().child(ui::caps_label("REVIEWERS")).children(reviewers.into_iter().enumerate().map(|(i, (who, label, color, letters))| {
+                div().flex().flex_col().child(heads::label("Reviewers")).children(reviewers.into_iter().enumerate().map(|(i, (who, label, color, letters))| {
                     div()
                         .flex()
                         .items_center()
@@ -1706,7 +1767,7 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_1p5()
-                    .child(ui::caps_label("ITS TICKET"))
+                    .child(heads::label("Its ticket"))
                     .child(
                         div()
                             .id(SharedString::from(format!("pr-ticket-{}", t.identifier)))
@@ -1823,17 +1884,8 @@ const CONTROL: f32 = 32.;
 /// The Board's margin beside the toolbar, and the toolbar's own padding.
 const PAGE_MARGIN: f32 = 14.;
 const TOOLBAR_PAD: f32 = 14.;
-/// The room (at 100 %) the filter, Board or List and Sync need to share a line with the source
-/// and the scope: under it the group goes to the next line as a whole.
-/// With this much room in the toolbar its three groups are on one line (so the filter keeps a
-/// width, and does not take all that is left).
-/// From this much room the controls have their words beside their icons; under it the icons
-/// stand alone.
-const WORDS_FROM: f32 = 960.;
-/// What the view group needs when its controls are icons.
-const VIEW_GROUP_ICONS: f32 = 280.;
-/// Under this much room the toolbar is compact: a row for each group, shorter words.
-const COMPACT_BELOW: f32 = 600.;
+/// The menu of the quick filters, as `TicketsUi::picker` holds it.
+const FILTERS_MENU: &str = "tickets-filters";
 
 /// The frame every control of the toolbar has: one height, one radius, one edge.
 pub(crate) fn control() -> gpui::Div {
@@ -1869,9 +1921,8 @@ fn segmented() -> gpui::Div {
 }
 
 /// One choice of a segmented control. The selected one differs by its ground and colour, not by
-/// its weight, so the control is as wide whichever is selected. `grow`: the segments share the
-/// width of the control.
-fn segment(id: &'static str, selected: bool, grow: bool) -> gpui::Stateful<gpui::Div> {
+/// its weight, so the control is as wide whichever is selected.
+fn segment(id: &'static str, selected: bool) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -1884,8 +1935,8 @@ fn segment(id: &'static str, selected: bool, grow: bool) -> gpui::Stateful<gpui:
         .font_weight(FontWeight::MEDIUM)
         .whitespace_nowrap()
         .cursor_pointer()
-        .when(grow, |d| d.flex_1())
-        .when(!grow, |d| d.flex_none())
+        .flex_none()
+        .active(|s| s.bg(theme::selected()))
         .when(selected, |d| d.bg(theme::selected()).text_color(theme::text_strong()))
         .when(!selected, |d| d.text_color(theme::text_soft()).hover(|s| s.bg(theme::hover()).text_color(theme::text_strong())))
 }
@@ -1913,8 +1964,9 @@ impl Choice {
 
 /// A control that shows a value and opens a list to choose another (`TicketsUi::picker` holds
 /// the id of the open one). It is as wide as its parent lets it be, and cuts a long value short.
-/// The list hangs from its left edge, or with `list_right` from its right one.
-fn select(id: &'static str, lead: Option<AnyElement>, value: String, open: bool, list_right: bool, choices: Vec<Choice>, cx: &mut Context<Workspace>) -> AnyElement {
+/// Without `named` only its `lead` stands for the value.
+fn select(id: &'static str, lead: Option<AnyElement>, value: impl Into<SharedString>, named: bool, open: bool, choices: Vec<Choice>, cx: &mut Context<Workspace>) -> AnyElement {
+    let value: SharedString = value.into();
     let rows: Vec<AnyElement> = choices
         .into_iter()
         .enumerate()
@@ -1967,18 +2019,22 @@ fn select(id: &'static str, lead: Option<AnyElement>, value: String, open: bool,
                 .cursor_pointer()
                 .when(open, |d| d.border_color(theme::faint()))
                 .hover(|s| s.border_color(theme::faint()))
+                .active(|s| s.bg(theme::hover()))
+                .role(Role::Button)
+                .aria_label(value.clone())
+                .tooltip(ui::tip(value.clone()))
                 .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                     this.tickets.picker = this.menu_opens(id, click).then_some(id);
                     cx.notify();
                 }))
                 .children(lead)
-                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value))
+                .when(named, |d| d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value)))
                 .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::faint())),
         )
         .when(open, |d| {
             let list = ui::menu_box(SharedString::from(format!("{id}-list"))).w(theme::sz(300.)).max_h(theme::sz(320.)).text_size(theme::sz(13.));
             let list = list.on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).children(rows).into_any_element();
-            let place = ui::MenuPlace { right: list_right, up: false };
+            let place = ui::MenuPlace { right: false, up: false };
             d.child(deferred(crate::menus::hang(list, place, false)).with_priority(ui::MENU_LAYER))
         })
         .into_any_element()

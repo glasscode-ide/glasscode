@@ -1,6 +1,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod auto_review;
 mod backdrop;
+mod board_fit;
 mod brain_host;
 mod capabilities;
 mod catch_up_ui;

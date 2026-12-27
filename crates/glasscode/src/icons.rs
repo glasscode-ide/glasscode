@@ -84,6 +84,9 @@ pub const EYE: &[u8] = include_bytes!("../assets/icons/eye.svg");
 pub const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
 pub const COLUMNS: &[u8] = include_bytes!("../assets/icons/columns.svg");
 pub const LIST: &[u8] = include_bytes!("../assets/icons/list.svg");
+pub const FILTER: &[u8] = include_bytes!("../assets/icons/filter.svg");
+/// A panel that can take the whole page.
+pub const EXPAND: &[u8] = include_bytes!("../assets/icons/expand.svg");
 pub const ACTIVITY: &[u8] = include_bytes!("../assets/icons/activity.svg");
 /// The manager's mark (its bubble, its panel, its name over what it says), and the two thumbs
 /// of "Useful" and "Not useful" under a nudge.
@@ -111,7 +114,7 @@ pub const CHAT: &[u8] = include_bytes!("../assets/icons/chat.svg");
 pub const CHEVRONS: &[u8] = include_bytes!("../assets/icons/chevrons.svg");
 
 /// Every icon with its name: the kit page shows them, the tests parse them.
-pub const ALL: [(&str, &[u8]); 72] = [
+pub const ALL: [(&str, &[u8]); 74] = [
     ("logo", LOGO),
     ("sessions", SESSIONS),
     ("tickets", TICKETS),
@@ -168,6 +171,8 @@ pub const ALL: [(&str, &[u8]); 72] = [
     ("layers", LAYERS),
     ("columns", COLUMNS),
     ("list", LIST),
+    ("filter", FILTER),
+    ("expand", EXPAND),
     ("activity", ACTIVITY),
     ("assistant", ASSISTANT),
     ("thumb up", THUMB_UP),

@@ -413,8 +413,11 @@ pub const INVENTORY: &[Capability] = &[
     // page shows, but for where the tickets come from, which is the person's choice.
     local("Board", "whose tickets: assigned to me, to review, or both", "render_tickets_toolbar"),
     local("Board", "Board or List", "render_tickets_toolbar"),
-    local("Board", "a quick filter", "render_tickets_toolbar"),
-    local("Board", "the filter field", "render_tickets_toolbar"),
+    local("Board", "a quick filter (a chip in a wide page)", "render_tickets_toolbar"),
+    local("Board", "Filters: the menu of the quick filters", "render_tickets_toolbar"),
+    local("Board", "Filters: one of them, or everything", "render_tickets_toolbar"),
+    local("Board", "a row of the list: the labels in its “+2”, under the pointer", "render_row"),
+    local("Board", "the search field", "render_tickets_toolbar"),
     local("Board", "sync now", "tickets_refresh"),
     local("Board", "what a control of the toolbar is called, under the pointer", "tip"),
     person("Board", "the service the tickets come from", "tickets_pick_provider", "Only you can choose where the Board's tickets come from.", Place::View(View::Board)),

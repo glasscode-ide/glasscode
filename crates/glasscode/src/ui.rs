@@ -87,22 +87,6 @@ pub fn disabled_button(id: impl Into<ElementId>, label: impl Into<SharedString>)
         .child(label.into())
 }
 
-pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(theme::sz(26.))
-        .rounded(theme::sz(6.))
-        .text_color(theme::muted())
-        .text_size(theme::sz(14.))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()).text_color(theme::text_strong()))
-        .child(glyph)
-}
-
 pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(theme::sz(7.)).rounded_full().bg(color)
 }
