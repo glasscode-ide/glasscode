@@ -1544,7 +1544,7 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
                 .px_3()
                 .rounded_md()
                 .border_1()
-                .border_color(theme::border_strong())
+                .border_color(theme::button_edge())
                 .bg(theme::bg())
                 .cursor_pointer()
                 .hover(|s| s.border_color(theme::faint()))

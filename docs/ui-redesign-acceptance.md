@@ -55,7 +55,7 @@ Do the steps in Dark at 100 % first. The steps use the Windows keys; the macOS k
 
 | # | Screen | Steps | P | F | – | Conditions box |
 |---|---|---|---|---|---|---|
-| 1 | Shell and title bar | 14 | | | | |
+| 1 | Shell and title bar | 15 | | | | |
 | 2 | Tree sidebar | 10 | | | | |
 | 3 | Today | 19 | | | | |
 | 4 | Session view and tabs | 15 | | | | |
@@ -213,6 +213,7 @@ Slices U03 and U05. Use a home with two projects and three sessions.
 | 12 | At 900 x 560 and 130 %, click the left panel button, then the right one. | The sidebar lies over the page from the left; the right panel then takes its place. The two are never open at once. A click on a session closes the sidebar and shows the session. | |
 | 13 | Make the window 1440 x 900 again. Quit and start again. | Both panels are back beside the page at their widths: a small window does not change what is saved. | |
 | 14 | Start a copy with `GLASSCODE_DEBUG_NOTIFY=toast` and `GLASSCODE_DEBUG_OPEN=wt-remove:<end of a path>`, then with `new`, then with `handoff`. Look at 1440 x 900 and at 900 x 560, at 100 % and 130 %. | The message at no time lies on the dialog, its title or its buttons: it is over the dialog, or under it when only there is room, with as many of its lines as fit. Where the dialog has the height of the window it is one thin line at the top edge, clear of the window buttons. | |
+| 15 | Look at the quiet buttons of Pull requests, Usage, Today, Board and Settings (Permissions) in Dark, Light and High contrast. | The edge of each one is plain to see at rest, as thin as before, and no heavier than the edge of a text field. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|

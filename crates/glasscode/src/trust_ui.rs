@@ -499,7 +499,7 @@ fn add_pill(id: impl Into<gpui::ElementId>, label: &'static str, open: bool) -> 
         .px(theme::sz(9.))
         .rounded(theme::sz(7.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.))
         .text_color(if open { theme::text() } else { theme::text_soft() })
         .when(open, |d| d.bg(theme::selected()))

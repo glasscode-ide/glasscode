@@ -655,7 +655,7 @@ fn head_button(id: &'static str, glyph: Option<&'static [u8]>, label: String) ->
         .px(theme::sz(8.))
         .rounded(theme::sz(6.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.5))
         .text_color(theme::text_soft())
         .cursor_pointer()

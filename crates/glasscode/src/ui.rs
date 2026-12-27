@@ -47,7 +47,7 @@ pub fn button_with_icon(id: impl Into<ElementId>, glyph: &'static [u8], label: O
 fn outlined_button(id: impl Into<ElementId>) -> Stateful<Div> {
     base_button(id)
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::button_edge())
         .bg(theme::raised())
         .text_color(theme::text())
         .font_weight(FontWeight::MEDIUM)
@@ -132,7 +132,7 @@ pub fn chip(id: impl Into<ElementId>, selected: bool, label: impl Into<SharedStr
         .px_3()
         .rounded(theme::sz(RADIUS))
         .border_1()
-        .border_color(if selected { theme::accent() } else { theme::border_strong() })
+        .border_color(if selected { theme::accent() } else { theme::button_edge() })
         .bg(if selected { theme::selected() } else { theme::raised() })
         .text_color(if selected { theme::text_strong() } else { theme::text() })
         .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
@@ -163,7 +163,7 @@ pub fn segment(id: impl Into<ElementId>, selected: bool, label: impl Into<Shared
 
 /// The frame around [`segment`]s.
 pub fn segmented() -> Div {
-    div().flex().flex_wrap().items_center().gap_0p5().p_0p5().rounded(theme::sz(RADIUS)).border_1().border_color(theme::border()).bg(theme::raised())
+    div().flex().flex_wrap().items_center().gap_0p5().p_0p5().rounded(theme::sz(RADIUS)).border_1().border_color(theme::button_edge()).bg(theme::raised())
 }
 
 pub fn checkbox(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
@@ -254,7 +254,7 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
         .py(theme::sz(4.))
         .rounded(theme::sz(7.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.))
         .text_color(theme::text_soft())
         .whitespace_nowrap()
@@ -374,7 +374,7 @@ pub fn main_button_off(id: impl Into<ElementId>, label: impl Into<SharedString>)
 
 /// Any other button of the page: a hairline, and a tint under the pointer.
 pub fn quiet_button(id: impl Into<ElementId>, glyph: Option<&'static [u8]>, label: impl Into<SharedString>) -> Stateful<Div> {
-    pressable(compact(id).border_color(theme::border()).text_color(theme::text_soft())).children(glyph.map(|glyph| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft()))).child(label.into())
+    pressable(compact(id).border_color(theme::button_edge()).text_color(theme::text_soft())).children(glyph.map(|glyph| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft()))).child(label.into())
 }
 
 /// A second action as its icon alone. Its name is in the `tip` that it always has.
@@ -390,7 +390,7 @@ pub fn quiet_icon(id: impl Into<ElementId>, glyph: &'static [u8], name: impl Int
 /// says then or now.
 pub fn read_again(id: &'static str, name: impl Into<SharedString>, busy: bool) -> Stateful<Div> {
     let name = name.into();
-    let square = compact(id).px_0().w(theme::sz(COMPACT)).border_color(theme::border()).text_color(theme::text_soft()).aria_label(name.clone()).tooltip(tip(name));
+    let square = compact(id).px_0().w(theme::sz(COMPACT)).border_color(theme::button_edge()).text_color(theme::text_soft()).aria_label(name.clone()).tooltip(tip(name));
     // The arc turns only for as long as something is read.
     if busy {
         return square.child(crate::motion::spinner(SharedString::from(format!("{id}-spin")), 14., theme::text_soft()));

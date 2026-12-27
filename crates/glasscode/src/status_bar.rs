@@ -1110,7 +1110,7 @@ fn mini(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
         .px(sz(8.))
         .rounded(sz(5.))
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::button_edge())
         .text_size(sz(11.5))
         .text_color(theme::text())
         .cursor_pointer()

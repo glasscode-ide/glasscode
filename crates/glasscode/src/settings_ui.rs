@@ -797,7 +797,7 @@ pub(crate) fn disclosure(
         .pr(theme::sz(9.))
         .rounded(theme::sz(7.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.))
         .text_color(if open { theme::text() } else { theme::text_soft() })
         .when(open, |d| d.bg(theme::selected()))
@@ -1242,7 +1242,7 @@ impl Workspace {
     pub(crate) fn settings_list(&self, name: SharedString, button: gpui::Stateful<Div>, right: bool, cx: &mut Context<Self>, list: impl FnOnce(&mut Context<Self>) -> gpui::Stateful<Div>) -> Div {
         let open = self.settings_lists(&name);
         let list = open.then(|| list(cx).role(gpui::Role::Menu).on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).into_any_element());
-        let button = button.border_color(theme::border()).role(gpui::Role::Button).aria_expanded(open).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+        let button = button.border_color(theme::button_edge()).role(gpui::Role::Button).aria_expanded(open).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
             let opens = this.menu_opens(&name, click);
             this.settings.menu = opens.then(|| name.clone());
             cx.notify();
@@ -1253,7 +1253,7 @@ impl Workspace {
     /// The bar over the cards in a narrow window: the way back, the section with the list of all of
     /// them behind it, and the search.
     fn settings_bar(&self, current: Section, browsing: bool, search: Entity<TextInput>, cx: &mut Context<Self>) -> AnyElement {
-        let back = ui::quiet_icon("settings-back", icons::BACK, "Back to work").border_color(theme::border()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.leave_settings(window, cx)));
+        let back = ui::quiet_icon("settings-back", icons::BACK, "Back to work").border_color(theme::button_edge()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.leave_settings(window, cx)));
         // As the name of a page: the section is what this page is.
         let button = ui::value_pill("settings-section", Some(icons::icon(current.icon(), theme::sz(15.), theme::sz(15.), theme::text_soft()).into_any_element()), current.label(), self.settings_lists(SETTINGS_SECTIONS))
             .h(theme::sz(32.))

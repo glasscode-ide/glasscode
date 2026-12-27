@@ -1550,7 +1550,7 @@ impl Workspace {
                 .border_1()
                 .text_size(theme::sz(11.5))
                 .when(on, |d| d.border_color(theme::text_soft()).text_color(theme::text_strong()).font_weight(FontWeight::MEDIUM))
-                .when(!on, |d| d.border_color(theme::border()).text_color(theme::muted()).cursor_pointer().hover(|s| s.text_color(theme::text()).bg(theme::hover())))
+                .when(!on, |d| d.border_color(theme::button_edge()).text_color(theme::muted()).cursor_pointer().hover(|s| s.text_color(theme::text()).bg(theme::hover())))
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let topic = topic.as_ref().map_or_else(|| "all".to_string(), |t| t.as_str().to_string());
@@ -1625,7 +1625,7 @@ pub(crate) fn message_button(id: SharedString, label: impl Into<SharedString>, s
             if strong {
                 d.bg(theme::accent()).text_color(theme::on_accent()).hover(|s| s.opacity(0.88))
             } else {
-                d.border_1().border_color(theme::border_strong()).text_color(theme::text()).hover(|s| s.bg(theme::hover()))
+                d.border_1().border_color(theme::button_edge()).text_color(theme::text()).hover(|s| s.bg(theme::hover()))
             }
         })
         .child(label.into())
@@ -2043,7 +2043,7 @@ impl Workspace {
                         .px(theme::sz(8.))
                         .rounded(theme::sz(7.))
                         .border_1()
-                        .border_color(theme::border())
+                        .border_color(theme::button_edge())
                         .text_size(theme::sz(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::text_soft())

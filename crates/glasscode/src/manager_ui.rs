@@ -395,7 +395,7 @@ fn small_button(id: impl Into<ElementId>, label: &'static str, strong: bool) -> 
             if strong {
                 d.bg(theme::accent()).text_color(theme::on_accent()).hover(|s| s.opacity(0.88))
             } else {
-                d.border_1().border_color(theme::border_strong()).bg(theme::raised()).text_color(theme::text()).hover(|s| s.bg(theme::hover()))
+                d.border_1().border_color(theme::button_edge()).bg(theme::raised()).text_color(theme::text()).hover(|s| s.bg(theme::hover()))
             }
         })
         .child(label)
@@ -1855,7 +1855,7 @@ pub(crate) fn try_chip(id: SharedString, phrase: &'static str) -> Stateful<Div> 
         .px(theme::sz(10.))
         .rounded_full()
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.))
         .text_color(theme::text_soft())
         .cursor_pointer()

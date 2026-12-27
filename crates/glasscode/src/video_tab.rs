@@ -1573,7 +1573,7 @@ impl Workspace {
         };
         let button = match sign.filter(|_| self.film_room() < TIGHT) {
             _ if main => ui::main_button(id, glyph, words),
-            Some(sign) => ui::quiet_icon(id, sign, words).border_color(theme::border()),
+            Some(sign) => ui::quiet_icon(id, sign, words).border_color(theme::button_edge()),
             None => ui::quiet_button(id, glyph, words),
         };
         does(button, &tab.worktree, act.clone(), cx).into_any_element()
@@ -1588,7 +1588,7 @@ impl Workspace {
         let mut out = Vec::new();
         let back = (tab.composing && !matches!(tab.film, InHand::None)).then(|| {
             let words = if stage.goes_on() { "Back to the film being made" } else { "Back to the film" };
-            let button = if self.film_room() < TIGHT { ui::quiet_icon("film-back", icons::BACK, words).border_color(theme::border()) } else { ui::quiet_button("film-back", Some(icons::BACK), words) };
+            let button = if self.film_room() < TIGHT { ui::quiet_icon("film-back", icons::BACK, words).border_color(theme::button_edge()) } else { ui::quiet_button("film-back", Some(icons::BACK), words) };
             does(button, &tab.worktree, Act::Back, cx).into_any_element()
         });
         out.push(head("What should the film explain?", None, back));

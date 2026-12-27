@@ -170,7 +170,7 @@ pub const GLASS_LIGHT: Palette = Palette {
     removed: 0xb00a1d,
     modified: 0x9a3e00,
     input: 0xfefcfa,
-    field_edge: 0x928879,
+    field_edge: 0x908677,
     subtle: 0xf4efe8,
     code: 0x8a4b00,
     link: 0x1b63c5,
@@ -240,7 +240,7 @@ pub const GLASS_DARK: Palette = Palette {
     removed: 0xff6168,
     modified: 0xf3ba25,
     input: 0x0e0e10,
-    field_edge: 0x6a6a75,
+    field_edge: 0x70707b,
     subtle: 0x131316,
     code: 0xe5c07b,
     link: 0x70a6f5,
@@ -311,7 +311,7 @@ pub const CLASSIC: Palette = Palette {
     removed: 0xf08c8c,
     modified: 0xf2c46d,
     input: 0x0e121a,
-    field_edge: 0x5f6b82,
+    field_edge: 0x636f86,
     subtle: 0x121824,
     code: 0xe6c48a,
     link: 0x8db8ff,
@@ -625,6 +625,14 @@ pub fn input() -> Hsla {
 /// The edge of a text field, or of a button that opens a list and looks like one, at rest.
 pub fn field_edge() -> Hsla {
     get(|p| p.field_edge)
+}
+/// The edge of a button at rest that no colour of its own marks: the edge is what says that it is one,
+/// so it stands out (3:1 or more) from all that a button lies on.
+pub fn button_edge() -> Hsla {
+    get(button_edge_of)
+}
+fn button_edge_of(p: &Palette) -> u32 {
+    p.field_edge
 }
 /// A quiet background for a group of rows.
 pub fn subtle() -> Hsla {
@@ -1155,6 +1163,34 @@ mod tests {
             for (name, surface) in [("bg", p.bg), ("panel", p.panel), ("raised", p.raised), ("dialog", p.dialog), ("input", p.input)] {
                 let edge = contrast(c(p.field_edge), c(surface));
                 assert!(edge >= 3.0, "{}: the edge on {name} is {edge:.2}", p.name);
+            }
+        }
+    }
+
+    /// The edge is what says that quiet words are a button: on each ground it lies on at rest, on a note
+    /// of each kind, and on a row under the pointer.
+    #[test]
+    fn the_edge_of_a_quiet_button_is_plain_to_see_in_each_palette() {
+        for p in PALETTES {
+            let glass = |glass: Translucent| c(p.bg).blend(glass.into());
+            for (name, surface) in [
+                ("bg", c(p.bg)),
+                ("panel", c(p.panel)),
+                ("chrome", c(p.chrome)),
+                ("raised", c(p.raised)),
+                ("dialog", c(p.dialog)),
+                ("subtle", c(p.subtle)),
+                ("glass", glass(p.glass)),
+                ("glass_strong", glass(p.glass_strong)),
+                ("info_bg", c(p.info_bg)),
+                ("warn_bg", c(p.warn_bg)),
+                ("error_bg", c(p.error_bg)),
+                ("success_bg", c(p.success_bg)),
+                ("violet_bg", c(p.violet_bg)),
+                ("hover", c(p.hover)),
+            ] {
+                let edge = contrast(c(button_edge_of(p)), surface);
+                assert!(edge >= 3.0, "{}: the edge of a quiet button on {name} is {edge:.2}", p.name);
             }
         }
     }

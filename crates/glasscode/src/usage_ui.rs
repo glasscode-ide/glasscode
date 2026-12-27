@@ -425,7 +425,7 @@ impl Workspace {
         }
         let open = self.usage.menu == Some(id);
         let shown = choices.iter().find(|(value, _)| *value == now).map_or("", |(_, label)| label);
-        let button = ui::value_pill(id, None, shown, open).border_color(theme::border()).role(Role::Button).aria_expanded(open).tooltip(ui::tip(name)).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+        let button = ui::value_pill(id, None, shown, open).border_color(theme::button_edge()).role(Role::Button).aria_expanded(open).tooltip(ui::tip(name)).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
             let opens = this.menu_opens(id, click);
             this.usage.menu = opens.then_some(id);
             cx.notify();

@@ -989,7 +989,7 @@ fn mute_button(muted: bool) -> Stateful<Div> {
         .px(sz(12.))
         .rounded(sz(8.))
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::button_edge())
         .bg(theme::raised())
         .text_size(sz(13.))
         .font_weight(FontWeight::MEDIUM)

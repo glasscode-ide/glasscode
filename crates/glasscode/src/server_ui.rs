@@ -571,7 +571,7 @@ impl Workspace {
             .px_2p5()
             .rounded_md()
             .border_1()
-            .border_color(theme::border_strong())
+            .border_color(theme::button_edge())
             .text_size(theme::sz(12.))
             .text_color(theme::text_soft())
             .cursor_pointer()
