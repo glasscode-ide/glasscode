@@ -22,7 +22,7 @@ Windows: [`windows.md`](windows.md).
 2. [Start a safe check](#start-a-safe-check)
 3. The screens: [shell and title bar](#1-shell-and-title-bar), [tree sidebar](#2-tree-sidebar),
    [Today](#3-today), [session view and tabs](#4-session-view-and-tabs), [file tabs](#5-file-tabs),
-   [editor](#6-editor), [Board](#7-board), [Pull requests](#8-pull-requests), [Jump](#9-jump),
+   [editor](#6-editor), [Board](#7-board), [Pull requests](#8-pull-requests), [Usage](#usage-page), [Jump](#9-jump),
    [Settings](#10-settings), [status bar and popovers](#11-status-bar-and-its-three-popovers),
    [first run](#12-first-run), [voice screen](#13-voice-screen-through-its-debug-hook),
    [project settings and the setup question](#14-project-settings-and-the-setup-question)
@@ -134,7 +134,7 @@ home, as Settings would save it.
 | `today` | Today. |
 | `usage` | The Usage page. |
 | `themes` | Settings at Appearance. |
-| `settings[:<name>]` | Settings at one of the 12 sections (`Section::named`): its label in lower case with dashes (`git-and-projects`, `server-and-devices`), its first word (`git`, `agents`, `keyboard`, `permissions`, `advanced`), or a name from before (`accounts`, `projects`, `shortcuts`, `themes`). An unknown name opens General. |
+| `settings[:<name>]` | Settings at one of the 13 sections (`Section::named`): its label in lower case with dashes (`git-and-projects`, `server-and-devices`), its first word (`git`, `agents`, `keyboard`, `permissions`, `advanced`), or a name from before (`accounts`, `projects`, `shortcuts`, `themes`). An unknown name opens General. |
 | `accounts` | Settings at Agents and accounts. |
 | `linear` | The Board, then Settings at Integrations (Linear). |
 | `palette[:light\|dark\|classic\|contrast][:90\|100\|115\|130][:<words>]` | Jump, with the words typed. |
@@ -253,7 +253,7 @@ the program from starting, or the stand-in agents on the `PATH` show one.
 | 5 | Click a pill of the start box; click it again. Choose a project whose `.glasscode/settings.json` names a `default_agent`, then an account; type a few words, Send. | The list opens and closes. The agent pill begins at the project's default agent (Claude when it is the shell). A session starts with the words as its first message and shows (with the switch on, a line says that the agent does not start). | |
 | 6 | Scroll to "Your list". Add a task in its add box. Use its filters. | The task is in its section; the filters change the list. | |
 | 7 | Look at the right panel. Click Inbox, then Activity. | Inbox has what agents ask to do and what needs you now; Activity has what agents did. | |
-| 8 | Make a request that needs approval (as in test 11 of [`windows-acceptance.md`](windows-acceptance.md)). Answer it in Inbox: Approve; next time Deny; next time "Allow this for the rest of the session". | A card in Inbox and a notification; each answer does what it says. The card says in words who asks for what, where it comes from, how long it waits and why it has to ask. One filled button, Approve; Deny is quiet. The operation and its data show only after "Details". | |
+| 8 | Make a request that needs approval (as in test 11 of [`windows-acceptance.md`](windows-acceptance.md)). Answer it in Inbox: Approve; next time Deny; next time "Allow this for the rest of the session". | A card in Inbox and a notification; each answer does what it says. The card says in words who asks for what, where it comes from, how long it waits and why it has to ask. One filled button, Approve; Deny is quiet. The operation and its data show only after "Details". When your own rules made it ask, the card says so in words and has the link "Permission settings", which opens them. | |
 | 9 | Click another window, so that Glasscode is in the back. Look at Task Manager. Click Glasscode again. | In the back the backdrop stands still and Glasscode uses almost no processor time; in front it moves again. | |
 | 10 | Settings › Appearance › Backdrop: None. Open Today. | A plain ground; the cards are still cards and can be read. | |
 | 11 | Open the agent list of the start box where the left sidebar is under it, and click a part of the list that is over the sidebar. | The click chooses the entry; it does not reach the sidebar row below (U12 saw this defect with another menu). | |
@@ -262,7 +262,7 @@ the program from starting, or the stand-in agents on the `PATH` show one.
 | 14 | Open a session. Click the round mark at the bottom right, or press Ctrl+Shift+J. Type, Enter. Press Esc; open it again and click ×; click the "Open in Today" button of its header. | The manager's panel opens over the window: header (name, state, what the next message is about), the conversation, the box. Esc and × close it. "Open in Today" shows Today with the Manager tab and the cursor in its box. | |
 | 15 | In Jump, choose "Go to the manager". | Today, the Manager tab, the cursor in its box. | |
 | 16 | On a home with Claude or Codex conversations from before Glasscode counted (or with `GLASSCODE_DEBUG_DISCOVER_HOME` on a made-up home that has `.claude\projects\<folder>\<id>.jsonl` files). Look at Activity. | The heat map shows those days too, and "Since" names the first of them. A check home (`GLASSCODE_HOME` set) reads only its own accounts and the made-up home, never the real one. | |
-| 17 | Make the window 1440, 1100, then 900 wide, at 100 % and at 130 %. Look at the start box. | Its choices and "Start session" are one row at each width. Where they do not fit, one pill ("shop · New worktree") stands for the agent, the project and the start; its menu has the three lists, stays open after a choice, and closes with Esc or a click beside it. In the narrowest page "Start session" is its icon, with its name under the pointer. | |
+| 17 | Make the window 1440, 1100, then 900 wide, at 100 % and at 130 %. Look at the start box. | Its choices and "Start session" are one row at each width. Where they do not fit, one pill ("shop · New worktree") stands for the agent, the project and the start; its menu has the three lists, stays open after a choice, and closes with Esc or a click beside it. In the narrowest page (1100 wide with the right panel open) the pill says "shop" alone, never a cut word, and "Start session" is its icon; the whole of each is under the pointer. The menu ends above the status bar. | |
 | 18 | At 900 x 560, at 100 % and 130 %, scroll Today to its end. | One column of cards. No text goes one or two letters to a line, a title is cut with "…", and the last row can be scrolled clear of the status bar and the orb. | |
 | 19 | With a request that waits (step 8), look at Inbox, and at the manager's Chat. | Inbox does not say "Nothing needs you" beside it. Over the box of the chat stands "1 request waits for your OK" with "Open Inbox", which opens it; it goes when the request is answered. | |
 
@@ -373,10 +373,28 @@ Slice U14.
 | 3 | Look at the actions of the rows. | "Fix with agent" when a session of that pull request exists and a check fails, else "Open session"; "Open review" or "Review" in "Asked of me". | |
 | 4 | Click "Open session" or "Fix with agent". | The session of that pull request. | |
 | 5 | With `gh` signed in to a real account (outside a scratch check). | Your open pull requests; the newest 10 have their checks. The sidebar count matches. | |
+| 6 | Look at the page at 1440 wide, then at 900 x 560, at 100 % and 130 %. | One bar with the page's name, as on Today and the Board; in a small window its sentence and the names of its buttons give way before the name. The heads are "Mine" and "Asked of me". Each row keeps its title, and each has one quiet button: no filled one in the lists. | |
+| 7 | Start a session from a pull request of a fork ("A pull request" in New session). Look at its Pull request and Checks tabs. | That pull request, with "this session was started from it". No "Push and open draft PR". A session with no pull request says "No pull request yet" and its branch; a long branch loses its start and ends before the panel's edge. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
-| Step 2 | | | | | |
+| Steps 2, 6, 7 | | | | | |
+
+### Usage page
+
+Start with `GLASSCODE_DEBUG_OPEN=usage` and `GLASSCODE_DEBUG_USAGE=1`, in a home with several
+accounts, one of them with a long name.
+
+| # | Do | Must see | P / F / – |
+|---|---|---|---|
+| 1 | Look at the page at 1440 wide. | One bar: the page's name, when the usage was read, All accounts / Claude / Codex, 7 / 14 / 30 days, and a button that reads again. | |
+| 2 | Look at the card of the account with the long name. | The name ends in "…" inside its card; the whole name is under the pointer. | |
+| 3 | Make the window 900 x 560, at 100 % and 130 %. Click each of the two choices. | Still one row: each choice is a button with a menu, a tick at the one that is on. Esc and a click beside it close the menu. | |
+| 4 | At 900 x 560 click "Show as table". | The table is inside its card. Where its columns do not fit, it scrolls sideways there, and the page does not. | |
+
+| Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
+|---|---|---|---|---|---|
+| Steps 1, 3, 4 | | | | | |
 
 ## 9. Jump
 
@@ -411,22 +429,24 @@ Slices U16 and U22. Settings opens with its row in the sidebar or Ctrl+Shift+S.
 | 5 | Agents and accounts. | Claude and Codex accounts (sign in, add, default, remove) and GitHub accounts. | |
 | 6 | Agents and accounts: add an account and sign in, with the stand-in on the `PATH`. | The sign-in runs in a terminal; the account shows signed in. | |
 | 7 | Permissions. | One card for each of the 13 rules with Allow, Ask and Never, and three more cards about the `glasscode` command. | |
-| 8 | Git and projects, "For me". | Projects; Start new work from the latest main; Also delete the local branch. | |
+| 8 | Git and projects, "For me". | Projects; Start new work from the latest main; Also delete the local branch. "For me" is a button with a list: under your own settings, the file of each project. | |
 | 9 | Integrations, with no Linear key and a project that has a GitHub remote. Then, outside a scratch check, with your Linear key. | The Linear card with its key field (before the sweep it said "Signed in" here); its small text reads on the glass. With a key: who you are in Linear. | |
 | 10 | Automation. | Eight cards: fix CI, resolve conflicts, the tries, the wait for checks, auto-review, Move a ticket, Show what agents did, Open Today each morning. | |
 | 11 | Browser. | Glasscode Browser, Agents may use the browser, Start over. | |
 | 12 | Server and devices. | Server. (iPhone shows only with a connected server; the network card of the voice server only on macOS.) | |
 | 13 | Updates. | Glasscode updates ("Up to date"), Channel, Install updates when Glasscode quits, CLI versions. Each CLI is a row: its name, its versions under it, its buttons at the right. With `GLASSCODE_DEBUG_CLI=sample`: the CLI that refuses arguments says so in one sentence inside the card, and "Details" shows the argument lists in the code font, wrapped. | |
-| 13a | Manager, with several projects (scroll to Trust level). | Each group has its title in small capitals. Trust level: one row for each project (its name, its level in one sentence, Careful / Standard / Autopilot at the right) and four small buttons under it; "What Careful allows" opens the long explanation, each of the other three opens its field under the row. What each level allows: a table whose four columns line up in every row, with a mark and a word in each cell, each row once, nothing outside the card. | |
+| 13a | Manager, with several projects (scroll to Trust level). | Each group has its title in sentence case. Brain: the account is a button with a list, and a long name stays inside the card. Trust level: one row for each project (its name, its level in one sentence, Careful / Standard / Autopilot at the right) and two small buttons under it: "What Careful allows" opens the long explanation, and "Add…" has a list of three (Add a condition, Delegate a decision, Allow a site), each of which opens its field under the row. What each level allows: the key of its marks, then a table whose four columns line up in every row, with a mark and a word in each cell, each row once, nothing outside the card. | |
 | 14 | Keyboard. | The shortcuts with their Windows labels, the same as in [`windows.md`](windows.md#shortcuts). | |
 | 15 | Advanced, first with an empty `unsaved` folder in the Glasscode folder, then with a file in it (open Settings again). | "The Glasscode folder" (Open the Glasscode folder) and Run first run again. "Unsaved copies" shows only while that folder has files, with their count and Open folder; it removes nothing. | |
-| 16 | At 900 x 560, set the scale to 115 % or 130 %. | Below 800 px of width at 100 % (the window's width divided by the scale), the section menu becomes rows of chips above the cards. | |
+| 16 | At 900 x 560, set the scale to 115 % or 130 %. | Below 800 px of width at 100 % (the window's width divided by the scale), the section menu becomes one bar over the cards: back, a button with the name of the section and a list of all of them, and the search. Esc and a click beside it close the list. Nothing leaves its card. | |
+| 17 | Look at a card with a folder or a file in it (Advanced, Git and projects, Agents and accounts) in a narrow window. | The path is one line and loses its start, not its end; the whole path is under the pointer. | |
+| 18 | At 1100 wide, scroll each section up and down. | The orb never lies on a button, a switch or a field. | |
 
 The project scope of Git and projects is in [section 14](#14-project-settings-and-the-setup-question).
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
-| Steps 1, 4, 7, 13, 13a, 16 | | | | | |
+| Steps 1, 4, 7, 13, 13a, 16, 17 | | | | | |
 
 ## 11. Status bar and its three popovers
 
@@ -454,13 +474,13 @@ and logins, and the stand-in agents on the `PATH`.
 
 | # | Do | Must see | P / F / – |
 |---|---|---|---|
-| 1 | Start Glasscode on the empty home. | The first run: no sidebars and no status bar; at the left the backdrop in a rounded panel with the mark and one sentence (it hides in a narrow window). Back and Forward are faint, and the title bar has no Jump field. | |
+| 1 | Start Glasscode on the empty home. | The first run: no sidebars and no status bar; at the left the backdrop in a rounded panel with the mark and one sentence (it hides in a narrow window). The title bar has only its name and the window buttons: no panel buttons, no Back and Forward, no Jump field and no server button. | |
 | 2 | Step Projects. | The folders found, last used first, with check boxes; a linked worktree folded into its main checkout; a search box; "Add a folder…" and "Clone from GitHub…". | |
 | 3 | Search; tick two projects; "Add a folder…". | The search filters; the ticked projects and the added folder are ticked. | |
 | 4 | Continue to Agents. Tick a login that is not signed in. | Its sign-in starts in a terminal in its row; Continue waits. | |
 | 5 | Let the stand-in finish; then tick another and press Cancel. | The first shows signed in. Cancel stops the second and takes its tick off. | |
 | 6 | "Sign in to another account". | A new account and its sign-in. | |
-| 7 | Continue to Appearance; change the theme and the backdrop. Continue. | The cards of Settings › Appearance; the change shows at once. The summary with counts and "Open Today". | |
+| 7 | Continue to Appearance; change the theme and the backdrop. Continue. | The cards of Settings › Appearance; the change shows at once. The summary with counts and "Open Today". With nothing ticked it says that nothing is set up yet. | |
 | 8 | "Open Today". Quit and start again. | Today with the projects and accounts. The first run does not show again. | |
 | 9 | Settings › Advanced › Run first run again. | The flow again; the projects and accounts that exist are ticked and locked. | |
 | 10 | On a new empty home with the made-up discovery home, press "Skip for now" at the first step. | The flow ends and Today shows. With the made-up discovery home no login is taken. (With a real home, Skip takes each system login whose folder exists as "My login", as the build before the first run did: that path was never checked.) | |
@@ -497,7 +517,7 @@ Slice U22. In the check's repository, commit `.glasscode/settings.json`:
 
 | # | Do | Must see | P / F / – |
 |---|---|---|---|
-| 1 | Settings › Git and projects: switch "For me" to "Project · <name>". | The four values of the file (Setup script, Branch names, Worktree folder, Default agent), the one in effect and where it comes from, read only. "Open the file" (and "Make the file" for a project with none). | |
+| 1 | Settings › Git and projects: click "For me" and choose the project in its list. | The four values of the file (Setup script, Branch names, Worktree folder, Default agent), the one in effect and where it comes from, read only. "Open the file" (and "Make the file" for a project with none). | |
 | 2 | Click "Open the file"; on a project without one, "Make the file". | The file opens; the new file is made. | |
 | 3 | Start a Shell session in a new worktree of the project. | The session shows the exact command with Run, Skip this time and Never for this project. Nothing runs before the answer. | |
 | 4 | Run. | The command runs in its own terminal in the worktree, then the session starts, whatever the exit code. | |
@@ -543,7 +563,7 @@ Result note in the plan yet; their items come from their pull requests.
 - A background `select_session` that leaves Today alone: reasoned from the code (U03).
 - The update pill, the move button and the Browser button in the title bar (U03); the title bar with
   an update pill or a move button at 130 % in a narrow window (U05).
-- Notification popups at 130 % (U05); the sweep scaled them and covers 130 % with a test; Allow and
+- Notification popups at 130 % (U05); the sweep scaled them and covers 130 % with a test; Approve and
   Deny in a popup were not clicked (U23).
 - Pairing and moving a session, in their dialogs at the new sizes (U23).
 
