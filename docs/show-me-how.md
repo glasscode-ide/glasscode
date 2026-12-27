@@ -21,9 +21,10 @@ code it says "general knowledge": then the film is what the agent knows, and not
 4. Press **Make film**.
 
 The tab then shows only the film in hand, and how far it is: set up, story, draw, record. A film of
-30 seconds takes about four minutes, most of it the agent's writing. You can go on working; a
-notification says "Film ready". **Stop** ends the setting up or the recording and leaves no
-half-made film; a sentence in the field below then takes it up again.
+30 seconds takes about four minutes, most of it the agent's writing, and one of several minutes can
+take a quarter of an hour or more. You can go on working; a notification says "Film ready". **Stop**
+ends the setting up or the recording and leaves no half-made film; a sentence in the field below
+then takes it up again.
 
 An agent writes the film in a session of its own, called "Show me how: …", on your own Claude or
 Codex account. It uses that account's limits as any session does. **See its session** opens it. When
