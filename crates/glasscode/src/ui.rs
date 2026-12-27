@@ -485,7 +485,7 @@ pub fn below(trigger: impl IntoElement, menu: Option<AnyElement>, place: MenuPla
 /// `Workspace::toggle_list` opens it, and Esc closes it before the dialog.
 pub fn list_below(field: impl IntoElement, list: Option<AnyElement>) -> Div {
     let place = MenuPlace { right: false, up: false };
-    let list = list.map(|list| gpui::deferred(crate::menus::hang(list, place, true)).with_priority(DIALOG_LIST_LAYER));
+    let list = list.map(|list| gpui::deferred(crate::menus::hang(list, place, true).under_the_title()).with_priority(DIALOG_LIST_LAYER));
     div().relative().flex().min_w_0().child(field).children(list)
 }
 
@@ -752,18 +752,23 @@ pub fn scroll_box(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl
 }
 
 /// [`scroll_box`] for the rows of a list: each is a child of what scrolls, so that
-/// `ScrollHandle::scroll_to_item` finds it.
-pub fn scroll_rows(id: impl Into<ElementId>, handle: &ScrollHandle, rows: Vec<AnyElement>) -> AnyElement {
+/// `ScrollHandle::scroll_to_item` finds it. It is as high as it is told, or less where its box has
+/// not that much. What it is in never asks the rows for their size: some levels of columns that did
+/// took seconds for one frame.
+pub fn scroll_rows(id: impl Into<ElementId>, handle: &ScrollHandle, height: Pixels, rows: Vec<AnyElement>) -> AnyElement {
     div()
         .id(id)
         .relative()
-        .flex()
-        .flex_col()
         .min_h_0()
-        .child(div().id("scroll-area-content").flex().flex_col().min_h_0().overflow_y_scroll().track_scroll(handle).p(theme::sz(4.)).children(rows))
+        .w_full()
+        .h(height)
+        .child(div().id("scroll-area-content").absolute().top_0().left_0().size_full().flex().flex_col().overflow_y_scroll().track_scroll(handle).p(theme::sz(ROWS_PAD)).children(rows))
         .child(thumb_layer(handle))
         .into_any_element()
 }
+
+/// The space around the rows of [`scroll_rows`].
+pub const ROWS_PAD: f32 = 4.;
 
 fn thumb_layer(handle: &ScrollHandle) -> impl IntoElement + use<> {
     let handle = handle.clone();

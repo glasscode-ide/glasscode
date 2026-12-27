@@ -4,8 +4,9 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
-use gpui::{ClickEvent, Context, Entity, KeyDownEvent, ScrollHandle, Window, prelude::*};
+use gpui::{App, ClickEvent, Context, Entity, KeyDownEvent, ScrollHandle, Window, prelude::*};
 use glasscode_core::agents;
 use glasscode_core::git::{self, Branch, FreshBase};
 use glasscode_core::github::{PrHit, repo_of_pr_url};
@@ -975,15 +976,15 @@ impl Workspace {
         let Some(form) = self.new_session() else { return };
         match typed {
             Typed::Branch => {
-                if form.choice.from == From::New && let Some(link) = pull_request_in(&form.branch.read(cx).text()) {
-                    self.new_session_link(link, window, cx);
+                if form.choice.from == From::New && pull_request_in(&form.branch.read(cx).text()).is_some() {
+                    self.new_session_link_soon(form.branch.clone(), window, cx);
                 }
                 self.with_new_session(|form| form.problem = None);
             }
             Typed::PullRequest => {
                 let link = pull_request_in(&form.pr_query.read(cx).text());
-                if let Some(link) = link.clone().filter(|link| link.repo.is_some()) {
-                    self.new_session_link(link, window, cx);
+                if link.as_ref().is_some_and(|link| link.repo.is_some()) {
+                    self.new_session_link_soon(form.pr_query.clone(), window, cx);
                     return;
                 }
                 let number = link.map(|link| link.number);
@@ -1007,6 +1008,29 @@ impl Workspace {
             Typed::Nothing => {}
         }
         cx.notify();
+    }
+
+    /// [`Self::new_session_link`] once the typing in `field` settles: the first digits of a number
+    /// are a number too.
+    fn new_session_link_soon(&mut self, field: Entity<TextInput>, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = field.read(cx).text();
+        cx.spawn_in(window, async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(350)).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(form) = this.new_session() else { return };
+                let here = if form.choice.from == From::New { &form.branch } else { &form.pr_query };
+                if *here == field && field.read(cx).text() == typed && let Some(link) = pull_request_in(&typed) {
+                    this.new_session_link(link, window, cx);
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// The pull request that the field for a new branch names, for the keys that do not wait.
+    fn new_session_names_link(&self, cx: &App) -> Option<PrLink> {
+        let form = self.new_session().filter(|form| form.choice.from == From::New && !form.plain)?;
+        pull_request_in(&form.branch.read(cx).text())
     }
 
     /// `#123` or a link was typed: that pull request, searched in its tab.
@@ -1043,6 +1067,10 @@ impl Workspace {
         if model {
             self.dialog.set_list(None);
             cx.notify();
+            return;
+        }
+        if let Some(link) = self.new_session_names_link(cx).filter(|_| self.dialog.list().is_none()) {
+            self.new_session_link(link, window, cx);
             return;
         }
         let lit = form.lit;
@@ -1337,6 +1365,11 @@ impl Workspace {
     pub fn create_session_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.new_session().filter(|form| !form.busy) else { return };
         if !main_label(&form.choice, false, self.new_session_reach(form), !form.project_id.is_empty(), &form.named(cx)).1 {
+            return;
+        }
+        // Never a new branch with the name "#123".
+        if let Some(link) = self.new_session_names_link(cx) {
+            self.new_session_link(link, window, cx);
             return;
         }
         let Some(order) = Order::of(&form.project_id, &form.choice, &form.words(cx), &form.generated) else { return };

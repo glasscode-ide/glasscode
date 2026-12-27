@@ -445,6 +445,40 @@ fn link(id: &'static str, words: &'static str, what: Do, cx: &mut Context<Worksp
     does(ui::word_link(id, words).text_size(theme::sz(12.)).text_color(theme::link()), what, cx).into_any_element()
 }
 
+/// How high a row and a heading of a list are, before the scale.
+const ROW: f32 = 30.;
+const ROW_OF_TWO: f32 = 42.;
+const HEADING: f32 = 27.;
+
+fn row_height(row: &Row) -> f32 {
+    if row.under.is_some() { ROW_OF_TWO } else { ROW }
+}
+
+/// How high the rows that scroll are together, with their headings and the space around them.
+fn rows_height(rows: &[Row]) -> f32 {
+    let rows = rows.iter().filter(|row| !row.fixed);
+    rows.map(|row| row_height(row) + if row.group.is_some() { HEADING } else { 0. }).sum::<f32>() + 2. * ui::ROWS_PAD
+}
+
+/// How much of the rows shows where there is room for `most`: all, or as many as end in the middle
+/// of one, which says that there are more under it.
+fn shown_height(rows: &[Row], most: f32) -> f32 {
+    let all = rows_height(rows);
+    if all <= most {
+        return all;
+    }
+    let (mut top, mut shown) = (ui::ROWS_PAD, most);
+    for row in rows.iter().filter(|row| !row.fixed) {
+        top += if row.group.is_some() { HEADING } else { 0. };
+        let middle = top + row_height(row) / 2.;
+        if middle <= most && middle >= most * 0.8 {
+            shown = middle;
+        }
+        top += row_height(row);
+    }
+    shown
+}
+
 /// One row of a list. The pointer and the keys share one light: a row that the pointer comes to
 /// is the one that Enter picks.
 fn draw_row(list: &'static str, index: usize, row: &Row, lit: bool, cx: &mut Context<Workspace>) -> AnyElement {
@@ -470,9 +504,8 @@ fn draw_row(list: &'static str, index: usize, row: &Row, lit: bool, cx: &mut Con
         .flex_none()
         .items_center()
         .gap(theme::sz(8.))
-        .min_h(theme::sz(30.))
+        .h(theme::sz(row_height(row)))
         .px(theme::sz(8.))
-        .py(theme::sz(4.))
         .rounded(theme::sz(6.))
         .when(lit && row.can, |d| d.bg(theme::hover()))
         .when(row.can, |d| d.active(|s| s.bg(theme::selected())))
@@ -495,7 +528,7 @@ fn draw_row(list: &'static str, index: usize, row: &Row, lit: bool, cx: &mut Con
 }
 
 fn heading(words: &'static str) -> AnyElement {
-    div().flex_none().px(theme::sz(8.)).pt(theme::sz(6.)).pb(theme::sz(2.)).text_size(theme::sz(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(words).into_any_element()
+    div().flex_none().h(theme::sz(HEADING)).px(theme::sz(8.)).pt(theme::sz(6.)).text_size(theme::sz(11.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(words).into_any_element()
 }
 
 /// The rows that scroll, each with its heading, and those that stay.
@@ -543,12 +576,19 @@ fn hanging(ws: &Workspace, form: &NewSessionForm, name: &'static str, search: Op
     let rows = list_rows(ws, form, name, cx);
     let (scrolled, fixed) = drawn_rows(name, &rows, form.lit, cx);
     let search = search.map(|input| {
-        div().flex().flex_none().items_center().gap(theme::sz(8.)).h(theme::sz(36.)).px(theme::sz(12.)).border_b_1().border_color(theme::border()).child(glyph(icons::SEARCH, 14., theme::muted())).child(div().flex_1().min_w_0().child(input.clone()))
+        div().flex().flex_none().items_center().gap(theme::sz(8.)).h(theme::sz(SEARCH)).px(theme::sz(12.)).border_b_1().border_color(theme::border()).child(glyph(icons::SEARCH, 14., theme::muted())).child(div().flex_1().min_w_0().child(input.clone()))
     });
-    let list = if scrolled.is_empty() { instead } else { ui::scroll_rows((name, 0usize), &form.list_scroll, scrolled) };
+    // What stays, and the search, have their place first.
+    let taken = if search.is_some() { SEARCH } else { 0. } + if fixed.is_empty() { 0. } else { fixed.len() as f32 * ROW + 2. * ui::ROWS_PAD + 1. } + 2.;
+    let high = theme::sz(shown_height(&rows, HANGS - taken));
+    let list = if scrolled.is_empty() { instead } else { ui::scroll_rows((name, 0usize), &form.list_scroll, high, scrolled) };
     let foot = (!fixed.is_empty()).then(|| div().flex().flex_col().flex_none().p(theme::sz(4.)).border_t_1().border_color(theme::border()).children(fixed.into_iter().map(|(_, row)| row)));
-    Some(panel(name, cx).max_h(theme::sz(300.)).children(search).child(list).children(foot))
+    Some(panel(name, cx).max_h(theme::sz(HANGS)).children(search).child(list).children(foot))
 }
+
+/// How high a list that hangs can be, and the search at its top.
+const HANGS: f32 = 300.;
+const SEARCH: f32 = 36.;
 
 /// The box of what hangs from a field. What is in it scrolls, not the box.
 fn panel(name: &'static str, cx: &mut Context<Workspace>) -> Stateful<Div> {
@@ -574,7 +614,7 @@ fn panel(name: &'static str, cx: &mut Context<Workspace>) -> Stateful<Div> {
 /// `field` with its list under it, which has a width of its own.
 fn below(field: impl IntoElement, list: Option<Stateful<Div>>, right: bool) -> Div {
     let place = MenuPlace { right, up: false };
-    let list = list.map(|list| deferred(crate::menus::hang(list.into_any_element(), place, false)).with_priority(ui::DIALOG_LIST_LAYER));
+    let list = list.map(|list| deferred(crate::menus::hang(list.into_any_element(), place, false).under_the_title()).with_priority(ui::DIALOG_LIST_LAYER));
     div().relative().flex().min_w_0().child(field).children(list)
 }
 
@@ -615,7 +655,7 @@ fn mono_box() -> Div {
         .rounded(theme::sz(RADIUS))
         .border_1()
         .border_color(theme::border())
-        .bg(theme::code())
+        .bg(theme::raised())
         .font_family(theme::MONO_FONT)
         .text_size(theme::sz(11.5))
         .line_height(theme::sz(17.))
@@ -869,18 +909,17 @@ fn tab_list(ws: &Workspace, form: &NewSessionForm, name: &'static str, instead: 
     // While another list is open the keys are for that one.
     let lit = if ws.dialog.list().is_none() { form.lit } else { usize::MAX };
     let (scrolled, _) = drawn_rows(name, &rows, lit, cx);
-    let most = if window.viewport_size().height < theme::sz(640.) { 130. } else { 180. };
+    let most = if window.viewport_size().height < theme::sz(640.) { 112. } else { 180. };
     div()
         .flex()
         .flex_col()
-        .max_h(theme::sz(most))
         .overflow_hidden()
         .rounded(theme::sz(RADIUS))
         .border_1()
         .border_color(theme::border())
         .text_size(theme::sz(13.))
         .line_height(theme::sz(19.))
-        .child(if scrolled.is_empty() { instead } else { ui::scroll_rows((name, 0usize), &form.tab_scroll, scrolled) })
+        .child(if scrolled.is_empty() { instead } else { ui::scroll_rows((name, 0usize), &form.tab_scroll, theme::sz(shown_height(&rows, most)), scrolled) })
         .into_any_element()
 }
 
@@ -938,6 +977,11 @@ fn agent_field(ws: &Workspace, form: &NewSessionForm, window: &mut Window, cx: &
     below(field, panel, false)
 }
 
+/// How high the panel is for every agent, so that it stays where it is when another one is picked,
+/// and how high the accounts in it can be before they scroll.
+const PANEL: f32 = 250.;
+const ACCOUNTS: f32 = 4. * ROW + 2. * ui::ROWS_PAD;
+
 /// The agents at the left, the accounts of the one that is picked, its models, and how it opens.
 fn agent_panel(ws: &Workspace, form: &NewSessionForm, window: &Window, cx: &mut Context<Workspace>) -> Stateful<Div> {
     let agent = form.choice.agent;
@@ -963,8 +1007,8 @@ fn agent_panel(ws: &Workspace, form: &NewSessionForm, window: &Window, cx: &mut 
     let title = |words: &'static str| div().flex_none().px(theme::sz(12.)).pt(theme::sz(8.)).child(label(words));
     let body = div().flex().flex_1().min_h_0().gap(theme::sz(6.)).p(theme::sz(6.)).child(rail);
     if !agent.uses_accounts() {
-        let words = column().flex_1().min_h(theme::sz(118.)).child(title("Shell")).child(nothing("A plain terminal. It needs no account."));
-        return panel(form::AGENT, cx).w(theme::sz(520.)).max_h(theme::sz(320.)).child(body.child(words));
+        let words = column().flex_1().child(title("Shell")).child(nothing("A plain terminal. It needs no account."));
+        return panel(form::AGENT, cx).w(theme::sz(520.)).h(theme::sz(PANEL)).child(body.child(words));
     }
     let rows = agent_rows(ws, form, cx);
     let (scrolled, fixed) = drawn_rows(form::AGENT, &rows, form.lit, cx);
@@ -975,7 +1019,7 @@ fn agent_panel(ws: &Workspace, form: &NewSessionForm, window: &Window, cx: &mut 
         .flex_1()
         .child(title("Account"))
         .children(none)
-        .when(!scrolled.is_empty(), |d| d.child(ui::scroll_rows((form::AGENT, 2usize), &form.list_scroll, scrolled)))
+        .when(!scrolled.is_empty(), |d| d.child(ui::scroll_rows((form::AGENT, 2usize), &form.list_scroll, theme::sz(shown_height(&rows, ACCOUNTS)), scrolled)))
         .child(div().flex().flex_col().flex_none().px(theme::sz(4.)).pb(theme::sz(4.)).children(of(add)));
     let focused = form.other_model.read(cx).focus_handle_clone().is_focused(window);
     let other = div()
@@ -1016,7 +1060,7 @@ fn agent_panel(ws: &Workspace, form: &NewSessionForm, window: &Window, cx: &mut 
             .child(label("Open in"))
             .child(ui::segmented().child(view("ns-view-chat", SessionView::Chat, icons::CHAT, "Chat", cx)).child(view("ns-view-terminal", SessionView::Terminal, icons::TERMINAL, "Terminal", cx)))
     });
-    panel(form::AGENT, cx).w(theme::sz(520.)).max_h(theme::sz(320.)).child(body.child(accounts).child(models)).children(foot)
+    panel(form::AGENT, cx).w(theme::sz(520.)).h(theme::sz(PANEL)).child(body.child(accounts).child(models)).children(foot)
 }
 
 // ----- Advanced ----------------------------------------------------------------------------
@@ -1104,7 +1148,7 @@ fn commands_of(ws: &Workspace, form: &NewSessionForm, cx: &App) -> Vec<String> {
     if form.on_server {
         lines.push(format!("ssh {}", ws.server.config.as_ref().map(|c| c.ssh_target.clone()).unwrap_or_default()));
     }
-    let trees = if form.on_server { "~/.glasscode/worktrees".to_string() } else { crate::commands::home_relative(&glasscode_core::paths::worktrees_dir()).replace('\\', "/") };
+    let trees = if form.on_server { "~/.glasscode/worktrees".to_string() } else { crate::settings_ui::tilde(&glasscode_core::paths::worktrees_dir()).replace('\\', "/") };
     // The folder that the project's settings file names, as `add_worktree` makes it.
     let template = project.and_then(|p| ws.project_file(&p.id)).and_then(|l| l.settings.worktree_folder.as_deref());
     let folder = |branch: &str| format!("{trees}/{}", glasscode_core::project_settings::worktree_dir(Path::new(""), &name, branch, template).to_string_lossy().replace('\\', "/"));
@@ -1136,7 +1180,7 @@ fn commands_of(ws: &Workspace, form: &NewSessionForm, cx: &App) -> Vec<String> {
         }
         (From::Branch, _, Some(branch), _) if branch.local => lines.push(format!("git worktree add {} {}", folder(&branch.name), branch.name)),
         (From::Branch, _, Some(branch), _) => lines.extend([format!("git fetch origin {}", branch.name), format!("git worktree add {} -b {name} origin/{name}", folder(&branch.name), name = branch.name)]),
-        (From::Worktree, _, _, Some(path)) => lines.push(format!("cd {}", crate::commands::home_relative(path).replace('\\', "/"))),
+        (From::Worktree, _, _, Some(path)) => lines.push(format!("cd {}", crate::settings_ui::tilde(path).replace('\\', "/"))),
         _ => {}
     }
     let mut run: Vec<String> = Vec::new();
@@ -1182,6 +1226,21 @@ mod tests {
         assert_eq!(child_of(&rows, 2), Some(4));
         assert_eq!(child_of(&rows, 3), None);
         assert_eq!(child_of(&rows, 9), None);
+    }
+
+    #[test]
+    fn a_list_is_as_high_as_its_rows() {
+        // Two headings, two rows of one line, one of two; the row at the foot is not of them.
+        let two = Row { under: Some("acme/shop".into()), ..row(None, false) };
+        let rows = [row(Some("Recent"), false), two, row(Some("Projects"), false), row(None, true)];
+        let all = 2. * HEADING + 2. * ROW + ROW_OF_TWO + 2. * ui::ROWS_PAD;
+        assert_eq!(rows_height(&rows), all);
+        assert_eq!((shown_height(&rows, all), shown_height(&rows, 900.)), (all, all));
+        // Less room: it ends in the middle of the last row there is room for the half of.
+        assert_eq!(shown_height(&rows, all - 1.), all - ui::ROWS_PAD - ROW / 2.);
+        // Or at the end of the room, when that would leave much of it.
+        let long: Vec<Row> = (0..3).map(|n| row(Some("Many").filter(|_| n == 2), false)).collect();
+        assert_eq!(shown_height(&long, 90.), 90.);
     }
 
     #[test]

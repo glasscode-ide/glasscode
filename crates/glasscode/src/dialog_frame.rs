@@ -77,7 +77,7 @@ pub fn room(window: Size<Pixels>, width: Width, scale: f32, caption: Size<Pixels
 }
 
 /// The corner that the window's own buttons take.
-fn caption() -> Size<Pixels> {
+pub(crate) fn caption() -> Size<Pixels> {
     if cfg!(windows) {
         size(theme::sz(crate::window_controls::BUTTON_WIDTH * 3. + crate::shell::INSET), theme::sz(crate::shell::INSET + crate::shell::TITLE_HEIGHT))
     } else {
