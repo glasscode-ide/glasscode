@@ -34,6 +34,8 @@ pub fn column(centre: f32) -> f32 {
 pub const TAB_FRONT: f32 = 120.;
 pub const TAB_MIN: f32 = 96.;
 pub const TAB_GAP: f32 = 4.;
+/// The widest a tab gets.
+pub const TAB_MOST: f32 = 220.;
 /// The padding of the strip; a button of it with the gap before it; the Chat and Terminal control
 /// with its gap.
 const STRIP: f32 = 2. * 8.;
@@ -50,6 +52,17 @@ pub fn tab_room(centre: f32, control: bool, list: bool) -> f32 {
 pub fn tabs_overflow(centre: f32, tabs: usize, control: bool) -> bool {
     let others = tabs.saturating_sub(1) as f32;
     TAB_FRONT + others * (TAB_MIN + TAB_GAP) > tab_room(centre, control, false)
+}
+
+/// The widest the tab in front gets: all the room that the others leave at their narrowest, so that
+/// it is the last to lose the end of its name. It is this wide only if its name is.
+pub fn front_most(centre: f32, tabs: usize, control: bool) -> f32 {
+    let room = if tabs_overflow(centre, tabs, control) {
+        tab_room(centre, control, true)
+    } else {
+        tab_room(centre, control, false) - tabs.saturating_sub(1) as f32 * (TAB_MIN + TAB_GAP)
+    };
+    room.clamp(TAB_FRONT, TAB_MOST)
 }
 
 // ----- the header --------------------------------------------------------------------------------
@@ -266,6 +279,18 @@ mod tests {
             assert!(tabs_overflow(least, 3, true));
             assert!(tab_room(least, true, true) >= TAB_FRONT, "the tab in front has its width beside all that is at the strip's end, at {scale}");
         }
+    }
+
+    #[test]
+    fn the_tab_in_front_takes_what_the_others_leave() {
+        // Beside one tab at its narrowest, with the gap, it fills the strip and no more.
+        let centre = STRIP + STRIP_BUTTON + STRIP_CONTROL + 130. + TAB_GAP + TAB_MIN;
+        assert_eq!(front_most(centre, 2, true), 130.);
+        assert_eq!(front_most(centre + 300., 2, true), TAB_MOST);
+        // In a strip that scrolls it has the whole of it, up to its widest, and never under its least.
+        assert!(tabs_overflow(centre, 9, true));
+        assert_eq!(front_most(centre, 9, true), tab_room(centre, true, true));
+        assert_eq!(front_most(0., 9, true), TAB_FRONT);
     }
 
     const HEAD: SessionHead = SessionHead { place: "shop / feat/cache", account: Some(("Work", "Work · Max 20x")), state: Some("needs your input"), waits: None, ticket: None, review: false, browser: false };
