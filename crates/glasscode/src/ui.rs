@@ -462,7 +462,7 @@ pub const DIALOG_LIST_LAYER: usize = 6;
 /// `trigger` with its `menu` under it (over it: `place.up`), so that it never covers what opened it.
 /// Where the window has no room there it goes to the other side, or is cut and scrolls (`menus::hangs`).
 pub fn below(trigger: impl IntoElement, menu: Option<AnyElement>, place: MenuPlace) -> Div {
-    let menu = menu.map(|menu| gpui::deferred(crate::menus::hang(menu, place, false)).with_priority(MENU_LAYER));
+    let menu = menu.map(|menu| gpui::deferred(crate::menus::hang(menu, place, false).over_the_status_bar()).with_priority(MENU_LAYER));
     div().relative().flex().min_w_0().child(trigger).children(menu)
 }
 

@@ -2033,7 +2033,7 @@ fn select(id: &'static str, lead: Option<AnyElement>, value: impl Into<SharedStr
             let list = ui::menu_box(SharedString::from(format!("{id}-list"))).w(theme::sz(300.)).max_h(theme::sz(320.)).text_size(theme::sz(13.));
             let list = list.on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).children(rows).into_any_element();
             let place = ui::MenuPlace { right: false, up: false };
-            d.child(deferred(crate::menus::hang(list, place, false)).with_priority(ui::MENU_LAYER))
+            d.child(deferred(crate::menus::hang(list, place, false).over_the_status_bar()).with_priority(ui::MENU_LAYER))
         })
         .into_any_element()
 }

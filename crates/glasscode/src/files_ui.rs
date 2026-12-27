@@ -660,7 +660,7 @@ impl Workspace {
                 .child(item("fm-copy-rel", "Copy relative path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p4, false, cx))))
                 .when(!is_dir, |d| d.child(item("fm-mention", "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p5.clone(), window, cx)))));
         // From the right end of the row, where its ⋯ is.
-        deferred(crate::menus::hang(menu.into_any_element(), ui::MenuPlace { right: true, up: false }, false)).with_priority(4).into_any_element()
+        deferred(crate::menus::hang(menu.into_any_element(), ui::MenuPlace { right: true, up: false }, false).over_the_status_bar()).with_priority(4).into_any_element()
     }
 
     /// The Files tab.

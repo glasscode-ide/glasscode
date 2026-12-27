@@ -10,6 +10,7 @@ use gpui::{
 use crate::center::Center;
 use crate::dialogs::Modal;
 use crate::shell::View;
+use crate::theme;
 use crate::ui::MenuPlace;
 use crate::workspace::{RightTab, Workspace};
 
@@ -29,10 +30,10 @@ pub struct Hangs {
 /// is no room under it (`place.up`: the other way round), and where neither has the room, on the
 /// side that has more, cut to it (it scrolls then). It never covers what it hangs from. Sideways it
 /// starts at the trigger's edge and moves as far as it must to stay in the window. What is over
-/// `top` is not for it.
-pub fn hangs(trigger: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, place: MenuPlace, top: Pixels) -> Hangs {
+/// `top` is not for it, and neither are the last `foot` pixels of the window (the status bar).
+pub fn hangs(trigger: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, place: MenuPlace, top: Pixels, foot: Pixels) -> Hangs {
     let (edge, gap) = (px(EDGE), px(GAP));
-    let under = (window.height - edge - trigger.bottom() - gap).max(px(0.));
+    let under = (window.height - foot - trigger.bottom() - gap).max(px(0.));
     let over = (trigger.top() - gap - top).max(px(0.));
     let fits = |room: Pixels| want.height <= room;
     let up = match (fits(under), fits(over)) {
@@ -44,7 +45,7 @@ pub fn hangs(trigger: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, 
     let height = want.height.min(if up { over } else { under });
     let y = if up { trigger.top() - gap - height } else { trigger.bottom() + gap };
     // The page can scroll its trigger away.
-    let y = y.min(window.height - edge - height).max(top);
+    let y = y.min(window.height - foot - height).max(top);
     let x = if place.right { trigger.right() - want.width } else { trigger.left() };
     let x = x.min(window.width - edge - want.width).max(edge);
     Hangs { at: point(x, y), height, up }
@@ -60,7 +61,7 @@ pub fn tallest(window: &Window) -> Pixels {
 pub fn hang(menu: AnyElement, place: MenuPlace, wide: bool) -> Hanging {
     // A box around it has the limit, as the menu can have one of its own.
     let menu = div().flex().flex_col().max_h_full().when(wide, |d| d.w_full()).child(menu).into_any_element();
-    Hanging { menu, place, wide, top: px(EDGE) }
+    Hanging { menu, place, wide, top: px(EDGE), foot: px(EDGE) }
 }
 
 pub struct Hanging {
@@ -68,12 +69,19 @@ pub struct Hanging {
     place: MenuPlace,
     wide: bool,
     top: Pixels,
+    foot: Pixels,
 }
 
 impl Hanging {
     /// For a list in a dialog: it stays off the window's own buttons, as the dialog does.
     pub fn under_the_title(mut self) -> Self {
         self.top = self.top.max(crate::dialog_frame::caption().height + px(GAP));
+        self
+    }
+
+    /// For a menu of the page: it ends over the status bar.
+    pub fn over_the_status_bar(mut self) -> Self {
+        self.foot = theme::sz(crate::status_bar::BAR_HEIGHT + crate::shell::INSET) + px(GAP);
         self
     }
 }
@@ -110,7 +118,7 @@ impl Element for Hanging {
         let width = if self.wide { AvailableSpace::Definite(bounds.size.width) } else { AvailableSpace::MaxContent };
         let within = |height: Pixels| size(width, AvailableSpace::Definite(height));
         let want = self.menu.layout_as_root(within(tallest(window)), window, cx);
-        let hangs = hangs(bounds, want, window.viewport_size(), self.place, self.top);
+        let hangs = hangs(bounds, want, window.viewport_size(), self.place, self.top, self.foot);
         if hangs.height < want.height {
             self.menu.layout_as_root(within(hangs.height), window, cx);
         }
@@ -330,7 +338,7 @@ mod tests {
 
     /// The whole menu is in the window, and off its trigger.
     fn check(trigger: Bounds<Pixels>, want: Size<Pixels>, place: MenuPlace) -> Hangs {
-        let hangs = hangs(trigger, want, WINDOW, place, px(EDGE));
+        let hangs = hangs(trigger, want, WINDOW, place, px(EDGE), px(EDGE));
         assert!(hangs.at.x >= px(EDGE) && hangs.at.x + want.width <= WINDOW.width - px(EDGE), "{hangs:?}");
         assert!(hangs.at.y >= px(EDGE) && hangs.at.y + hangs.height <= WINDOW.height - px(EDGE), "{hangs:?}");
         assert!(hangs.at.y >= trigger.bottom() || hangs.at.y + hangs.height <= trigger.top(), "it covers its trigger: {hangs:?}");
@@ -359,7 +367,7 @@ mod tests {
     #[test]
     fn a_menu_stays_in_the_window_when_its_trigger_is_scrolled_away() {
         for top in [-300., 700.] {
-            let menu = hangs(at(100., top, 80., 28.), size(px(200.), px(170.)), WINDOW, LEFT, px(EDGE));
+            let menu = hangs(at(100., top, 80., 28.), size(px(200.), px(170.)), WINDOW, LEFT, px(EDGE), px(EDGE));
             assert!(menu.at.y >= px(EDGE) && menu.at.y + menu.height <= WINDOW.height - px(EDGE), "{menu:?}");
             assert_eq!(menu.height, px(170.));
         }
@@ -372,8 +380,25 @@ mod tests {
         let menu = check(at(100., 320., 80., 38.), size(px(200.), px(900.)), LEFT);
         assert_eq!((menu.up, menu.height, menu.at.y), (true, px(308.), px(8.)));
         // In a dialog it ends under the title bar.
-        let list = hangs(at(100., 320., 80., 38.), size(px(200.), px(900.)), WINDOW, LEFT, px(54.));
+        let list = hangs(at(100., 320., 80., 38.), size(px(200.), px(900.)), WINDOW, LEFT, px(54.), px(EDGE));
         assert_eq!((list.up, list.height, list.at.y), (true, px(262.), px(54.)));
+    }
+
+    /// A menu of the page (Today's start box, which is near the foot of a small window).
+    #[test]
+    fn a_menu_of_the_page_ends_over_the_status_bar() {
+        let foot = px(36.);
+        for top in [40., 220., 300., 420.] {
+            for height in [120., 300., 900.] {
+                let menu = hangs(at(100., top, 80., 28.), size(px(260.), px(height)), WINDOW, LEFT, px(EDGE), foot);
+                assert!(menu.at.y + menu.height <= WINDOW.height - foot, "{menu:?} at {top}");
+            }
+        }
+        // What had its room only with the bar's own opens over its trigger.
+        let trigger = at(100., 360., 80., 28.);
+        let want = size(px(200.), px(150.));
+        assert!(!hangs(trigger, want, WINDOW, LEFT, px(EDGE), px(EDGE)).up);
+        assert!(hangs(trigger, want, WINDOW, LEFT, px(EDGE), foot).up);
     }
 
     #[test]
@@ -381,7 +406,7 @@ mod tests {
         assert_eq!(check(at(860., 50., 30., 28.), size(px(200.), px(100.)), LEFT).at.x, px(692.));
         assert_eq!(check(at(20., 50., 30., 28.), size(px(200.), px(100.)), MenuPlace { right: true, up: false }).at.x, px(8.));
         // Wider than the window: from its left edge.
-        assert_eq!(hangs(at(20., 50., 30., 28.), size(px(2000.), px(100.)), WINDOW, LEFT, px(EDGE)).at.x, px(8.));
+        assert_eq!(hangs(at(20., 50., 30., 28.), size(px(2000.), px(100.)), WINDOW, LEFT, px(EDGE), px(EDGE)).at.x, px(8.));
     }
 
     #[test]
