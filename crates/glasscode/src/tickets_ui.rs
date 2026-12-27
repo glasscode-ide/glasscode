@@ -1684,11 +1684,12 @@ pub fn render_connect(ws: &Workspace, cx: &mut Context<Workspace>) -> AnyElement
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .text_size(theme::sz(12.))
                 .text_color(theme::card_soft_text())
-                .child("1. Make a key in Linear: Settings › Security & access › Personal API keys.")
+                .child(div().flex_1().min_w(theme::sz(220.)).child("1. Make a key in Linear: Settings › Security & access › Personal API keys."))
                 .child(ui::button("linear-key-page", "Open Linear").on_click(|_: &ClickEvent, _, cx| crate::center::open_url(linear::KEY_PAGE, cx))),
         )
         .child(div().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child("2. Paste it here."))

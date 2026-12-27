@@ -912,7 +912,7 @@ fn handoff_action(ws: &Workspace, form: &HandoffForm) -> MainAction {
 
 /// The Claude and Codex accounts, one card each, with adding another.
 pub(crate) fn account_groups(ws: &Workspace, form: &AccountsForm, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
-    use crate::settings_ui::{group, row, row_with};
+    use crate::settings_ui::{group, row};
     let mut groups: Vec<AnyElement> = Vec::new();
     for agent in [AgentKind::Claude, AgentKind::Codex] {
         let accounts: Vec<Account> = ws.state.accounts_for(agent).cloned().collect();
@@ -973,9 +973,10 @@ pub(crate) fn account_groups(ws: &Workspace, form: &AccountsForm, cx: &mut Conte
                     ))
                 })
                 .when(!signing, |d| {
-                    // The one thing to do on an account that is not signed in; a quiet choice on one that is.
+                    // Quiet, as several accounts can wait for it: a column of filled buttons names no
+                    // next step.
                     let id = SharedString::from(format!("login-{login_id}"));
-                    let button = if signed_in { ui::button(id, "Sign in again") } else { ui::primary_button(id, "Sign in") };
+                    let button = if signed_in { ui::button(id, "Sign in again") } else { ui::button(id, "Sign in") };
                     d.child(button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.start_login(&login_id, window, cx))))
                 })
                 .when(signed_in && !signing, |d| {
@@ -997,7 +998,7 @@ pub(crate) fn account_groups(ws: &Workspace, form: &AccountsForm, cx: &mut Conte
                     .child(ui::dot(if signed_in { theme::added() } else { theme::faint() }))
                     .child(login_text),
             );
-            rows.push(row_with(title, format!("{used_text} · {}", crate::settings_ui::tilde(&folder)), Some(buttons)));
+            rows.push(crate::settings_ui::path_row(SharedString::from(format!("account-folder-{}", account.id)), title, used_text, &folder, Some(buttons)));
             if let Some(signin) = form.signin.as_ref().filter(|s| s.account_id == account.id) {
                 rows.push(signin_row(signin, account, form, cx));
             }

@@ -112,6 +112,12 @@ pub fn widest(side: Side, window: f32, scale: f32, left: f32, right: f32) -> f32
     card(window) - centre_min(scale) - other
 }
 
+/// What a page `room` wide leaves at the right of its column, which is in the middle, at most `most`
+/// wide with its `margin`s.
+fn column_free(room: f32, most: f32, margin: f32) -> f32 {
+    (room - most).max(0.) / 2. + margin
+}
+
 /// Where the manager's orb is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OrbPlace {
@@ -131,9 +137,12 @@ pub const ORB_BESIDE: f32 = 58.;
 /// leaves it room, and on a page of a window that is not small. A session's terminal, its message
 /// box or its file reaches into the corner, and so does a page of a small window: there the orb is
 /// in the status bar, where it is over nothing. `reads`: a ticket is open over the Board's edge.
-pub fn orb_place(window: f32, view: View, right_beside: bool, reads: bool) -> OrbPlace {
+/// `free`: what a page whose column is in its middle leaves at the right of it, where the orb must fit
+/// beside the column's controls (Pull requests, Usage and Settings).
+pub fn orb_place(window: f32, view: View, right_beside: bool, reads: bool, free: Option<f32>) -> OrbPlace {
     match view {
         _ if window < RIGHT_BESIDE || reads => OrbPlace::InBar,
+        _ if free.is_some_and(|free| free < ORB_BESIDE) => OrbPlace::InBar,
         View::Sessions if !right_beside => OrbPlace::InBar,
         _ => OrbPlace::Floats,
     }
@@ -326,7 +335,14 @@ impl Workspace {
 
     pub(crate) fn orb_place(&self) -> OrbPlace {
         let beside = matches!(self.side_now(Side::Right), Shows::Beside(_));
-        orb_place(self.window_logical(), self.view, beside, self.view == View::Board && self.tickets.selected.is_some())
+        let centre = self.panels().centre;
+        let free = match self.view {
+            View::PullRequests => Some(column_free(centre, crate::prs_view::MAX_WIDTH, crate::prs_view::MARGIN)),
+            View::Usage => Some(column_free(centre, crate::usage_fit::MAX_WIDTH, crate::usage_fit::MARGIN)),
+            View::Settings => Some(column_free(self.settings_room(), crate::settings_ui::MAX_WIDTH, crate::settings_ui::MARGIN)),
+            _ => None,
+        };
+        orb_place(self.window_logical(), self.view, beside, self.view == View::Board && self.tickets.selected.is_some(), free)
     }
 
     pub(crate) fn orb_floats(&self) -> bool {
@@ -447,14 +463,17 @@ mod tests {
     #[test]
     fn the_orb_is_over_nothing_the_person_works_with() {
         use OrbPlace::*;
-        let at = |window: f32, view: View, right: bool| orb_place(window, view, right, false);
+        let at = |window: f32, view: View, right: bool| orb_place(window, view, right, false, None);
         assert_eq!(at(1440., View::Sessions, true), Floats, "over the panel, which leaves it room");
         assert_eq!(at(1440., View::Sessions, false), InBar, "the terminal reaches into the corner");
         assert_eq!(at(1440., View::Settings, false), Floats);
         for view in [View::Sessions, View::Today, View::Board, View::PullRequests, View::Films, View::Usage, View::Settings] {
             assert_eq!((at(900., view, false), at(692., view, false)), (InBar, InBar), "{view:?} in a small window");
         }
-        assert_eq!(orb_place(1440., View::Board, false, true), InBar, "a ticket is read there");
+        assert_eq!(orb_place(1440., View::Board, false, true, None), InBar, "a ticket is read there");
+        // A page whose column is in its middle: the orb floats only beside it.
+        let beside = |room: f32| orb_place(1440., View::Settings, false, false, Some(column_free(room, 800., 20.)));
+        assert_eq!((beside(1100.), beside(876.), beside(875.), beside(700.)), (Floats, Floats, InBar, InBar));
     }
 
     #[test]

@@ -522,6 +522,8 @@ pub const INVENTORY: &[Capability] = &[
     local("Settings", "a CLI's row: show or hide the argument lists it refuses", "cli_details_toggle"),
     person("Settings", "run the first run again", "open_first_run", "Only you can run the first run again.", SETTINGS),
     op("Settings", "the manager's status", "settings_manager", "manager.status"),
+    local("Settings", "in a narrow window, the menu of the sections", "settings_bar"),
+    local("Settings", "Git and projects: whose settings show, yours or a project's", "settings_scope"),
     // ----- status bar, usage, resources, ports
     op("Status bar", "the usage of each account", "status_usage", "usage.get"),
     op("Usage", "the usage page", "render_usage", "app.open"),

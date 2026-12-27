@@ -2,7 +2,7 @@
 //! Each is one row at any width. What it has no room for goes in this order: words that something
 //! else says too, then the buttons, into one "…" menu, then the start of the path.
 
-use gpui::{App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, Window, div, point, prelude::*, px, relative, size};
+use gpui::{App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement, LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, Window, div, point, prelude::*, px, relative, size};
 
 use crate::theme;
 use crate::ui;
@@ -174,15 +174,16 @@ pub fn file_fit(width: f32, path: &str, status: Option<&str>, open: &str) -> Fil
 
 // ----- a path in one line ------------------------------------------------------------------------
 
-/// `path` as long as it fits: whole, else its start gives way at a "/" ("…/feat/cache"), and in the
-/// narrowest place the start of its last part too.
+/// `path` as long as it fits: whole, else its start gives way at a "/" ("…/feat/cache"), or at a "\\"
+/// in a path as Windows writes it, and in the narrowest place the start of its last part too.
 fn shortened(path: &str, mut fits: impl FnMut(&str) -> bool) -> String {
     if fits(path) {
         return path.to_string();
     }
-    let parts: Vec<&str> = path.split('/').map(str::trim).filter(|part| !part.is_empty()).collect();
+    let cut = if path.contains('\\') { "\\" } else { "/" };
+    let parts: Vec<&str> = path.split(cut).map(str::trim).filter(|part| !part.is_empty()).collect();
     for from in 1..parts.len() {
-        let form = format!("…/{}", parts[from..].join("/"));
+        let form = format!("…{cut}{}", parts[from..].join(cut));
         if fits(&form) {
             return form;
         }
@@ -194,6 +195,11 @@ fn shortened(path: &str, mut fits: impl FnMut(&str) -> bool) -> String {
 /// A path (of a file, or a project and its branch) in one line of the code font that takes the room
 /// there is, with its start cut where it is too long. The tip has all of it.
 pub fn path(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl IntoElement {
+    path_in(id, text, 12.5, theme::text())
+}
+
+/// [`path`] of another `size` and colour.
+pub fn path_in(id: impl Into<ElementId>, text: impl Into<SharedString>, size: f32, color: Hsla) -> impl IntoElement {
     let text: SharedString = text.into();
     div()
         .id(id)
@@ -201,9 +207,9 @@ pub fn path(id: impl Into<ElementId>, text: impl Into<SharedString>) -> impl Int
         .min_w_0()
         .overflow_hidden()
         .font_family(theme::MONO_FONT)
-        .text_size(theme::sz(12.5))
+        .text_size(theme::sz(size))
         .line_height(theme::sz(18.))
-        .text_color(theme::text())
+        .text_color(color)
         .tooltip(ui::tip(text.clone()))
         .child(PathLine(text))
 }
@@ -343,6 +349,8 @@ mod tests {
         assert_eq!(within("shop / feat/cache", 5), "…ache", "the end of a name tells it from others");
         assert_eq!(within("src/api/handlers/orders.rs", 20), "…/handlers/orders.rs");
         assert_eq!(within("README.md", 4), "….md");
+        assert_eq!(within(r"~\work\shop\worktrees", 17), r"…\shop\worktrees");
+        assert_eq!(within(r"~\work\shop\worktrees", 11), r"…\worktrees");
         assert_eq!(within("naïve/größe.txt", 6), "…e.txt", "letters of more than one byte");
         assert_eq!(within("x", 0), "…");
     }

@@ -21,7 +21,9 @@ use gpui::{
 
 use crate::backdrop;
 use crate::dialogs::AccountsForm;
+use crate::heads;
 use crate::icons;
+use crate::menus::{SETTINGS_SCOPE, SETTINGS_SECTIONS};
 use crate::platform;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -59,20 +61,20 @@ const SECTIONS: [(Section, &str, &str, &[u8]); 13] = [
     (
         Section::General,
         "General",
-        "How Glasscode starts, what it tells you about, and how sessions behave.",
+        "How Glasscode starts, what it tells you, and how sessions behave.",
         icons::GEAR,
     ),
     // Where the Manager had it before the redesign: right after General.
     (
         Section::Manager,
         "Manager",
-        "One agent above all your sessions: its name and brain, what it manages and what it may send.",
+        "One agent above your sessions: its brain, what it manages and may send.",
         icons::STAR,
     ),
     (
         Section::Appearance,
         "Appearance",
-        "Theme, backdrop, type and density. A change shows at once, in every window.",
+        "Theme, backdrop, type and density. A change shows at once.",
         icons::THEMES,
     ),
     (
@@ -84,19 +86,19 @@ const SECTIONS: [(Section, &str, &str, &[u8]); 13] = [
     (
         Section::Permissions,
         "Permissions",
-        "What agents may do with the glasscode command: Allow does it, Ask waits for you, Never refuses.",
+        "What agents may do with the glasscode command.",
         icons::SHIELD,
     ),
     (
         Section::Projects,
         "Git and projects",
-        "Each project's repository and GitHub account, and how worktrees start and go.",
+        "Each project's repository and GitHub account, and its worktrees.",
         icons::BRANCH,
     ),
     (
         Section::Integrations,
         "Integrations",
-        "Linear, for your tickets on Today and the Board, and Show me how, for films about the work.",
+        "Linear, for your tickets, and Show me how, for films about the work.",
         icons::PLUG,
     ),
     (
@@ -383,13 +385,27 @@ fn shown_section(section: Section, linear_first: bool) -> Section {
     }
 }
 
-/// Below this width (the window's, divided by the scale, as `theme::sz` counts) the section menu
-/// is rows of chips above the cards instead of a column beside them.
+/// Below this width of the card beside the rail (as at 100 %) the section menu is one button with a
+/// list, in the bar over the cards, instead of a column beside them.
 const NARROW_BELOW: f32 = 800.;
 
 fn narrow(window_width: f32, scale: f32) -> bool {
     window_width / scale < NARROW_BELOW
 }
+
+/// The width of the page's column at 100 %, in the middle of the page, and the room beside it.
+pub const MAX_WIDTH: f32 = 800.;
+pub const MARGIN: f32 = 20.;
+
+/// The height of a row of the section menu, in a menu `height` high: a usual one, and less in a low
+/// window, so that all the sections show without a scroll.
+fn menu_row_height(height: f32) -> f32 {
+    // The menu's paddings, and the search with its own; the way back is one more row.
+    let rows = SECTIONS.len() as f32 + 1.;
+    ((height - 2. * 8. - 64.) / rows - MENU_GAP).clamp(26., 32.).floor()
+}
+
+const MENU_GAP: f32 = 1.;
 
 /// A path to show, with the home folder as `~`: shorter, and the name of the account is not on
 /// the screen.
@@ -446,6 +462,9 @@ pub struct SettingsUi {
     query: String,
     scroll: ScrollHandle,
     menu_scroll: ScrollHandle,
+    /// The open menu of the page: the sections in a narrow window (`menus::SETTINGS_SECTIONS`), or
+    /// whose settings Git and projects shows (`menus::SETTINGS_SCOPE`).
+    pub(crate) menu: Option<&'static str>,
     /// Each project's folder: in git or not, and its GitHub repository. `repo_slug` runs git, so
     /// it never runs in the render (the backdrop draws the page ten times a second); Settings
     /// reads the folders in the background when it opens and when the projects change.
@@ -519,6 +538,11 @@ const ROW_WORDS_MAX: f32 = 480.;
 /// [`ROW_WORDS_MIN`] of words goes to a line of its own under them, at the left edge, and may
 /// wrap there (the four code fonts in the smallest window).
 fn line(title: AnyElement, sentence: SharedString, control: Option<AnyElement>) -> Div {
+    line_over(title, sentence, None, control)
+}
+
+/// [`line`] with one more line under its words (`under`): a path, which is cut to the room there is.
+fn line_over(title: AnyElement, sentence: SharedString, under: Option<AnyElement>, control: Option<AnyElement>) -> Div {
     let beside = control.is_some();
     div()
         .flex()
@@ -536,11 +560,24 @@ fn line(title: AnyElement, sentence: SharedString, control: Option<AnyElement>) 
                 .when(beside, |d| d.max_w(theme::sz(ROW_WORDS_MAX)))
                 .gap(theme::sz(3.))
                 .child(div().text_size(theme::sz(13.)).child(title))
-                .when(!sentence.is_empty(), |d| d.child(soft_words(sentence))),
+                .when(!sentence.is_empty(), |d| d.child(soft_words(sentence)))
+                .children(under),
         )
         .when_some(control, |d, control| {
             d.child(div().flex().max_w_full().child(control))
         })
+}
+
+/// A folder under a row's words, in one line: its start gives way where it is long, and the tip has
+/// all of it.
+fn path_line(id: impl Into<gpui::ElementId>, path: &Path) -> AnyElement {
+    div().flex().min_w_0().text_color(theme::card_soft_text()).child(crate::centre_head::path_in(id, tilde(path), 12., theme::card_soft_text())).into_any_element()
+}
+
+/// A row about a folder: its words, the folder under them, and its control.
+pub(crate) fn path_row(id: impl Into<gpui::ElementId>, title: impl IntoElement, detail: impl Into<SharedString>, path: &Path, control: Option<AnyElement>) -> Div {
+    let title = div().font_weight(FontWeight::MEDIUM).text_color(theme::text()).child(title).into_any_element();
+    padded(line_over(title, detail.into(), Some(path_line(id, path)), control))
 }
 
 /// The second line of a row, and a note under it.
@@ -593,7 +630,7 @@ fn surface() -> Div {
         .when(theme::is_light(), |d| d.shadow_md())
 }
 
-/// A group: one card with its title in small capitals and a row for each of its settings.
+/// A group: one card with its title and a row for each of its settings.
 fn group_card(title: &str, rows: Vec<Div>) -> AnyElement {
     titled_group(title, "", rows)
 }
@@ -611,13 +648,7 @@ pub(crate) fn titled_group(title: &str, note: &str, rows: Vec<Div>) -> AnyElemen
                     .px(theme::sz(ROW_PAD_X))
                     .pt(theme::sz(ROW_PAD_Y))
                     .mb(-theme::sz(4.))
-                    .child(
-                        div()
-                            .text_size(theme::sz(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme::card_soft_text())
-                            .child(title.to_uppercase()),
-                    )
+                    .child(heads::label(title.to_string()))
                     .when(!note.is_empty(), |d| {
                         d.child(soft_words(note.to_string().into()).max_w(theme::sz(ROW_WORDS_MAX + 80.)))
                     }),
@@ -784,6 +815,7 @@ pub(crate) fn disclosure(
 
 fn mono(text: impl Into<SharedString>) -> AnyElement {
     div()
+        .min_w_0()
         .font_family(theme::MONO_FONT)
         .text_size(theme::sz(12.))
         .text_color(theme::text_soft())
@@ -791,56 +823,14 @@ fn mono(text: impl Into<SharedString>) -> AnyElement {
         .into_any_element()
 }
 
-/// The heading of the page: the section (or the search) on strong glass, as all words are here.
-fn heading(
-    icon: &'static [u8],
-    title: impl Into<SharedString>,
-    sentence: impl Into<SharedString>,
-) -> AnyElement {
-    backdrop::glass_strong(theme::sz(ui::CARD_RADIUS))
-        .flex()
-        .items_center()
-        .gap(theme::sz(14.))
-        .px(theme::sz(18.))
-        .py(theme::sz(14.))
-        .when(theme::is_light(), |d| d.shadow_md())
-        .child(icons::icon(
-            icon,
-            theme::sz(20.),
-            theme::sz(20.),
-            theme::text_soft(),
-        ))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .gap(theme::sz(2.))
-                .child(
-                    div()
-                        .text_size(theme::sz(20.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::text())
-                        .child(title.into()),
-                )
-                .child(
-                    div()
-                        .text_size(theme::sz(13.))
-                        .text_color(theme::card_soft_text())
-                        .child(sentence.into()),
-                ),
-        )
-        .into_any_element()
-}
-
-/// A row of the section menu (and, in a narrow window, a chip of it).
+/// A row of the section menu, `height` high.
 fn menu_item(
     id: impl Into<SharedString>,
     icon: &'static [u8],
     label: &'static str,
     on: bool,
     count: Option<usize>,
+    height: f32,
 ) -> gpui::Stateful<Div> {
     div()
         .id(gpui::ElementId::Name(id.into()))
@@ -848,16 +838,16 @@ fn menu_item(
         .flex_none()
         .items_center()
         .gap(theme::sz(9.))
-        .h(theme::sz(32.))
+        .h(theme::sz(height))
         .px(theme::sz(10.))
         .rounded(theme::sz(8.))
         .cursor_pointer()
-        .text_size(theme::sz(13.5))
+        .text_size(theme::sz(13.))
         .text_color(theme::text())
         .when(on, |d| {
             d.bg(theme::selected()).font_weight(FontWeight::SEMIBOLD)
         })
-        .when(!on, |d| d.hover(|s| s.bg(theme::tint())))
+        .when(!on, |d| d.hover(|s| s.bg(theme::tint())).active(|s| s.bg(theme::selected())))
         .child(icons::icon(
             icon,
             theme::sz(15.),
@@ -878,6 +868,9 @@ fn menu_item(
             )
         })
 }
+
+/// What the three words of each rule mean, once over all of them.
+const RULES: &str = "Allow: the agent does it. Ask: it waits for you. Never: it is refused.";
 
 /// What the moving backdrop costs, under its choice (measured in U24 and U25; the owner accepted
 /// it).
@@ -1047,10 +1040,15 @@ impl Workspace {
         let query = self.settings.query.trim().to_string();
         let narrow = narrow(self.window_width, theme::scale());
 
-        let chips = narrow.then(|| self.settings_menu_chips(current, query.is_empty(), search.clone(), cx));
+        // In a narrow window the bar over the cards is the menu, and names the section: it stays as
+        // the page scrolls.
+        let bar = narrow.then(|| self.settings_bar(current, query.is_empty(), search.clone(), cx));
         let mut column: Vec<AnyElement> = Vec::new();
         if query.is_empty() {
-            column.push(heading(current.icon(), current.label(), current.sentence()));
+            if !narrow {
+                let free = self.settings_room().min(MAX_WIDTH) - 2. * MARGIN - 2. * heads::BAR_PAD;
+                column.push(heads::page_bar(heads::page_head(None, current.label(), Some((current.sentence().into(), free)))).into_any_element());
+            }
             if current == Section::Projects {
                 column.extend(self.settings_scope(cx));
             }
@@ -1060,7 +1058,7 @@ impl Workspace {
         }
         // The section comes in once when it is chosen: the id is the section's, so that neither a
         // change on the page nor a frame of the backdrop plays it again, and the search has one
-        // id for all its words. The menu's chips stay as they are.
+        // id for all its words.
         let shown: gpui::ElementId = if query.is_empty() {
             ("settings-section", current as usize).into()
         } else {
@@ -1077,27 +1075,23 @@ impl Workspace {
         let content = div().w_full().flex().justify_center().child(
             div()
                 .w_full()
-                .max_w(theme::sz(800.))
-                .flex()
-                .flex_col()
-                .gap(theme::sz(GROUP_GAP))
-                .px(theme::sz(if narrow { 12. } else { 20. }))
+                .max_w(theme::sz(MAX_WIDTH))
+                .px(theme::sz(if narrow { 12. } else { MARGIN }))
                 .pt(theme::sz(12.))
-                .pb(self.foot(40.))
-                .children(chips)
+                .pb(self.foot(24.))
                 .child(column),
         );
         #[cfg(debug_assertions)]
         self.settings_debug_scroll(cx);
         let scroll = ui::scroll_area("settings-scroll", &self.settings.scroll, content);
         let page = if narrow {
-            div().flex().flex_col().flex_1().min_h_0().child(scroll)
+            div().flex().flex_col().flex_1().min_h_0().children(bar).child(scroll)
         } else {
             div()
                 .flex()
                 .flex_1()
                 .min_h_0()
-                .child(self.settings_menu(current, query.is_empty(), search, cx))
+                .child(self.settings_menu(current, query.is_empty(), search, f32::from(window.viewport_size().height) / theme::scale(), cx))
                 .child(scroll)
         };
         let layer = self.backdrop_layer(0.8, window, cx);
@@ -1173,8 +1167,10 @@ impl Workspace {
         current: Section,
         browsing: bool,
         search: Entity<TextInput>,
+        window_height: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let height = menu_row_height(window_height - crate::shell::TITLE_HEIGHT - crate::status_bar::BAR_HEIGHT - 2. * crate::shell::INSET);
         let items: Vec<AnyElement> = SECTIONS
             .into_iter()
             .map(|(section, label, _, icon)| {
@@ -1184,6 +1180,7 @@ impl Workspace {
                     label,
                     browsing && section == current,
                     self.settings_count(section),
+                    height,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_settings(section, window, cx)
@@ -1195,84 +1192,85 @@ impl Workspace {
         // from the title bar to the status bar, beside the rail, with its edge at the right. It is
         // as wide as that sidebar was left (within what a menu needs), so the page does not jump
         // when Settings opens.
-        let width = self.sidebar_width().clamp(f32::from(theme::sz(236.)), f32::from(theme::sz(300.)));
+        let width = theme::sz(self.settings_menu_width());
         div()
             .flex()
             .flex_col()
             .flex_none()
-            .w(px(width))
+            .w(width)
             .h_full()
             .bg(theme::panel())
             .border_r_1()
             .border_color(theme::border())
-            // In a short window (900 x 560 at 100 %) the menu is taller than its column: it
-            // scrolls, with the thumb of `scroll_area` to show that it does.
+            // In a low window its rows are lower (`menu_row_height`); should that not do, it scrolls,
+            // with the thumb of `scroll_area` to show that it does.
             .child(ui::scroll_area(
                 "settings-menu",
                 &self.settings.menu_scroll,
                 div()
                     .flex()
                     .flex_col()
-                    .gap(theme::sz(1.))
+                    .gap(theme::sz(MENU_GAP))
                     .px(theme::sz(8.))
                     .py(theme::sz(8.))
-                    .child(self.settings_back(cx))
+                    .child(menu_item("settings-back", icons::BACK, "Back to work", false, None, height).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.leave_settings(window, cx))))
                     .child(div().py(theme::sz(6.)).child(search))
                     .children(items),
             ))
             .into_any_element()
     }
 
-    /// The menu in a narrow window: the way back, the search, and the sections as chips that
-    /// wrap, above the cards.
-    fn settings_menu_chips(
-        &self,
-        current: Section,
-        browsing: bool,
-        search: Entity<TextInput>,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let chips: Vec<AnyElement> = SECTIONS
-            .into_iter()
-            .map(|(section, label, _, icon)| {
-                menu_item(
-                    format!("settings-chip-{label}"),
-                    icon,
-                    label,
-                    browsing && section == current,
-                    None,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.open_settings(section, window, cx)
-                }))
-                .into_any_element()
-            })
-            .collect();
-        backdrop::glass_strong(theme::sz(ui::CARD_RADIUS))
-            .flex()
-            .flex_col()
-            .gap(theme::sz(8.))
-            .p(theme::sz(8.))
-            .when(theme::is_light(), |d| d.shadow_md())
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(theme::sz(8.))
-                    .child(self.settings_back(cx))
-                    .child(div().flex_1().min_w(theme::sz(160.)).child(search)),
-            )
-            .child(div().flex().flex_wrap().gap(theme::sz(4.)).children(chips))
-            .into_any_element()
+    /// The width of the section menu, as at 100 %: that of the left sidebar of the other views, within
+    /// what a menu needs.
+    fn settings_menu_width(&self) -> f32 {
+        (self.sidebar_width() / theme::scale()).clamp(236., 300.)
     }
 
-    fn settings_back(&self, cx: &mut Context<Self>) -> AnyElement {
-        menu_item("settings-back", icons::BACK, "Back to work", false, None)
-            .on_click(
-                cx.listener(|this, _: &ClickEvent, window, cx| this.leave_settings(window, cx)),
-            )
-            .into_any_element()
+    /// The width of the page beside the section menu, or of all of it in a narrow window.
+    pub(crate) fn settings_room(&self) -> f32 {
+        let centre = self.panels().centre;
+        if narrow(self.window_width, theme::scale()) { centre } else { centre - self.settings_menu_width() }
+    }
+
+    /// The bar over the cards in a narrow window: the way back, the section with the list of all of
+    /// them behind it, and the search.
+    fn settings_bar(&self, current: Section, browsing: bool, search: Entity<TextInput>, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.settings.menu == Some(SETTINGS_SECTIONS);
+        let back = ui::quiet_icon("settings-back", icons::BACK, "Back to work").border_color(theme::border()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.leave_settings(window, cx)));
+        // As the name of a page: the section is what this page is.
+        let button = ui::value_pill("settings-section", Some(icons::icon(current.icon(), theme::sz(15.), theme::sz(15.), theme::text_soft()).into_any_element()), current.label(), open)
+            .h(theme::sz(32.))
+            .border_color(theme::border())
+            .text_size(theme::sz(14.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(theme::text())
+            .role(gpui::Role::Button)
+            .aria_expanded(open)
+            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                let opens = this.menu_opens(SETTINGS_SECTIONS, click);
+                this.settings.menu = opens.then_some(SETTINGS_SECTIONS);
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            ui::menu("settings-sections-menu", 236.)
+                .role(gpui::Role::Menu)
+                .aria_label("Sections")
+                .on_mouse_down_out(cx.listener(Workspace::press_beside_menu))
+                .children(SECTIONS.map(|(section, label, _, _)| {
+                    ui::menu_row(SharedString::from(format!("settings-pick-{label}")), label, self.settings_count(section).map(|n| n.to_string().into()), browsing && section == current, true)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(section, window, cx)))
+                }))
+                .into_any_element()
+        });
+        let head = div()
+            .flex()
+            .items_center()
+            .gap(theme::sz(heads::HEAD_GAP))
+            .child(back)
+            .child(ui::below(button, menu, ui::MenuPlace { right: false, up: false }).flex_none())
+            .child(div().flex_1())
+            .child(div().flex_shrink(1.).w(theme::sz(FIELD_WIDTH)).min_w(theme::sz(140.)).child(search));
+        div().flex_none().px(theme::sz(12.)).pt(theme::sz(12.)).child(heads::page_bar(head)).into_any_element()
     }
 
     fn settings_count(&self, section: Section) -> Option<usize> {
@@ -1322,6 +1320,7 @@ impl Workspace {
                     rows.insert(0, row(title, crate::video_settings::ABOUT, None));
                     out.push(group_card("", std::mem::take(rows)));
                 }
+                (Some((Section::Permissions, title @ "What agents may do")), false) => out.push(titled_group(title, RULES, std::mem::take(rows))),
                 (Some((_, title)), false) => out.push(group_card(title, std::mem::take(rows))),
                 _ => {}
             }
@@ -1369,11 +1368,7 @@ impl Workspace {
     ) -> Vec<AnyElement> {
         let cards = catalog();
         let found = search(&cards, query);
-        let mut out = vec![heading(
-            icons::SEARCH,
-            "Search",
-            format!("Settings matching “{query}”"),
-        )];
+        let mut out = vec![heads::page_bar(heads::page_head(None, format!("Settings with “{query}”"), None)).into_any_element()];
         for (section, label, _, icon) in SECTIONS {
             let here: Vec<&CardInfo> = found.iter().copied().filter(|c| c.section == section).collect();
             let shown = self.settings_groups(&here, false, window, cx);
@@ -1386,7 +1381,7 @@ impl Workspace {
                     .pt(theme::sz(6.))
                     .child(
                         backdrop::glass_strong(theme::sz(8.)).child(
-                            menu_item(format!("settings-found-{label}"), icon, label, false, None)
+                            menu_item(format!("settings-found-{label}"), icon, label, false, None, 32.)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                     this.open_settings(section, window, cx)
                                 })),
@@ -1537,8 +1532,9 @@ impl Workspace {
             | CardId::RuleShow
             | CardId::RuleSettings => {
                 let Some(kind) = id.rule() else { return Piece::Cards(Vec::new()) };
-                let framed = frame().control(self.rule_control(kind, cx));
-                if s.agents.rule(kind) != kind.default_rule() { framed.footer("Changed from the suggestion.") } else { framed }
+                // The suggestion shows only where the rule is another one: on every row it told nothing.
+                let changed = s.agents.rule(kind) != kind.default_rule();
+                card(info.title, if changed { info.sentence } else { "" }).control(self.rule_control(kind, cx))
             }
             CardId::AgentsSkill => frame().control(ui::switch("settings-agents-skill", !s.agents.skill_off).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.state.agents.skill_off = !this.state.agents.skill_off;
@@ -1868,11 +1864,7 @@ impl Workspace {
                 .as_ref()
                 .and_then(|repos| repos.iter().find(|r| r.root == project.root))
             {
-                None => rows.push(row(
-                    "Repository",
-                    "Reading the folder…",
-                    Some(mono(tilde(&project.root))),
-                )),
+                None => rows.push(path_row(SharedString::from(format!("project-root-{}", project.id)), "Repository", "Reading the folder…", &project.root, None)),
                 Some(repo) if !repo.git => {
                     let id = project.id.clone();
                     rows.push(row(
@@ -1887,11 +1879,7 @@ impl Workspace {
                         .as_ref()
                         .map(|r| format!("{r} on GitHub"))
                         .unwrap_or_else(|| "Not on GitHub".into());
-                    rows.push(row(
-                        "Repository",
-                        on_github,
-                        Some(mono(tilde(&project.root))),
-                    ));
+                    rows.push(path_row(SharedString::from(format!("project-root-{}", project.id)), "Repository", on_github, &project.root, None));
                     let mut choices: Vec<(Option<String>, String)> = vec![(
                         None,
                         format!(
@@ -1930,16 +1918,14 @@ impl Workspace {
                     let folder = self
                         .project_file(&project.id)
                         .and_then(|l| l.settings.worktree_folder.clone());
-                    rows.push(row(
+                    rows.push(path_row(
+                        SharedString::from(format!("project-worktrees-{}", project.id)),
                         "New worktrees go in",
-                        if folder.is_some() {
-                            "As the project's settings file says"
-                        } else {
-                            ""
-                        },
+                        if folder.is_some() { "As the project's settings file says" } else { "" },
                         // The folder as it is on this computer (its place and its separators),
                         // not as the Mac writes it.
-                        Some(mono(tilde(&glasscode_core::paths::worktrees_dir().join(folder.as_deref().unwrap_or(&project.name))))),
+                        &glasscode_core::paths::worktrees_dir().join(folder.as_deref().unwrap_or(&project.name)),
+                        None,
                     ));
                     let id = project.id.clone();
                     rows.push(row(
@@ -2011,7 +1997,7 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The switch "For me / Project · <name>" of Git and projects; for a project, where its
+    /// The menu "For me", or a project, of Git and projects; for a project, where its
     /// values come from, the file's state and what is wrong in it.
     fn settings_scope(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if let Scope::Project(id) = &self.settings.scope {
@@ -2024,21 +2010,47 @@ impl Workspace {
         choices.extend(self.state.visible_projects().map(|p| {
             (
                 Scope::Project(p.id.clone()),
-                format!("Project · {}", p.name),
+                p.name.clone(),
             )
         }));
-        let switch = ui::segmented().children(choices.into_iter().enumerate().map(
-            |(i, (choice, label))| {
-                ui::segment(
-                    SharedString::from(format!("settings-scope-{i}")),
-                    choice == scope,
-                    label,
-                )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.set_settings_scope(choice.clone(), cx)
-                }))
-            },
-        ));
+        let open = self.settings.menu == Some(SETTINGS_SCOPE);
+        let shown = choices.iter().find(|(choice, _)| *choice == scope).map_or_else(|| "For me".to_string(), |(_, label)| label.clone());
+        let button = ui::value_pill("settings-scope", None, shown, open)
+            .max_w(theme::sz(FIELD_WIDTH))
+            .border_color(theme::border())
+            .role(gpui::Role::Button)
+            .aria_expanded(open)
+            .tooltip(ui::tip("Whose settings show here"))
+            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                let opens = this.menu_opens(SETTINGS_SCOPE, click);
+                this.settings.menu = opens.then_some(SETTINGS_SCOPE);
+                cx.notify();
+            }));
+        let menu = open.then(|| {
+            let rows: Vec<AnyElement> = choices
+                .into_iter()
+                .enumerate()
+                .map(|(i, (choice, label))| {
+                    ui::menu_row(SharedString::from(format!("settings-scope-{i}")), label, None, choice == scope, true)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.settings.menu = None;
+                            this.set_settings_scope(choice.clone(), cx)
+                        }))
+                        .into_any_element()
+                })
+                .collect();
+            let mut rows = rows.into_iter();
+            ui::menu("settings-scope-menu", FIELD_WIDTH)
+                .role(gpui::Role::Menu)
+                .aria_label("Whose settings show here")
+                .on_mouse_down_out(cx.listener(Workspace::press_beside_menu))
+                .children(rows.next())
+                .child(ui::menu_line())
+                .child(ui::menu_title("A project's own file"))
+                .children(rows)
+                .into_any_element()
+        });
+        let switch = ui::below(button, menu, ui::MenuPlace { right: true, up: false });
         let Some(project) = self
             .state
             .project(match &scope {
@@ -2049,7 +2061,7 @@ impl Workspace {
         else {
             return vec![
                 card(
-                    "For me",
+                    "Whose settings",
                     "Your own settings, for every project. A project can bring its own setup script, branch and folder names and default agent in its .glasscode/settings.json: pick the project to see them.",
                 )
                 .control(switch)
@@ -2298,8 +2310,8 @@ impl Workspace {
                 card(info.title, info.sentence)
                     .rows([
                         in_file(template),
-                        effect(source, format!("{}/{shown}", tilde(&worktrees))),
-                        row("For example", format!("The branch {branch}"), Some(mono(tilde(&example)))),
+                        path_row("project-folder-effect", "In effect", crate::project_setup::source_words(source), &worktrees.join(&shown), None),
+                        path_row("project-folder-example", "For example", format!("The branch {branch}"), &example, None),
                     ])
                     .footer("Always below Glasscode's worktree folder: .. , a drive, and characters a path cannot have are taken out.")
             }
@@ -3079,7 +3091,18 @@ mod tests {
         assert!(cards.iter().filter(|c| c.card.rule().is_some()).all(|c| c.group == "What agents may do"));
     }
 
-    /// 900 px at 130 % is about 692 wide: the menu goes above the cards.
+    /// All thirteen sections and the way back show in the lowest window, with no scroll.
+    #[test]
+    fn the_section_menu_fits_a_low_window() {
+        let page = |window: f32| window - crate::shell::TITLE_HEIGHT - crate::status_bar::BAR_HEIGHT - 2. * crate::shell::INSET;
+        let menu = |row: f32| 2. * 8. + 48. + (SECTIONS.len() as f32 + 1.) * (row + MENU_GAP);
+        assert_eq!(menu_row_height(page(900.)), 32.);
+        let low = menu_row_height(page(560.));
+        assert!((26.0..32.).contains(&low) && menu(low) <= page(560.), "{low}: {} in {}", menu(low), page(560.));
+        assert_eq!(menu_row_height(100.), 26., "never too low to press");
+    }
+
+    /// 900 px at 130 % is about 692 wide: the menu goes into the bar above the cards.
     #[test]
     fn the_menu_goes_above_the_cards_in_a_narrow_window() {
         assert!(!narrow(1440., 1.0));
