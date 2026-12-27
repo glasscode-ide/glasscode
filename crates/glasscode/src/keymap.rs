@@ -113,10 +113,6 @@ fn text(keys: &str, windows: bool) -> String {
     let key = match parts.pop().unwrap_or_default() {
         "pageup" => "PageUp".to_string(),
         "pagedown" => "PageDown".to_string(),
-        // As they are on the keys: a word for each took half of the palette's foot.
-        "up" => "↑".to_string(),
-        "down" => "↓".to_string(),
-        "escape" => "Esc".to_string(),
         key => {
             let mut chars = key.chars();
             chars
