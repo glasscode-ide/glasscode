@@ -42,9 +42,10 @@ pub enum Card {
 pub const TRACKS: u16 = 12;
 /// The width of the centre, in logical pixels, from which the grid has three columns, and two.
 /// Two start above the centre of a window 900 wide (538, and 644 at 130 %): half of that is too
-/// little for a title beside its day, and the words were cut after two or three.
+/// little for a title beside its day, and the words were cut after two or three. A window 1440
+/// wide with the right panel open (657) keeps its two.
 const THREE_FROM: f32 = 910.;
-const TWO_FROM: f32 = 660.;
+const TWO_FROM: f32 = 650.;
 
 /// How many columns the cards make in a centre `width` logical pixels wide.
 pub fn columns(width: f32) -> usize {
@@ -1539,8 +1540,9 @@ mod tests {
     #[test]
     fn the_grid_has_three_two_or_one_columns_by_the_width_of_the_centre() {
         assert_eq!(columns(300.), 1);
-        // A window 900 wide, at 100 % and at 130 %, has one; 1100 wide has two.
-        assert_eq!((columns(538.), columns(644.), columns(738.)), (1, 1, 2));
+        // A window 900 wide, at 100 % and at 130 %, has one; 1440 wide with the right panel open,
+        // and 1100 wide, have two.
+        assert_eq!((columns(538.), columns(644.), columns(657.), columns(738.)), (1, 1, 2, 2));
         assert_eq!(columns(700.), 2);
         assert_eq!(columns(1100.), 3);
         // The edges, and the narrowest centre the shell keeps (320).
