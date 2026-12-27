@@ -143,7 +143,7 @@ pub struct Workspace {
     rollouts: HashMap<String, RolloutTail>,
     /// Claude sessions whose hooks have reported since their launch (`platform::chat_status_fixes`).
     hooked: HashSet<String>,
-    /// Claude sessions that wait on a question before Claude starts: their NeedsInput is ours.
+    /// Sessions that wait on a question before their agent starts: their NeedsInput is ours.
     startup_waits: HashSet<String>,
     launched_at: HashMap<String, SystemTime>,
     /// Sessions whose agent ended while its terminal stays open: its exit status (none: a signal).
@@ -179,6 +179,14 @@ pub struct Workspace {
     pub center: crate::center::Center,
     pub server: crate::server_ui::ServerUi,
     pub update: crate::update_ui::UpdateUi,
+    /// The films being made, those that came out and those that did not (Show me how).
+    pub video: crate::video_ops::VideoState,
+    /// The Show me how tabs, one for each worktree.
+    pub film_tabs: crate::video_tab::FilmTabs,
+    /// The films on this computer: the Films page, the strips over their sessions.
+    pub films: crate::films_view::FilmsPage,
+    /// The Gemini key of Settings › Integrations › Show me how, as its card shows it.
+    pub film_key: crate::video_settings::FilmKey,
     pub mirror: crate::mirror_ui::MirrorUi,
     /// The journal's part of the app (M14).
     pub journal: crate::journal_ui::JournalUi,
@@ -223,6 +231,8 @@ pub struct Workspace {
     pub(crate) rename_skip: HashSet<PathBuf>,
     /// The window is in front (no notification for the session on screen).
     pub window_active: bool,
+    /// Which session the person looks at, and what they missed of it (`catch_up_ui`).
+    pub(crate) visits: glasscode_core::video::catch_up::Visits,
     /// Notifications on screen, by session.
     pub popups: Vec<(String, gpui::AnyWindowHandle)>,
     /// Notifications that wait their turn: one goes on the screen at a time (`notify_ui.rs`).
@@ -230,6 +240,8 @@ pub struct Workspace {
     /// When a notification last went on the screen.
     pub(crate) popup_shown: Option<std::time::Instant>,
     pub main_window: Option<gpui::AnyWindowHandle>,
+    /// The screen the main window is on: its notifications go there.
+    pub(crate) main_display: Option<gpui::DisplayId>,
     /// A sidebar edge being dragged: which, where the mouse started, its width then.
     pub(crate) resizing: Option<(Side, f32, f32)>,
     pub pairing: Option<crate::pair_ui::Pairing>,
@@ -355,6 +367,10 @@ impl Workspace {
             center: crate::center::Center::Session,
             server: crate::server_ui::ServerUi::new(),
             update: crate::update_ui::UpdateUi::new(),
+            video: Default::default(),
+            film_tabs: Default::default(),
+            films: crate::films_view::FilmsPage::new(cx),
+            film_key: crate::video_settings::FilmKey::new(cx),
             mirror: crate::mirror_ui::MirrorUi::new(),
             journal: Default::default(),
             trust: Default::default(),
@@ -381,10 +397,12 @@ impl Workspace {
             titles_running: false,
             rename_skip: HashSet::new(),
             window_active: window.is_window_active(),
+            visits: Default::default(),
             popups: Vec::new(),
             popup_queue: Default::default(),
             popup_shown: None,
             main_window: Some(window.window_handle()),
+            main_display: window.display(cx).map(|display| display.id()),
             resizing: None,
             pairing: None,
             phones: None,
@@ -437,8 +455,12 @@ impl Workspace {
                     this.dismiss_popups_for(&id, cx);
                 }
             }
+            this.visit_look(cx);
         })
         .detach();
+        cx.observe_window_display(window, |this, window, cx| this.main_display = window.display(cx).map(|display| display.id())).detach();
+        // Whatever puts another session on the screen says so to the window, or it would not show.
+        cx.observe_self(Self::visit_look).detach();
         // Sessions start as their project's GitHub account (from the first one on).
         this.configure_github(cx);
         this.github_accounts_refresh(cx);
@@ -475,6 +497,7 @@ impl Workspace {
         this.keep_subscription(wake);
         // However the app quits (menu, Dock, last window), a waiting update goes in place.
         cx.on_app_quit(|this: &mut Workspace, cx| {
+            this.visits_end();
             this.journal_quit();
             this.update_on_quit();
             // A quit that could not ask (U20) leaves a copy of each unsaved editor's text.
@@ -541,6 +564,11 @@ impl Workspace {
         })
         .detach();
 
+        // A session's strip and a pull request's film need the list, also with the Films page shut.
+        this.films_look(cx);
+        // A control that had the keyboard went from the screen: the page keeps it, or the window.
+        cx.on_focus_lost(window, |this, window, cx| this.films_keep_keys(window, cx)).detach();
+
         // Developer aid for screenshots and UI tests: open a dialog at startup.
         let debug_open = std::env::var("GLASSCODE_DEBUG_OPEN").ok().filter(|_| cfg!(debug_assertions));
         match debug_open.as_deref() {
@@ -565,6 +593,8 @@ impl Workspace {
             Some("themes") => this.open_appearance(cx),
             Some(mode) if mode.starts_with("kit") => this.open_kit(mode, cx),
             Some(mode) if mode.starts_with("backdrop") => this.open_backdrop_page(mode, cx),
+            Some(mode) if mode == "films" || mode.starts_with("films:") => this.open_films_hook(mode, window, cx),
+            Some(mode) if mode == "video" || mode.starts_with("video:") => this.open_film_hook(mode, window, cx),
             Some(mode) if mode.starts_with("voice") => this.open_voice_hook(mode, cx),
             Some("manager") => this.show_manager(window, cx),
             Some("manager-memory") => {
@@ -1307,6 +1337,7 @@ impl Workspace {
     pub fn remove_session_quietly(&mut self, session_id: &str) {
         let Some(index) = self.state.sessions.iter().position(|s| s.id == session_id) else { return };
         let removed = self.state.sessions.remove(index);
+        self.video.stop_undecided(session_id);
         self.stop_terminal(session_id);
         agents::remove_session_files(session_id);
         self.state.pr_of.remove(session_id);
@@ -1328,6 +1359,8 @@ impl Workspace {
         self.tails.remove(session_id);
         self.activity.remove(session_id);
         self.finishes.forget(session_id);
+        // A turn that was cut off ends without a word: the next one's end is news again.
+        self.film_not_told(session_id);
         self.rollouts.remove(session_id);
         if crate::platform::chat_status_fixes() {
             self.hooked.remove(session_id);
@@ -1423,6 +1456,7 @@ impl Workspace {
         let closed = self.state.sessions.remove(index);
         self.stop_terminal(session_id);
         agents::remove_session_files(session_id);
+        self.film_session_closed(&closed, cx);
         if self.state.active_session.as_deref() == Some(session_id) {
             let next = self
                 .state
@@ -1475,6 +1509,7 @@ impl Workspace {
             model: None,
             mode: None,
             review: None,
+            film: None,
             created_at: now(),
         };
         self.state.active_session = Some(session.id.clone());
@@ -1589,7 +1624,10 @@ impl Workspace {
             self.state.pr_of.remove(id);
             self.state.custom_titles.remove(id);
         }
-        self.state.sessions.retain(|s| s.project_id != project_id);
+        let closed: Vec<Session> = self.state.sessions.extract_if(.., |s| s.project_id == project_id).collect();
+        for session in &closed {
+            self.film_session_closed(session, cx);
+        }
         self.state.projects.retain(|p| p.id != project_id);
         // Its folds in the sidebar go with it.
         let projects: Vec<&str> = self.state.projects.iter().map(|p| p.id.as_str()).collect();
@@ -1813,6 +1851,7 @@ impl Workspace {
         }
         if crate::platform::chat_status_fixes() {
             redraw |= self.claude_start_tick(cx);
+            redraw |= self.codex_start_tick(cx);
         }
         // Work that starts again with no hook, and the finishes whose report is due.
         redraw |= self.finish_tick(cx);
@@ -1850,7 +1889,7 @@ impl Workspace {
         for id in ids {
             let (running, asking) = self.terminals.get(&id).map(|t| {
                 let t = t.read(cx);
-                (t.exit_code.is_none(), glasscode_core::prompt::parse(&t.text_tail(60)).is_some())
+                (t.exit_code.is_none(), glasscode_core::prompt::codex_asks(&t.text_tail(60)))
             }).unwrap_or_default();
             let Some(rollout) = self.rollouts.get_mut(&id) else { continue };
             rollout.poll();
@@ -1898,26 +1937,58 @@ impl Workspace {
             };
             let since_launch = self.launched_at.get(&id).and_then(|at| at.elapsed().ok()).unwrap_or_default();
             let waits = agents::ClaudeStart { since_launch, running, hooked: false, screen_drawn: drawn, message_box, waiting: self.startup_waits.contains(&id) }.waits();
-            // Once each time: the "needs you" notification too.
-            if waits && self.startup_waits.insert(id.clone()) {
-                if self.state.active_session.as_deref() != Some(id.as_str()) {
-                    self.attention.insert(id.clone());
-                }
-                let previous = self.activity.insert(id.clone(), AgentActivity::NeedsInput);
-                self.activity_changed(&id, previous, AgentActivity::NeedsInput, cx);
-                changed = true;
-            } else if !waits && self.startup_waits.remove(&id) {
-                // Started with hooks that do not report, or gone: no activity, as before.
-                if self.activity.get(&id) == Some(&AgentActivity::NeedsInput) {
-                    self.activity.remove(&id);
-                }
-                changed = true;
-            }
+            changed |= self.set_startup_wait(&id, waits, cx);
         }
         changed
     }
 
-    /// The session's Claude waits on a question before it starts (see `claude_start_tick`).
+    /// A Codex session that asks before its conversation starts (trust this folder, new hooks)
+    /// needs the person too: no conversation file tells of it yet. True when one changed.
+    fn codex_start_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let starting: Vec<(String, bool)> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.agent == AgentKind::Codex)
+            .map(|s| (s.id.clone(), s.agent_session_id.is_none()))
+            .filter(|(id, starting)| *starting || self.startup_waits.contains(id))
+            .collect();
+        for (id, starting) in starting {
+            let Some(asks) = self.terminals.get(&id).map(|terminal| {
+                let t = terminal.read(cx);
+                t.exit_code.is_none() && glasscode_core::prompt::codex_asks(&t.text_tail(60))
+            }) else {
+                continue;
+            };
+            changed |= self.set_startup_wait(&id, starting && asks, cx);
+        }
+        changed
+    }
+
+    /// The session `waits` on a question before its agent starts, or no longer. True: that is new.
+    fn set_startup_wait(&mut self, id: &str, waits: bool, cx: &mut Context<Self>) -> bool {
+        // Once each time: the "needs you" notification too.
+        if waits && self.startup_waits.insert(id.to_string()) {
+            if self.state.active_session.as_deref() != Some(id) {
+                self.attention.insert(id.to_string());
+            }
+            let previous = self.activity.insert(id.to_string(), AgentActivity::NeedsInput);
+            self.activity_changed(id, previous, AgentActivity::NeedsInput, cx);
+            return true;
+        }
+        if waits || !self.startup_waits.remove(id) {
+            return false;
+        }
+        // Started with hooks that do not report, or gone: no activity, as before.
+        if self.activity.get(id) == Some(&AgentActivity::NeedsInput) {
+            self.activity.remove(id);
+        }
+        true
+    }
+
+    /// The session's agent waits on a question before it starts (see `claude_start_tick`,
+    /// `codex_start_tick`).
     pub(crate) fn waits_to_start(&self, id: &str) -> bool {
         crate::platform::chat_status_fixes() && self.startup_waits.contains(id)
     }

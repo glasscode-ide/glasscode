@@ -56,6 +56,14 @@ pub fn random_bytes(out: &mut [u8]) {
     rand::rngs::StdRng::from_os_rng().fill_bytes(out);
 }
 
+// ----- a file of a folder that others write (`open_inside`, `write_inside`) ----------------------
+
+/// Why such a file is not touched. The app has the person's rights, and whoever writes the folder
+/// may have fewer: a link there would lend them the app's.
+fn not_its_own(path: &std::path::Path) -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("{} is not a plain file of its own folder (a link leads there, or it has a second name somewhere else)", path.display()))
+}
+
 // ----- programs and processes (S03) ------------------------------------------------------------
 
 /// The shell for terminal sessions and for one command (`default_shell`).
@@ -482,6 +490,48 @@ fn safe_git(program: &std::ffi::OsStr, command: &mut std::process::Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A folder that another program writes: what it puts in the way of a read or a write never
+    /// makes it one of another file.
+    #[test]
+    fn a_file_of_a_folder_others_write_is_itself_or_nothing() {
+        use crate::video::storyboard::tests::link;
+        use std::path::Path;
+        let home = tempfile::tempdir().unwrap();
+        let [theirs, mine] = ["theirs", "mine"].map(|name| home.path().join(name));
+        for dir in [&theirs.join("a"), &mine] {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+        let read = |below: &str| open_inside(&theirs, Path::new(below)).and_then(std::io::read_to_string);
+        let refused = |result: std::io::Result<String>| result.unwrap_err().to_string().contains("is not a plain file of its own folder");
+
+        write_inside(&theirs, Path::new("a/one.txt"), b"one").unwrap();
+        assert_eq!(read("a/one.txt").unwrap(), "one");
+        assert_eq!(read("a/none.txt").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+        // Another name of a file: never read, and written it is a file of its own again.
+        std::fs::hard_link(mine.join("notes.txt"), theirs.join("a").join("two.txt")).unwrap();
+        assert!(refused(read("a/two.txt")));
+        write_inside(&theirs, Path::new("a/two.txt"), b"two").unwrap();
+        assert_eq!(read("a/two.txt").unwrap(), "two");
+        // A link on the way, and one in the file's place.
+        link(&theirs.join("b"), &mine);
+        assert!(refused(read("b/notes.txt")) && read("b").is_err());
+        assert!(write_inside(&theirs, Path::new("b/notes.txt"), b"x").is_err());
+        // A folder, a way up, and no name at all.
+        for below in ["a", "../mine/notes.txt", ""] {
+            assert!(read(below).is_err(), "{below}");
+            assert!(write_inside(&theirs, Path::new(below), b"x").is_err(), "{below}");
+        }
+        assert_eq!(std::fs::read_to_string(mine.join("notes.txt")).unwrap(), "mine");
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1);
+        let mut left: Vec<_> = std::fs::read_dir(theirs.join("a")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        left.sort();
+        assert_eq!(left, ["one.txt", "two.txt"], "no half-written file stays");
+        // The person's own link to the whole folder is theirs to make.
+        link(&home.path().join("named"), &theirs);
+        assert!(open_inside(&home.path().join("named"), Path::new("a/one.txt")).is_ok());
+    }
 
     /// A control connection's peer is placed by the programs it runs under: this test's own
     /// process first, then its parent; a process that is not running has none.

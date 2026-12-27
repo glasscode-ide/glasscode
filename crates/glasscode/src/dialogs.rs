@@ -33,6 +33,9 @@ pub enum Modal {
     StartTicket(crate::tickets_ui::StartForm),
     /// "Remove this project from Glasscode?" (its id and name, and how many sessions close).
     ConfirmRemoveProject { project_id: String, name: String, sessions: usize },
+    /// "Delete this film?" (its id and title). `there`: its file is. `storyboard`: it is the only
+    /// film of a session that is still open, so what it was made from goes with it.
+    ConfirmDeleteFilm { id: String, title: String, there: bool, storyboard: bool },
     /// Add a CLI on top of the built-in Claude Code and Codex.
     AddCli(AddCliForm),
     /// The policy file was changed outside Glasscode (M21.1): what changed, in plain words, and
@@ -447,6 +450,31 @@ impl Modal {
                     false,
                 )
             }
+            Modal::ConfirmDeleteFilm { id, title, there, storyboard } => {
+                let id = id.clone();
+                (
+                    "Delete this film?",
+                    if *there { "Its file goes from this computer. A copy you saved elsewhere stays." } else { "Its file is gone already. This takes it off the list." },
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(div().text_color(theme::text_strong()).child(title.clone()))
+                        .when(*storyboard, |d| d.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child("It is the only film of a session that is still open. The storyboard it was made from goes too, so that session cannot change the film any more.")))
+                        .into_any_element(),
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(ui::button("delete-film-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
+                        .child(ui::danger_button("delete-film-go", "Delete film").on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.close_modal(window, cx);
+                            this.film_delete(&id, window, cx);
+                        })))
+                        .into_any_element(),
+                    false,
+                )
+            }
             Modal::PolicyChanged { lines, live } => {
                 let live = live.clone();
                 (
@@ -578,6 +606,8 @@ impl Modal {
             Some((t, s)) => (t.into(), s.into()),
             None => (title.into(), subtitle.into()),
         };
+        // One question about one film: a small box in the middle, off the page's own toolbar.
+        let small = matches!(self, Modal::ConfirmDeleteFilm { .. });
         deferred(
             div()
                 .id("modal-overlay")
@@ -588,20 +618,19 @@ impl Modal {
                 .size_full()
                 .flex()
                 .justify_center()
-                .items_start()
-                .pt(theme::sz(56.))
+                .map(|d| if small { d.items_center().pt(theme::sz(16.)) } else { d.items_start().pt(theme::sz(56.)) })
                 .pb(theme::sz(16.))
                 .bg(theme::overlay())
                 .child(
                     // At most 760 px, and never taller than the window: in a short window the
                     // body scrolls and the footer's buttons stay on screen. Never wider than the
                     // window either (the wide one is 884 px at 130 %).
-                    div().flex().flex_col().h_full().max_h(theme::sz(760.)).max_w_full().child(
+                    div().flex().flex_col().h_full().max_h(theme::sz(760.)).max_w_full().when(small, |d| d.justify_center()).child(
                     div()
                         .id("modal")
                         .flex()
                         .flex_col()
-                        .w(theme::sz(if wide { 680. } else { 620. }))
+                        .w(theme::sz(if small { 440. } else if wide { 680. } else { 620. }))
                         .max_w_full()
                         .min_h_0()
                         .max_h(gpui::relative(1.))
@@ -2383,6 +2412,7 @@ impl Workspace {
                         model: None,
                         mode: None,
                         review: review.clone(),
+                        film: None,
                         created_at: now(),
                     };
                     // Started to carry on with a pull request: its work is that pull request's (M32).
@@ -2494,6 +2524,7 @@ impl Workspace {
                 model: None,
                 mode: None,
                 review: None,
+                film: None,
                 created_at: now(),
             };
             self.add_session(created, window, cx);

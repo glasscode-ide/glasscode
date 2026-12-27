@@ -207,6 +207,11 @@ pub(crate) fn unwrap_pasted(text: &str) -> String {
 }
 
 pub(crate) fn claude_user_text(text: &str) -> Option<String> {
+    claude_user_words(text, 6000)
+}
+
+/// [`claude_user_text`], with at most `max` characters of a message.
+pub(crate) fn claude_user_words(text: &str, max: usize) -> Option<String> {
     let text = unwrap_pasted(text);
     let t = text.trim();
     if t.is_empty() || t.starts_with("<local-command-") || t.starts_with("<system-reminder>") || t.starts_with("Caveat: ") || t.starts_with("<bash-") {
@@ -218,7 +223,7 @@ pub(crate) fn claude_user_text(text: &str) -> Option<String> {
         let args = t.split("<command-args>").nth(1).and_then(|a| a.split("</command-args>").next()).unwrap_or_default().trim();
         return Some(if args.is_empty() { name.to_string() } else { format!("{name} {args}") });
     }
-    Some(clip(t, 6000))
+    Some(clip(t, max))
 }
 
 fn claude_tool_gist(name: &str, input: &Value) -> String {

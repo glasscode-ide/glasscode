@@ -36,7 +36,8 @@ pub const CAP_PER_HOUR: usize = 12;
 /// One thing to tell the person.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Notice {
-    /// What it is about: `session:<id>`, `approval:<n>`, `pr:<repo>#<n>`, `ticket:<id>`.
+    /// What it is about: `session:<id>`, `approval:<n>`, `pr:<repo>#<n>`, `ticket:<id>`,
+    /// `film:<id>`.
     pub matter: String,
     pub severity: Severity,
     pub title: String,

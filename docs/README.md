@@ -8,6 +8,7 @@ Start with the [README](../README.md) for what Glasscode is, how to build it and
 |---|---|
 | [manager.md](manager.md) | The manager: switching it on, what it does, its levels, what it cannot do, its data, the messenger program |
 | [CONNECTIVITY.md](CONNECTIVITY.md) | Connecting the Mac, your server and the glasses app over Tailscale or the relay |
+| [show-me-how.md](show-me-how.md) | Show me how: films that explain a session, a pull request or a topic; voices, the Gemini key, the commands, what is fetched and what is sent |
 | [windows.md](windows.md) | Glasscode on Windows: build, run, the installer, where data lives, shortcuts, what is not ported |
 | [architecture.md](architecture.md) | How Glasscode is built: processes, the window, the `glasscode` command, sessions, the manager, the server, sync, the glasses app |
 | [releasing.md](releasing.md) | For maintainers: making a release, the release key, how installed copies update |
@@ -39,6 +40,8 @@ the code disagree, the code and the guides above are right.
 | [mobile-glasses-plan.md](mobile-glasses-plan.md) | The glasses app: the plan (G00 to G19) |
 | [lens-everywhere.md](lens-everywhere.md) | One place everywhere: the Mac, the phone and the lens show and open the same thing |
 | [server-sync-plan.md](server-sync-plan.md) | Moving sessions between the Mac and the server, and keeping them in sync |
+| [show-me-how-design.md](show-me-how-design.md) | Show me how: what was decided and why, interfaces, risks |
+| [show-me-how-slices.md](show-me-how-slices.md) | Show me how: the slice plan (S1 to S10), and what each slice was checked with |
 | [maturity-plan.md](maturity-plan.md) | Releases, updates and the path to a first public release |
 
 ## Screenshots

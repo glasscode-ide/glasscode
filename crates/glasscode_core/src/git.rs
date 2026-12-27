@@ -758,6 +758,233 @@ pub fn diff_all(dir: &Path, max_bytes: usize) -> String {
     out
 }
 
+/// A commit of a log ([`commits_from`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Commit {
+    /// Its short id.
+    pub sha: String,
+    /// When it was committed (Unix seconds).
+    pub at: u64,
+    pub author: String,
+    pub subject: String,
+    /// The message below its first line.
+    pub body: String,
+}
+
+/// One file of a diff.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileDiff {
+    pub path: String,
+    pub text: String,
+}
+
+/// The most new (untracked) files whose text [`diff_from`] gives, and the largest of them: a
+/// folder of build output that nobody ignored is thousands of files, and git runs once for each.
+const NEW_FILES: usize = 40;
+const NEW_FILE_BYTES: u64 = 256 * 1024;
+
+/// The commit a name (a branch, a full or short id) stands for, when it is here.
+pub fn commit_of(dir: &Path, name: &str) -> Option<String> {
+    rev(dir, name)
+}
+
+/// Whether `older` is `newer` or one of its ancestors.
+pub fn is_ancestor(dir: &Path, older: &str, newer: &str) -> bool {
+    let mut cmd = git(dir);
+    cmd.args(["merge-base", "--is-ancestor", older, newer]);
+    run(cmd).is_ok()
+}
+
+/// Where a checkout's work left the default branch: the commit, and that branch's name. Both its
+/// copies count (origin's as last fetched, and the local one), and the nearest one wins, since
+/// either may be behind the one the work was started from. The local copy of the branch that is
+/// checked out is left out: a checkout never leaves itself.
+pub fn branch_base(dir: &Path) -> Option<(String, String)> {
+    // The main checkout says which branch that is: with no origin, a worktree would answer with
+    // its own branch.
+    let branch = default_branch(&main_checkout(dir).ok()?);
+    let mut copies = vec![format!("refs/remotes/origin/{branch}")];
+    if current_branch(dir) != branch {
+        copies.push(format!("refs/heads/{branch}"));
+    }
+    copies.retain(|name| rev(dir, name).is_some());
+    if copies.is_empty() {
+        return None;
+    }
+    let mut cmd = git(dir);
+    cmd.args(["merge-base", "HEAD"]).args(&copies);
+    let base = run(cmd).ok()?.trim().to_string();
+    (!base.is_empty()).then_some((base, branch))
+}
+
+/// The last commit of the checkout's own line made at `unix` or before.
+pub fn commit_before(dir: &Path, unix: u64) -> Option<String> {
+    let mut cmd = git(dir);
+    // With "@" and a zone it is a time whatever its size: a bare small number is read as a date.
+    cmd.args(["rev-list", "-1", "--first-parent", &format!("--before=@{unix} +0000"), "HEAD"]);
+    run(cmd).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+/// A commit, where it came from and which files it touched ([`changes_from`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Change {
+    /// Its full id.
+    pub sha: String,
+    /// The commits it was made on: a merge has two, its own line first.
+    pub parents: Vec<String>,
+    /// When it was committed (Unix seconds).
+    pub at: u64,
+    /// A moved file has its old path here and its new one; a merge has the files that came out as in
+    /// none of its parents.
+    pub files: Vec<String>,
+}
+
+/// Every commit the checkout has and `base` has not, the checkout's own first.
+pub fn changes_from(dir: &Path, base: &str) -> anyhow::Result<Vec<Change>> {
+    let mut cmd = git(dir);
+    cmd.args(["log", "--topo-order", "--no-color", "--no-show-signature", "--no-ext-diff", "--no-renames", "-c", "--name-only", "-z", "--format=%x01%H%x1f%P%x1f%ct%x1e", &format!("{base}..HEAD")]);
+    let out = run(cmd)?;
+    let change = |record: &str| {
+        let (head, files) = record.split_once('\u{1e}')?;
+        let mut fields = head.split('\u{1f}');
+        Some(Change {
+            sha: fields.next()?.to_string(),
+            parents: fields.next()?.split_whitespace().map(str::to_string).collect(),
+            at: fields.next()?.parse().ok()?,
+            files: files.split('\0').map(|file| file.trim_start_matches('\n')).filter(|file| !file.is_empty()).map(str::to_string).collect(),
+        })
+    };
+    Ok(out.split('\u{1}').filter_map(change).collect())
+}
+
+/// The commits the checkout has and `base` has not, oldest first: the newest `limit` of them.
+pub fn commits_from(dir: &Path, base: &str, limit: usize) -> anyhow::Result<Vec<Commit>> {
+    let mut cmd = git(dir);
+    cmd.args(["log", "--no-color", "--no-show-signature", "-z", &format!("-{limit}"), "--format=%h%x1f%ct%x1f%an%x1f%s%x1f%b", &format!("{base}..HEAD")]);
+    let mut commits: Vec<Commit> = run(cmd)?
+        .split('\0')
+        .filter_map(|record| {
+            let mut fields = record.trim_start_matches('\n').splitn(5, '\u{1f}');
+            Some(Commit {
+                sha: fields.next().filter(|sha| !sha.is_empty())?.to_string(),
+                at: fields.next()?.parse().ok()?,
+                author: fields.next()?.to_string(),
+                subject: fields.next()?.to_string(),
+                body: fields.next().unwrap_or_default().trim().to_string(),
+            })
+        })
+        .collect();
+    commits.reverse();
+    Ok(commits)
+}
+
+/// What changed from `base` to the work tree, a line count for each file: the work committed
+/// since, the changes not committed yet, and the new files git does not follow.
+pub fn stat_from(dir: &Path, base: &str) -> anyhow::Result<Vec<crate::turns::FileDelta>> {
+    use crate::turns::FileDelta;
+    let mut cmd = git(dir);
+    cmd.args(["diff", "--no-ext-diff", "--numstat", "-z", base, "--"]);
+    let out = run(cmd)?;
+    let mut records = out.split('\0');
+    let mut files = Vec::new();
+    while let Some(record) = records.next() {
+        let mut parts = record.splitn(3, '\t');
+        let (Some(added), Some(removed), Some(path)) = (parts.next(), parts.next(), parts.next()) else { continue };
+        // A file that moved has no path here: its old and its new one are the next two records.
+        let path = if path.is_empty() { records.nth(1).unwrap_or_default() } else { path };
+        files.push(FileDelta { path: path.to_string(), added: added.parse().unwrap_or(0), removed: removed.parse().unwrap_or(0) });
+    }
+    for change in status(dir)?.into_iter().filter(|c| c.status == '?') {
+        files.push(FileDelta { path: change.path, added: change.added as u32, removed: 0 });
+    }
+    Ok(files)
+}
+
+/// The diff from `base` to the work tree, file by file: the work committed since, the changes not
+/// committed yet, and new files. At most about `max_bytes` of it is read; the flag says that there
+/// was more. A file whose name says it holds secrets (`looks_secret`) is named and not shown.
+/// `only`: the files to compare; none for all of them.
+pub fn diff_from(dir: &Path, base: &str, max_bytes: usize, only: &[&str]) -> anyhow::Result<(Vec<FileDiff>, bool)> {
+    let mut cmd = git(dir);
+    // A name is a name, whatever is in it.
+    cmd.arg("--literal-pathspecs");
+    // The person's own diff settings (a viewer, other prefixes, quoted names) would change its form.
+    cmd.args(["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", base, "--"]).args(only);
+    let (out, mut more) = run_within(cmd, max_bytes)?;
+    let mut files = split_diff(&out);
+    let mut read = out.len();
+    for (n, change) in status(dir)?.into_iter().filter(|c| c.status == '?' && (only.is_empty() || only.contains(&c.path.as_str()))).enumerate() {
+        if n >= NEW_FILES || read >= max_bytes {
+            more = true;
+            break;
+        }
+        let bytes = std::fs::metadata(dir.join(&change.path)).map(|m| m.len()).unwrap_or(0);
+        let text = if bytes > NEW_FILE_BYTES {
+            format!("(a new file of {} KB, not shown)\n", bytes / 1024)
+        } else if looks_secret(file_name(&change.path)) {
+            String::new()
+        } else {
+            diff_file(dir, &change.path, true).unwrap_or_default()
+        };
+        read += text.len();
+        files.push(FileDiff { path: change.path, text });
+    }
+    for file in files.iter_mut().filter(|f| looks_secret(file_name(&f.path))) {
+        file.text = "(changed, not shown: a file of this name may hold secrets)\n".into();
+    }
+    Ok((files, more))
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
+}
+
+/// `run`, reading at most `max_bytes` of what git prints and stopping it there; the flag says that
+/// it had more to say.
+fn run_within(mut cmd: Command, max_bytes: usize) -> anyhow::Result<(String, bool)> {
+    use std::io::Read as _;
+    use std::process::Stdio;
+    let mut child = cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context("could not run git")?;
+    let mut bytes = Vec::new();
+    let read = child.stdout.take().context("no output from git")?.take(max_bytes as u64 + 1).read_to_end(&mut bytes);
+    let more = bytes.len() > max_bytes;
+    if more || read.is_err() {
+        let _ = child.kill();
+    }
+    let status = child.wait()?;
+    read?;
+    if !more && !status.success() {
+        bail!("git ended with {status}");
+    }
+    bytes.truncate(max_bytes);
+    if more {
+        // Whole lines only.
+        bytes.truncate(bytes.iter().rposition(|&b| b == b'\n').map_or(0, |i| i + 1));
+    }
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), more))
+}
+
+/// A diff's files, each with its own text.
+fn split_diff(diff: &str) -> Vec<FileDiff> {
+    let mut files: Vec<FileDiff> = Vec::new();
+    for line in diff.split_inclusive('\n') {
+        if line.starts_with("diff --git ") {
+            // Its name for now: a file that only moved, or is not text, has no "+++" line.
+            let path = line.trim_end().rsplit_once(" b/").or_else(|| line.trim_end().rsplit_once(" \"b/")).map(|(_, path)| path).unwrap_or_default();
+            files.push(FileDiff { path: path.trim_matches('"').to_string(), text: String::new() });
+        }
+        let Some(file) = files.last_mut() else { continue };
+        if !file.text.contains("\n@@ ") {
+            let named = line.strip_prefix("+++ b/").or_else(|| line.strip_prefix("--- a/"));
+            if let Some(path) = named {
+                file.path = path.trim_end().to_string();
+            }
+        }
+        file.text.push_str(line);
+    }
+    files
+}
+
 pub fn stage(dir: &Path, path: &str) -> anyhow::Result<()> {
     let mut cmd = git(dir);
     cmd.args(["add", "--", path]);
@@ -795,13 +1022,29 @@ pub fn commit_all(dir: &Path, message: &str) -> anyhow::Result<()> {
     run(cmd).map(|_| ())
 }
 
-/// Files that look like secrets (env files, keys), which a first commit must not take.
+/// Files that look like secrets (env files, keys, logins), which a first commit must not take and a
+/// digest does not show.
 fn looks_secret(name: &str) -> bool {
     (name.starts_with(".env") && !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template"))
         || name.ends_with(".pem")
         || name.ends_with(".key")
         || name.starts_with("id_rsa")
         || name.starts_with("id_ed25519")
+        || name.starts_with("id_ecdsa")
+        || name.ends_with(".pfx")
+        || name.ends_with(".p12")
+        || name.ends_with("credentials.json")
+        // npm's and git's own logins.
+        || matches!(name, ".npmrc" | ".netrc" | "_netrc")
+}
+
+/// Whether an `.npmrc` holds a login (`_authToken`, `_auth`, `_password`), or cannot be read. Without
+/// one it is a setting that the project's own install needs, such as `node-linker=hoisted`. Its name
+/// alone is enough for a digest, which loses little by not showing it.
+fn npmrc_has_a_login(file: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(file) else { return true };
+    let text = String::from_utf8_lossy(&bytes).to_lowercase();
+    text.contains("_auth") || text.contains("_password")
 }
 
 /// Make a folder a git repository: `git init` on `main` and a first commit of what is in
@@ -821,7 +1064,7 @@ pub fn init_repository(dir: &Path) -> anyhow::Result<Vec<String>> {
         .lines()
         .filter_map(|l| l.get(3..))
         .map(|p| p.trim_matches('"').to_string())
-        .filter(|p| p.rsplit('/').next().is_some_and(looks_secret))
+        .filter(|p| looks_secret(file_name(p)) && (file_name(p) != ".npmrc" || npmrc_has_a_login(&dir.join(p))))
         .collect();
     secrets.sort();
     secrets.dedup();
@@ -1011,6 +1254,93 @@ pub fn listed_files(dir: &Path) -> anyhow::Result<Vec<String>> {
     Ok(files)
 }
 
+// ----- a pull request a film is about (`video::start`) ----------------------------------------
+
+/// Whether `dir` is a worktree that Glasscode made for a pull request, to review it, to film it or
+/// to carry on with one of a fork: then the repository's own checkout, when it has one. The branch
+/// says so, and the folder does too, as someone can move the worktree to another branch. A pull
+/// request of the repository itself has its author's branch here, and who can push that is no
+/// stranger.
+pub fn pull_request_checkout(dir: &Path) -> Option<Option<PathBuf>> {
+    let numbers = |text: &str, most: usize| text.split('-').count() <= most && text.split('-').all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()));
+    let branch = |name: &str| ["review/", "video/", "pr/"].iter().any(|kind| name.strip_prefix(kind).is_some_and(|number| numbers(number, 1)));
+    // `video-7`, and `video-7-2` when that name was taken (`free_dir`).
+    let folder = |name: &str| ["review-", "video-", "pr-"].iter().any(|kind| name.strip_prefix(kind).is_some_and(|number| numbers(number, 2)));
+    let made_here = dir.parent().and_then(Path::parent).is_some_and(|parent| crate::sys::same_path(parent, &crate::paths::worktrees_dir()));
+    let named = made_here && dir.file_name().is_some_and(|name| folder(&name.to_string_lossy()));
+    let all = worktrees(dir).unwrap_or_else(|error| {
+        log::warn!("git could not say what {} is a worktree of: {error:#}", dir.display());
+        Vec::new()
+    });
+    let here = all.iter().find(|worktree| crate::sys::same_path(&worktree.path, dir));
+    let main = || all.iter().find(|worktree| worktree.is_main).map(|worktree| worktree.path.clone());
+    (named || here.is_some_and(|worktree| branch(&worktree.branch))).then(main)
+}
+
+/// A pull request to make a film about, at its latest commit, in `video/<n>`: the twin of
+/// [`checkout_review`]. It is a worktree of its own, so that a review of the same pull request and
+/// its film never move each other's files, and a bare `git push` in it goes nowhere. A `video/<n>`
+/// with someone's own work on it stays as it is, and there is no film.
+pub fn checkout_video(root: &Path, project_name: &str, number: u64) -> anyhow::Result<PrCheckout> {
+    let branch = format!("video/{number}");
+    let target = format!("refs/glasscode/pr/{number}");
+    // Where this checkout was put last. The pull request's own ref moves with its review too.
+    let placed = format!("refs/glasscode/video/{number}");
+    let previous = rev(root, &placed);
+    let left = rev(root, &format!("refs/heads/{branch}"));
+    let theirs = || anyhow::anyhow!("The branch {branch} here has work of its own, and a film of pull request #{number} needs that name. Rename it (git branch -m {branch} <new name>), then ask again.");
+    if left.is_some() && previous.is_none() {
+        return Err(theirs());
+    }
+    fetch_pr(root, number)?;
+    let place = || {
+        let mut cmd = git(root);
+        cmd.args(["update-ref", &placed, &target]);
+        run(cmd)
+    };
+    // No film is worth a checkout that could push over someone's branch: this one must succeed, and
+    // before there is a checkout.
+    let mut cmd = git(root);
+    cmd.args(["config", &format!("branch.{branch}.pushRemote"), "video-only-do-not-push"]);
+    run(cmd)?;
+    let checkout = match worktrees(root)?.into_iter().find(|w| w.branch == branch && w.path.is_dir()) {
+        Some(wt) => {
+            let note = bring_up_to(&wt.path, &target, previous.as_deref(), &format!("PR #{number}"))?;
+            PrCheckout { path: wt.path, branch: branch.clone(), note }
+        }
+        None => {
+            // The branch is started again at the pull request's head, which loses nothing when it is
+            // where it was put, or on the way there.
+            let mut on_the_way = git(root);
+            on_the_way.args(["merge-base", "--is-ancestor", &format!("refs/heads/{branch}"), &target]);
+            if left.is_some() && left != previous && !on_the_way.status().is_ok_and(|status| status.success()) {
+                return Err(theirs());
+            }
+            if previous.is_none() {
+                // Before the branch is there: one that a stop leaves in between is known as ours.
+                place()?;
+            }
+            let dir = free_dir(project_name, &format!("video-{number}"));
+            std::fs::create_dir_all(dir.parent().unwrap_or(&dir))?;
+            let mut cmd = git(root);
+            cmd.args(["worktree", "add", "--quiet", "-B", &branch]).arg(&dir).arg(&target);
+            run(cmd)?;
+            PrCheckout { path: dir, branch: branch.clone(), note: format!("Checked out PR #{number} at its latest commit.") }
+        }
+    };
+    if rev(&checkout.path, "HEAD") == rev(root, &target) {
+        place()?;
+    }
+    Ok(checkout)
+}
+
+/// Where a pull request's checkout left `base`, the branch on origin it goes into, as last fetched.
+pub fn left_from(dir: &Path, base: &str) -> Option<String> {
+    let mut cmd = git(dir);
+    cmd.args(["merge-base", "HEAD", &format!("refs/remotes/origin/{base}")]);
+    run(cmd).ok().map(|sha| sha.trim().to_string()).filter(|sha| !sha.is_empty())
+}
+
 #[cfg(test)]
 mod tree_tests {
     use super::*;
@@ -1142,5 +1472,169 @@ mod worktree_folder_tests {
         std::fs::remove_dir(&gone).unwrap();
         assert!(make_parents_below(&base, &dangling).is_err());
         assert!(!gone.exists());
+    }
+}
+
+#[cfg(test)]
+mod from_a_base_tests {
+    use super::*;
+
+    fn sh(dir: &Path, args: &[&str]) {
+        let out = crate::sys::command("git").arg("-C").arg(dir).args(["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    /// A repository with one commit on `main`.
+    fn repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        sh(dir.path(), &["init", "-q", "-b", "main"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        std::fs::write(dir.path().join("old name.txt"), "the same words\nin a file\nthat moves\n").unwrap();
+        sh(dir.path(), &["add", "-A"]);
+        sh(dir.path(), &["commit", "-qm", "Start"]);
+        dir
+    }
+
+    #[test]
+    fn committed_and_uncommitted_work_and_new_files_are_all_in_the_diff_from_a_base() {
+        let repo = repository();
+        let dir = repo.path();
+        let base = commit_of(dir, "HEAD").unwrap();
+        std::fs::write(dir.join("a.txt"), "one\ntwo\n").unwrap();
+        sh(dir, &["mv", "old name.txt", "neuer größer.txt"]);
+        sh(dir, &["add", "-A"]);
+        sh(dir, &["commit", "-qm", "Add two\n\nBecause one was alone."]);
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "--- a/not-a-name\nx\n").unwrap();
+        std::fs::write(dir.join(".env"), "PLAIN=hunter2hunter2\n").unwrap();
+
+        let stat = stat_from(dir, &base).unwrap();
+        let of = |path: &str| stat.iter().find(|f| f.path == path).map(|f| (f.added, f.removed));
+        assert_eq!((of("a.txt"), of("new.txt"), of("neuer größer.txt")), (Some((2, 0)), Some((2, 0)), Some((0, 0))), "{stat:?}");
+
+        let (files, more) = diff_from(dir, &base, 1 << 20, &[]).unwrap();
+        assert!(!more);
+        let text = |path: &str| files.iter().find(|f| f.path == path).unwrap_or_else(|| panic!("{path} in {files:?}")).text.clone();
+        assert!(text("a.txt").contains("+two\n+three"), "{files:?}");
+        assert!(text("new.txt").contains("+--- a/not-a-name"));
+        assert!(text("neuer größer.txt").contains("rename from"));
+        assert!(!text(".env").contains("hunter2") && text(".env").contains("not shown"));
+
+        let commits = commits_from(dir, &base, 10).unwrap();
+        assert_eq!(commits.iter().map(|c| (c.subject.as_str(), c.body.as_str(), c.author.as_str())).collect::<Vec<_>>(), [("Add two", "Because one was alone.", "t")]);
+        assert!(commit_of(dir, "HEAD").unwrap().starts_with(&commits[0].sha) && commits[0].at > 0);
+        let changes = changes_from(dir, &base).unwrap();
+        assert_eq!((changes.len(), &changes[0].parents, changes[0].at), (1, &vec![base.clone()], commits[0].at));
+        assert_eq!(changes[0].files, ["a.txt", "neuer größer.txt", "old name.txt"]);
+        assert!(commits_from(dir, "0000000", 10).is_err());
+    }
+
+    /// Which side of a merge a commit came from, and what the merge itself changed.
+    #[test]
+    fn the_changes_from_a_base_tell_the_two_sides_of_a_merge_apart() {
+        let repo = repository();
+        let dir = repo.path();
+        let base = commit_of(dir, "HEAD").unwrap();
+        let make = |name: &str, text: &str| {
+            std::fs::write(dir.join(name), text).unwrap();
+            sh(dir, &["add", "-A"]);
+            sh(dir, &["commit", "-qm", name]);
+            commit_of(dir, "HEAD").unwrap()
+        };
+        sh(dir, &["checkout", "-qb", "side"]);
+        let theirs = make("theirs.txt", "x\n");
+        sh(dir, &["checkout", "-qb", "mine", &base]);
+        let mine = make("mine.txt", "x\n");
+        sh(dir, &["merge", "-q", "-m", "Take in side", "side"]);
+        let changes = changes_from(dir, &base).unwrap();
+        assert_eq!(changes[0].parents, [mine.clone(), theirs.clone()]);
+        assert_eq!(changes[0].files, Vec::<String>::new());
+        let of = |sha: &str| changes.iter().find(|c| c.sha == sha).unwrap().files.clone();
+        assert_eq!((changes.len(), of(&mine), of(&theirs)), (3, vec!["mine.txt".to_string()], vec!["theirs.txt".to_string()]));
+        assert!(changes_from(dir, "HEAD").unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_name_can_say_that_a_file_holds_secrets() {
+        for name in [".env", ".env.local", "server.pem", "tls.key", "id_rsa", "id_ed25519.pub", "id_ecdsa", "credentials.json", "client_credentials.json", ".npmrc", ".netrc", "_netrc", "sign.pfx", "sign.p12"] {
+            assert!(looks_secret(name), "{name}");
+        }
+        for name in [".env.example", ".env.sample", ".env.template", "credentials.rs", "npmrc.md", "keyboard.rs", "package.json", "id.rs"] {
+            assert!(!looks_secret(name), "{name}");
+        }
+    }
+
+    /// `.npmrc` also holds the settings a project's install needs, which belong in its first commit.
+    #[test]
+    fn a_first_commit_takes_an_npmrc_without_a_login() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let logins = [("token", "//registry.npmjs.org/:_authToken=abc\n"), ("basic", "_auth = YWRhOmh1bnRlcjI=\n"), ("password", "//npm.example.com/:_password=abc\n"), ("shouted", "_AUTH=abc\n")];
+        for (name, text) in logins.into_iter().chain([(".", "node-linker=hoisted\n")]) {
+            std::fs::create_dir_all(dir.join(name)).unwrap();
+            std::fs::write(dir.join(name).join(".npmrc"), text).unwrap();
+        }
+        std::fs::write(dir.join(".netrc"), "machine example.com\n").unwrap();
+        // A machine without a git identity (CI).
+        sh(dir, &["init", "-q"]);
+        for (key, value) in [("user.name", "t"), ("user.email", "t@example.com")] {
+            sh(dir, &["config", key, value]);
+        }
+        assert_eq!(init_repository(dir).unwrap(), [".netrc", "basic/.npmrc", "password/.npmrc", "shouted/.npmrc", "token/.npmrc"]);
+        let mut list = git(dir);
+        list.arg("ls-files");
+        assert_eq!(run(list).unwrap().trim(), ".npmrc");
+    }
+
+    #[test]
+    fn a_log_from_a_base_keeps_the_newest_oldest_first() {
+        let repo = repository();
+        let dir = repo.path();
+        let base = commit_of(dir, "HEAD").unwrap();
+        for n in 1..=4 {
+            sh(dir, &["commit", "-q", "--allow-empty", "-m", &format!("Step {n}")]);
+        }
+        let subjects: Vec<String> = commits_from(dir, &base, 2).unwrap().into_iter().map(|c| c.subject).collect();
+        assert_eq!(subjects, ["Step 3", "Step 4"]);
+    }
+
+    #[test]
+    fn a_long_diff_is_read_up_to_its_bound() {
+        let repo = repository();
+        let dir = repo.path();
+        let base = commit_of(dir, "HEAD").unwrap();
+        std::fs::write(dir.join("a.txt"), "a long line of text\n".repeat(50_000)).unwrap();
+        let (files, more) = diff_from(dir, &base, 10_000, &[]).unwrap();
+        assert!(more);
+        assert!(files[0].text.len() <= 10_000 && files[0].text.ends_with('\n'), "{}", files[0].text.len());
+        // Asked for by name, another file is read all the same.
+        std::fs::write(dir.join("old name.txt"), "changed\n").unwrap();
+        let (files, more) = diff_from(dir, &base, 10_000, &["old name.txt"]).unwrap();
+        assert!(!more && files.len() == 1 && files[0].text.contains("+changed"), "{files:?}");
+    }
+
+    /// The work of a branch starts where it left the default branch, whichever copy of that is the
+    /// newer one.
+    #[test]
+    fn the_base_of_a_branch_is_where_it_left_the_default_branch() {
+        let repo = repository();
+        let dir = repo.path();
+        let first = commit_of(dir, "HEAD").unwrap();
+        // On main with no origin there is nothing to have left.
+        assert_eq!(branch_base(dir), None);
+        sh(dir, &["update-ref", "refs/remotes/origin/main", &first]);
+        sh(dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        sh(dir, &["commit", "-q", "--allow-empty", "-m", "On main, not pushed"]);
+        let second = commit_of(dir, "HEAD").unwrap();
+        assert_eq!(branch_base(dir), Some((first.clone(), "main".into())), "on main: since origin's");
+        let tree = tempfile::tempdir().unwrap();
+        let work = tree.path().join("work");
+        sh(dir, &["worktree", "add", "-q", "-b", "feat/x", work.to_str().unwrap()]);
+        sh(&work, &["commit", "-q", "--allow-empty", "-m", "The work"]);
+        assert_eq!(branch_base(&work), Some((second.clone(), "main".into())), "origin's copy is behind the local one");
+        assert!(is_ancestor(&work, &first, "HEAD") && !is_ancestor(&work, "HEAD", &first));
+        // Before the first commit was made there is none.
+        assert_eq!(commit_before(&work, 1_000), None);
+        assert_eq!(commit_before(&work, crate::model::now() + 60), commit_of(&work, "HEAD"));
     }
 }

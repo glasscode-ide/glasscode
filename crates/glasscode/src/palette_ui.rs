@@ -133,6 +133,8 @@ enum Target {
     Project(String),
     File { root: PathBuf, path: String },
     Ticket(Key),
+    /// Show me how, about these words.
+    Film(String),
 }
 
 /// One row: what it says, a quiet hint, a shortcut, what it does, and what a query matches.
@@ -163,6 +165,12 @@ fn command(label: &str, icon: &'static [u8], hint: &str, keys: String, run: Run)
     let mut item = Item::new(Group::Commands, Mark::Icon(icon), label.to_string(), hint.to_string(), &keys, Target::Command(run));
     item.keys = keys;
     item
+}
+
+/// What was typed names nothing here: a film can explain it. None when nothing was typed.
+fn film_item(typed: &str) -> Option<Item> {
+    let topic = typed.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!topic.is_empty()).then(|| Item::new(Group::Commands, Mark::Icon(icons::FILM), format!("Show me how: {topic}"), "A short film about it".into(), "", Target::Film(topic)))
 }
 
 fn session_item(id: &str, title: String, agent: AgentKind, branch: &str, project: &str, state: RowState) -> Item {
@@ -355,7 +363,7 @@ fn scroll_to_show(top: f32, bottom: f32, view: f32, scrolled: f32) -> f32 {
 }
 
 /// The theme, the scale and the query of a `GLASSCODE_DEBUG_OPEN=palette…` value.
-fn parse_hook(mode: &str) -> (Option<ThemeChoice>, Option<UiScale>, String) {
+pub(crate) fn parse_hook(mode: &str) -> (Option<ThemeChoice>, Option<UiScale>, String) {
     let (mut choice, mut scale, mut query) = (None, None, Vec::new());
     for word in mode.split(':').skip(1) {
         match word {
@@ -536,6 +544,7 @@ impl Workspace {
             }
             Target::File { root, path } => self.jump_to_file(root, path, window, cx),
             Target::Ticket(key) => self.open_ticket(key, cx),
+            Target::Film(topic) => self.open_film_tab_here(Some(topic), window, cx),
         }
     }
 
@@ -553,10 +562,15 @@ impl Workspace {
     /// Every row Jump has for the query, and the lines of its list.
     fn palette_rows(&self, cx: &App) -> (Vec<Item>, Vec<Line>) {
         let Some(palette) = self.palette.as_ref() else { return (Vec::new(), Vec::new()) };
-        let words = words(&palette.input.read(cx).text());
-        let items = self.palette_items(palette);
+        let typed = palette.input.read(cx).text();
+        let words = words(&typed);
+        let mut items = self.palette_items(palette);
         let found: Vec<(Group, Option<u8>)> = items.iter().map(|item| (item.group, rank(item.group, &item.label, &item.search, &words))).collect();
         let lines = arrange(&found, palette.file_total, !words.is_empty(), named_group(&words));
+        if lines.is_empty() && let Some(film) = film_item(&typed) {
+            items = vec![film];
+            return (items, arrange(&[(Group::Commands, Some(0))], 0, true, None));
+        }
         (items, lines)
     }
 
@@ -570,6 +584,7 @@ impl Workspace {
             command("Go to Pull requests", icons::PULL_REQUEST, "Yours, and those that ask for your review", String::new(), |ws, window, cx| {
                 ws.go(View::PullRequests, window, cx)
             }),
+            command("Go to Films", icons::FILM, "Every film on this computer", String::new(), |ws, window, cx| ws.go(View::Films, window, cx)),
             command("Go to Usage", icons::USAGE, "Claude and Codex", String::new(), |ws, window, cx| ws.run_op_named("app.open", serde_json::json!({ "place": "usage" }), window, cx)),
             command("Go back", icons::BACK, "", keymap::label(&GoBack), |ws, window, cx| ws.go_back(window, cx)),
             command("Go forward", icons::FORWARD, "", keymap::label(&GoForward), |ws, window, cx| ws.go_forward(window, cx)),
@@ -582,6 +597,7 @@ impl Workspace {
             }),
             command("Add a project…", icons::FOLDER, "", keymap::label(&AddProject), |ws, window, cx| ws.prompt_add_project(window, cx)),
             command("Hand off this session…", icons::SESSIONS, "", keymap::label(&Handoff), |ws, window, cx| ws.open_handoff(None, None, window, cx)),
+            command("Show me how…", icons::FILM, "A short film that explains the work", String::new(), |ws, window, cx| ws.open_film_tab_here(None, window, cx)),
             command("Show or hide the left sidebar", icons::PANEL_LEFT, "", keymap::label(&ToggleLeftPanel), |ws, _, cx| ws.toggle_left(cx)),
             command("Show or hide the side panel", icons::PANEL_RIGHT, "", keymap::label(&ToggleRightPanel), |ws, _, cx| ws.toggle_right(cx)),
             command("Browser", icons::GEAR, "Settings", String::new(), |ws, window, cx| ws.open_settings(crate::settings_ui::Section::Browser, window, cx)),
@@ -597,7 +613,7 @@ impl Workspace {
         // The manager, while it is on: Today, with its conversation and the cursor in its box.
         if self.state.manager.enabled {
             let go = command("Go to the manager", icons::ASSISTANT, &format!("{} on Today: the conversation, follow-ups, messages and memory", self.state.manager.name), String::new(), |ws, window, cx| ws.show_manager(window, cx));
-            items.insert(5, go);
+            items.insert(6, go);
         }
         // The v2 chat (M52.1): over the window, its Stop, and what Enter does in the Today box,
         // each the person's op.
@@ -852,6 +868,18 @@ mod tests {
                 Line::Item(_) => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn words_that_find_nothing_become_a_film() {
+        let film = film_item("  how does   auth work? ").unwrap();
+        assert_eq!((film.label.as_str(), film.group), ("Show me how: how does auth work?", Group::Commands));
+        assert!(matches!(&film.target, Target::Film(topic) if topic == "how does auth work?"));
+        // Its one row is drawn under its heading, and it is the row that Enter takes.
+        let lines = arrange(&[(film.group, Some(0))], 0, true, None);
+        assert_eq!((headings(&lines).len(), picks(&lines)), (1, vec![0]));
+        // Nothing typed asks for nothing.
+        assert!(film_item("  ").is_none());
     }
 
     #[test]

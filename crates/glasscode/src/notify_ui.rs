@@ -1,15 +1,17 @@
 //! Telling the person a session is done or needs them, the way Zed does: a small window at
-//! the top right of the screen (the bottom right on Windows; it takes no focus and stays above
-//! other apps), with Open and Dismiss, and a short sound. Only when they are not looking at
-//! that session already. It goes by itself after a while, or when the session is opened.
+//! the top right of the screen (the bottom right on Windows, of the screen Glasscode's window is on;
+//! it takes no focus and stays above other apps), with Open and Dismiss, and a short sound. Only
+//! when they are not looking at that session already. It goes by itself after a while, or when the
+//! session is opened.
 //!
 //! The card is one calm surface (the owner, 2026-11-21): the agent's mark, what happened with
 //! its state as a small dot, the session's title on up to two lines, and the actions as a row of
 //! quiet words under it, with Dismiss as a cross in the corner. A request keeps Allow or Review
 //! and Deny, and has no cross: it is answered, not put away.
 //!
-//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|all` shows
-//! made-up ones at launch, past the delivery rules and with no sound, to look at the card.
+//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|long|all`
+//! shows made-up ones at launch, past the delivery rules and with no sound, to look at the card;
+//! `toast` keeps a very long message at the foot of the window.
 //!
 //! In a Manager v2 home every notice goes through `glasscode_core::delivery` first (M42): by
 //! matter, the same words are never said twice, new evidence on a matter just told updates its
@@ -48,6 +50,16 @@ const MARGIN: f32 = 20. - INSET;
 const GAP: f32 = if cfg!(windows) { 12. } else { 0. };
 const SHOWN_FOR: Duration = Duration::from_secs(45);
 const MAX_SHOWN: usize = 4;
+/// More characters than a card or a message shows, and few enough that a very long text costs
+/// nothing to lay out.
+const WORDS_MAX: usize = 300;
+/// The message at the foot of the window, at 100 %: how wide it may be, how narrow it may get
+/// beside a panel before it goes over it, and its room to the window's edge.
+const TOAST_WIDTH: f32 = 420.;
+const TOAST_LEAST: f32 = 240.;
+const TOAST_EDGE: f32 = 16.;
+/// The lines it shows at most: enough for what went wrong and why.
+pub(crate) const TOAST_LINES: usize = 4;
 
 thread_local! {
     /// v2: the matters told, on the main thread (M42), as the last run left them
@@ -113,12 +125,24 @@ pub(crate) fn still_waiting(now_ms: u64) -> Vec<(String, u64)> {
     DELIVERY.with(|d| d.borrow().waiting(now_ms).into_iter().map(|(m, age)| (m.title.clone(), age)).collect())
 }
 
+/// What a notification is about, and so where its Open leads.
+#[derive(Clone)]
+enum About {
+    /// The session its id names.
+    Session,
+    /// A ticket or a review request: on the Board.
+    Ticket(crate::tickets_ui::Key),
+    /// From the manager about no session: its page. Its initials, for the icon.
+    Manager(SharedString),
+    /// A film that is ready, by its id: Play plays it. `on_screen`: the window shows it already.
+    Film { id: String, on_screen: bool },
+    /// A storyboard that waits for the person, by its film session: Open shows it in the tab.
+    Storyboard { session: String, on_screen: bool },
+}
+
 pub struct Popup {
     session_id: String,
-    /// A ticket or a review request (Open goes to Tickets); else a session.
-    ticket: Option<crate::tickets_ui::Key>,
-    /// From the manager about no session (Open goes to its page): its initials, for the icon.
-    manager: Option<SharedString>,
+    about: About,
     agent: AgentKind,
     title: SharedString,
     body: SharedString,
@@ -137,20 +161,46 @@ pub struct Popup {
     /// Not shown yet: it fades in. One that only moves up a place (Windows opens it again in a
     /// new window) is there at once.
     fresh: bool,
+    /// The picture of the film it is about, once it is read.
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
 }
 
 impl Popup {
+    /// Read the picture of the film it is about, in the background.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let About::Film { id, .. } = &self.about else { return };
+        let id = id.clone();
+        // Twice as large as it shows, so that it is sharp on a dense screen and its lines stay whole.
+        let read = cx.background_spawn(async move { crate::films_view::read_picture(&id, 240) });
+        cx.spawn(async move |this, cx| {
+            let picture = read.await.map(|(_, picture)| picture);
+            let _ = this.update(cx, |popup, cx| {
+                popup.picture = picture;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_session(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (workspace, id, ticket, to_manager) = (self.workspace.clone(), self.session_id.clone(), self.ticket.clone(), self.manager.is_some());
+        let (workspace, id, about) = (self.workspace.clone(), self.session_id.clone(), self.about.clone());
         acknowledge(&id);
-        cx.activate(true);
+        // A film plays in the system's player: Glasscode's window does not come in front of it.
+        let comes = !matches!(about, About::Film { .. });
+        if comes {
+            cx.activate(true);
+        }
         if let Some(main) = self.main {
             let _ = main.update(cx, |_, main_window, cx| {
-                main_window.activate_window();
-                let _ = workspace.update(cx, |ws, cx| match ticket {
-                    _ if to_manager => ws.show_manager(main_window, cx),
-                    Some(key) => ws.open_ticket(key, cx),
-                    None => ws.open_session(&id, main_window, cx),
+                if comes {
+                    main_window.activate_window();
+                }
+                let _ = workspace.update(cx, |ws, cx| match about {
+                    About::Manager(_) => ws.show_manager(main_window, cx),
+                    About::Ticket(key) => ws.open_ticket(key, cx),
+                    About::Film { id, .. } => ws.film_play(&id, main_window, cx),
+                    About::Storyboard { session, .. } => ws.film_tab_of(&session, main_window, cx),
+                    About::Session => ws.open_session(&id, main_window, cx),
                 });
             });
         }
@@ -202,13 +252,19 @@ impl Render for Popup {
         // forms grow with the `sz` sizes and the window (`popup_bounds`).
         window.set_rem_size(theme::rem_size());
         let state = if self.needs_you { crate::sidebar::attention() } else { theme::added() };
-        let mark = if let Some(initials) = self.manager.clone() {
-            div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials)
-        } else if self.ticket.is_some() {
-            div().size(theme::sz(28.)).flex_none().rounded(theme::sz(8.)).flex().items_center().justify_center().bg(theme::selected()).child(crate::icons::icon(crate::icons::TICKETS, theme::sz(15.), theme::sz(15.), theme::text_soft()))
-        } else {
-            crate::sidebar::agent_icon(self.agent, 28., true)
+        let square = |glyph| div().size(theme::sz(28.)).flex_none().rounded(theme::sz(8.)).flex().items_center().justify_center().bg(theme::selected()).child(crate::icons::icon(glyph, theme::sz(15.), theme::sz(15.), theme::text_soft()));
+        let mark = match &self.about {
+            About::Manager(initials) => div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials.clone()),
+            About::Ticket(_) => square(crate::icons::TICKETS),
+            About::Film { .. } => div().flex_none().w(theme::sz(112.)).child(match &self.picture {
+                Some(picture) => ui::picture_box(Some(picture.clone()), gpui::ObjectFit::Cover, 6.),
+                None => ui::picture_blank(6.),
+            }),
+            About::Storyboard { .. } => square(crate::icons::FILM),
+            About::Session => crate::sidebar::agent_icon(self.agent, 28., true),
         };
+        // A film plays right away: the other notifications lead somewhere.
+        let main = if matches!(self.about, About::Film { .. }) { "Play" } else { "Open" };
         let actions = div()
             .flex()
             .items_center()
@@ -216,7 +272,7 @@ impl Render for Popup {
             // The first action's words stand in line with the text over it.
             .ml(theme::sz(-10.))
             .when(self.approval.is_none(), |d| {
-                let d = d.child(main_action("popup-open", "Open").ml(theme::sz(10.)).on_click(cx.listener(Self::open_session)));
+                let d = d.child(main_action("popup-open", main).ml(theme::sz(10.)).on_click(cx.listener(Self::open_session)));
                 if !self.snooze {
                     return d;
                 }
@@ -295,26 +351,26 @@ impl Render for Popup {
 impl Workspace {
     /// Show a notification for a session (and play the sound, unless switched off).
     pub fn notify_session(&mut self, session_id: &str, agent: AgentKind, title: String, body: String, needs_you: bool, cx: &mut Context<Self>) {
-        self.notify(session_id, None, agent, title, body, needs_you, None, None, false, cx);
+        self.notify(session_id, About::Session, agent, title, body, needs_you, None, false, cx);
     }
 
     /// The manager has something for the person that is about no session: Open goes to its page.
     pub fn notify_manager(&mut self, title: String, body: String, cx: &mut Context<Self>) {
         let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-        self.notify("manager", None, agent, title, body, true, None, Some(initials.into()), false, cx);
+        self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, false, cx);
     }
 
     /// An urgent message from a teammate the person allows to alarm them (v1's inbox rule): in a
     /// v2 home it passes quiet hours and the caps (M42).
     pub fn notify_manager_urgent(&mut self, title: String, body: String, cx: &mut Context<Self>) {
         let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-        self.notify("manager", None, agent, title, body, true, None, Some(initials.into()), true, cx);
+        self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, true, cx);
     }
 
     /// An agent asks to do something: Allow and Deny right in the notification; for what leaves the
     /// Mac or removes something (`review`), Review, which opens its card.
     pub fn notify_approval(&mut self, id: u64, agent: AgentKind, title: String, body: String, review: bool, cx: &mut Context<Self>) {
-        self.notify(&format!("approval:{id}"), None, agent, title, body, true, Some((id, review)), None, false, cx);
+        self.notify(&format!("approval:{id}"), About::Session, agent, title, body, true, Some((id, review)), false, cx);
     }
 
     /// A ticket assigned to the person, or a pull request that asks for their review.
@@ -323,15 +379,29 @@ impl Workspace {
             crate::tickets_ui::Key::Ticket(id) => format!("ticket:{id}"),
             crate::tickets_ui::Key::Pr(repo, n) => format!("pr:{repo}#{n}"),
         };
-        self.notify(&id, Some(key), AgentKind::Claude, title, body, true, None, None, false, cx);
+        self.notify(&id, About::Ticket(key), AgentKind::Claude, title, body, true, None, false, cx);
     }
 
+    /// A film is ready: Play plays it. Whether it was told in a notification: when not (the person
+    /// looks at it, the quiet hours), the window says it in its own way.
+    pub(crate) fn notify_film(&mut self, id: &str, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
+        self.notify(&format!("film:{id}"), About::Film { id: id.into(), on_screen }, AgentKind::Claude, "Film ready".into(), title.into(), false, None, false, cx)
+    }
+
+    /// A storyboard waits for the person: Open shows it. `number` is the render that waits: the next
+    /// storyboard of the same session is told of again.
+    pub(crate) fn notify_storyboard(&mut self, session: &str, number: u64, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
+        let about = About::Storyboard { session: session.into(), on_screen };
+        self.notify(&format!("storyboard:{session}:{number}"), about, AgentKind::Claude, "Storyboard ready".into(), format!("{title}. Look at it before it is recorded."), false, None, false, cx)
+    }
+
+    /// Whether it is on the screen, or soon will be.
     #[allow(clippy::too_many_arguments)]
-    fn notify(&mut self, session_id: &str, ticket: Option<crate::tickets_ui::Key>, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, manager: Option<SharedString>, urgent: bool, cx: &mut Context<Self>) {
+    fn notify(&mut self, session_id: &str, about: About, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, urgent: bool, cx: &mut Context<Self>) -> bool {
         // A test copy (debug, in the background) never puts windows on the person's screen.
         if cfg!(debug_assertions) && std::env::var_os("GLASSCODE_DEBUG_BACKGROUND").is_some() {
             log::warn!("notification (not shown in a test copy): {title} · {body}");
-            return;
+            return false;
         }
         // v2 (M42): the matter decides whether it is a popup at all, and with a sound.
         let sound;
@@ -344,7 +414,11 @@ impl Workspace {
             } else {
                 Severity::Notice
             };
-            let watching = self.window_active && self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id);
+            let on_screen = match &about {
+                About::Film { on_screen, .. } | About::Storyboard { on_screen, .. } => *on_screen,
+                _ => self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id),
+            };
+            let watching = self.window_active && on_screen;
             self.popups.retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
             let shown = self.popups.iter().any(|(id, _)| id == session_id);
             let presence = Presence { window_active: self.window_active, watching, shown };
@@ -353,7 +427,7 @@ impl Workspace {
             let minute = glasscode_core::clock::local_minutes(now).map_or(12 * 60, glasscode_core::clock::minute_of_day);
             let kind = if approval.is_some() {
                 "approval".to_string()
-            } else if manager.is_some() {
+            } else if matches!(about, About::Manager(_)) {
                 // Each manager notice by its subject (its title).
                 format!("manager:{title}")
             } else if needs_you {
@@ -373,17 +447,16 @@ impl Workspace {
                     };
                     let session = self.state.session(session_id).map(|s| s.id.clone());
                     glasscode_core::journal::append(glasscode_core::journal::decision("notify", outcome, &format!("{title}: {body}"), serde_json::json!({ "matter": session_id, "decision": format!("{other:?}") }), None).session(session.as_deref()));
-                    return;
+                    return false;
                 }
             }
         }
         let popup = Popup {
             session_id: session_id.to_string(),
-            ticket,
-            manager,
+            about,
             agent,
-            title: title.into(),
-            body: body.into(),
+            title: one_line(&title).into(),
+            body: one_line(&body).into(),
             needs_you,
             approval: approval.map(|(id, _)| id),
             review: approval.is_some_and(|(_, review)| review),
@@ -392,11 +465,13 @@ impl Workspace {
             until: Instant::now() + SHOWN_FOR,
             snooze: true,
             fresh: true,
+            picture: None,
         };
         self.show_popup(popup, cx);
         if sound {
             glasscode_core::sys::play_sound(if needs_you { Sound::NeedsYou } else { Sound::Done });
         }
+        true
     }
 
     /// Show a notification. One goes on the screen at a time: a second one in the same moment
@@ -428,9 +503,15 @@ impl Workspace {
         self.popup_shown = Some(std::time::Instant::now());
         let session_id = popup.session_id.clone();
         let session_id = session_id.as_str();
+        // On Windows it goes on the screen Glasscode's window is on. On the Mac it stays on the
+        // main screen: a place on another one was not tried there.
+        let here = self.main_display.filter(|_| cfg!(windows)).and_then(|id| cx.find_display(id));
+        let Some(display) = here.or_else(|| cx.primary_display()) else { return };
+        // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
+        let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         // Forget the ones already gone; keep at most a few on screen.
         self.popups.retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
-        while self.popups.len() >= MAX_SHOWN {
+        while self.popups.len() >= places(area, theme::scale()) {
             let (_, oldest) = self.popups.remove(0);
             let _ = oldest.update(cx, |_, window, _| window.remove_window());
         }
@@ -441,10 +522,8 @@ impl Workspace {
         }
         self.popups.retain(|(id, _)| id != session_id);
 
-        let Some(display) = cx.primary_display() else { return };
-        // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
-        let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         let view = cx.new(|_| popup);
+        view.update(cx, |popup, cx| popup.look(cx));
         let place = if cfg!(windows) {
             // The newest goes in the corner and the others move up a place, as Windows' own
             // notifications do. A window cannot move, so each one opens again a place higher,
@@ -480,24 +559,30 @@ impl Workspace {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(wanted) = WANTED.get_or_init(|| std::env::var("GLASSCODE_DEBUG_NOTIFY").ok()) else { return };
         let long = "Add a local prod replica on kind, with the seed data and a script that tears it down again";
-        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, bool, bool); 6] = [
-            ("done", AgentKind::Claude, "Claude finished", long, false, None, false, false),
-            ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, false, false),
-            ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), false, false),
-            ("review", AgentKind::Claude, "Claude asks to push", "git push origin sam/replica: it leaves this computer, so look at it first. The branch has 14 commits that touch the seed data, the teardown script and the workflow that builds the replica on each pull request, and two of them rewrite history", true, Some((2, true)), false, false),
-            ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, true, false),
-            ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, false, true),
+        // Far more than any card holds, with a piece that has no place to break.
+        let huge = format!("{long}. C:\\Users\\sam\\code\\{}. {}", "acme".repeat(200), format!("{long}. ").repeat(40));
+        if wanted.split(',').any(|w| w == "toast") {
+            self.show_toast(huge.clone(), cx);
+        }
+        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, About); 8] = [
+            ("done", AgentKind::Claude, "Claude finished", long, false, None, About::Session),
+            ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, About::Session),
+            ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), About::Session),
+            ("review", AgentKind::Claude, "Claude asks to push", "git push origin sam/replica: it leaves this computer, so look at it first. The branch has 14 commits that touch the seed data, the teardown script and the workflow that builds the replica on each pull request, and two of them rewrite history", true, Some((2, true)), About::Session),
+            ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, About::Manager("SE".into())),
+            ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, About::Ticket(crate::tickets_ui::Key::Pr("acme/app".into(), 42))),
+            ("film", AgentKind::Claude, "Film ready", "The cache that lied", false, None, About::Film { id: "the-cache-that-lied".into(), on_screen: false }),
+            ("long", AgentKind::Claude, &huge, &huge, true, None, About::Session),
         ];
         let mut wanted = samples.into_iter().filter(|sample| wanted == "all" || wanted.split(',').any(|w| w == sample.0));
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some((name, agent, title, body, needs_you, approval, manager, ticket)) = wanted.nth(next) {
+        if let Some((name, agent, title, body, needs_you, approval, about)) = wanted.nth(next) {
             let popup = Popup {
                 session_id: format!("debug-{name}"),
-                ticket: ticket.then(|| crate::tickets_ui::Key::Pr("acme/app".into(), 42)),
-                manager: manager.then(|| SharedString::from("SE")),
+                about,
                 agent,
-                title: title.into(),
-                body: body.into(),
+                title: one_line(title).into(),
+                body: one_line(body).into(),
                 needs_you,
                 approval: approval.map(|(id, _)| id),
                 review: approval.is_some_and(|(_, review)| review),
@@ -506,6 +591,7 @@ impl Workspace {
                 until: Instant::now() + SHOWN_FOR,
                 snooze: true,
                 fresh: true,
+                picture: None,
             };
             self.show_popup(popup, cx);
         }
@@ -523,7 +609,7 @@ impl Workspace {
         keep_delivery();
         if let Some(digest) = delivery_mut(|d| d.digest(&rules, now, minute)) {
             let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-            self.notify(&digest.matter, None, agent, digest.title, digest.body, false, None, Some(initials.into()), false, cx);
+            self.notify(&digest.matter, About::Manager(initials.into()), agent, digest.title, digest.body, false, None, false, cx);
         }
     }
 
@@ -538,6 +624,9 @@ impl Workspace {
     }
 }
 
+/// From the top of the Mac's screen to the first window: its menu bar, and a little.
+const MENU_BAR: f32 = 42. - INSET;
+
 /// Where the notification in `place` (0 is the first) goes on a screen whose area is `area`. On
 /// the Mac they hang from the top right, below the menu bar, the first place at the top. On
 /// Windows they stand at the bottom right, above the taskbar, where Windows shows its own; the
@@ -548,15 +637,46 @@ impl Workspace {
 /// The card follows the interface's `scale`, as what it holds does (at 130 % its buttons reached
 /// past a card of the 100 % size); the room to the screen's edge and the menu bar belong to the
 /// system and stay as they are.
-/// From the top of the Mac's screen to the first window: its menu bar, and a little.
-const MENU_BAR: f32 = 42. - INSET;
-
+///
+/// It never leaves the area: on a screen smaller than the card it is as large as the screen, and a
+/// place there is no room for (`places`) is the last one.
 fn popup_bounds(area: Bounds<Pixels>, place: usize, scale: f32) -> Bounds<Pixels> {
-    let (width, height) = (WIDTH * scale, HEIGHT * scale);
-    let x = area.origin.x + area.size.width - px(width + MARGIN);
-    let step = px(place as f32 * (height + GAP * scale));
-    let y = if cfg!(windows) { area.origin.y + area.size.height - px(height + MARGIN) - step } else { area.origin.y + px(MENU_BAR) + step };
-    Bounds { origin: point(x, y), size: size(px(width), px(height)) }
+    let size = size(px(WIDTH * scale), px(HEIGHT * scale)).min(&area.size);
+    let step = (size.height + px(GAP * scale)) * place as f32;
+    let y = if cfg!(windows) { area.bottom() - size.height - px(MARGIN) - step } else { area.top() + px(MENU_BAR) + step };
+    let last = point(area.right() - size.width, area.bottom() - size.height);
+    Bounds { origin: point(last.x - px(MARGIN), y).min(&last).max(&area.origin), size }
+}
+
+/// How many notifications have room over each other in `area`, up to `MAX_SHOWN`.
+fn places(area: Bounds<Pixels>, scale: f32) -> usize {
+    let room = f32::from(area.size.height) - MARGIN - if cfg!(windows) { MARGIN } else { MENU_BAR };
+    let gap = GAP * scale;
+    (((room + gap) / (HEIGHT * scale + gap)) as usize).clamp(1, MAX_SHOWN)
+}
+
+/// The start of a text, at most `WORDS_MAX` characters, with "…" where it was cut. Only that much
+/// of it is read.
+pub(crate) fn cut_short(text: &str) -> String {
+    let text = text.trim_start();
+    match text.char_indices().nth(WORDS_MAX) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.trim_end().to_string(),
+    }
+}
+
+/// The same on one line: a card has no room for a text's own lines.
+fn one_line(text: &str) -> String {
+    cut_short(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where the message at the foot of a window `window` wide goes: from its right edge, and how wide
+/// it may be. `beside` is what stands at that edge (a panel; 0 for none). It goes beside it, or over
+/// it when too little would be left, and never past the window's border.
+pub(crate) fn toast_place(window: Pixels, beside: Pixels, scale: f32) -> (Pixels, Pixels) {
+    let (edge, most) = (px(TOAST_EDGE * scale), px(TOAST_WIDTH * scale));
+    let left = window - beside - edge * 2.;
+    if beside > px(0.) && left >= px(TOAST_LEAST * scale) { (beside + edge, left.min(most)) } else { (edge, (window - edge * 2.).min(most)) }
 }
 
 /// A notification in a window of its own, which goes by itself at the notification's time.
@@ -636,5 +756,62 @@ mod tests {
             assert_eq!(first.top(), px(MENU_BAR));
             assert!((f32::from(second.top() - first.bottom()) - GAP * 1.3).abs() < 0.01, "{first:?} {second:?}");
         }
+    }
+
+    #[test]
+    fn every_notification_is_whole_on_its_screen() {
+        // In a screen's own points: two of different density beside each other, one to the left
+        // and above, a small dense one, and one smaller than the card.
+        let areas = [(0., 0., 1706.7, 1018.7), (2048., 0., 2752., 1104.), (-1280., -1024., 1280., 984.), (0., 0., 1097., 569.), (100., 50., 300., 90.)];
+        for (x, y, width, height) in areas {
+            let area = Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) };
+            for scale in [0.9, 1., 1.15, 1.3] {
+                let shown = places(area, scale);
+                assert!((1..=MAX_SHOWN).contains(&shown));
+                let cards: Vec<_> = (0..MAX_SHOWN).map(|place| popup_bounds(area, place, scale)).collect();
+                for card in &cards {
+                    assert!(card.left() >= area.left() && card.top() >= area.top() && card.right() <= area.right() && card.bottom() <= area.bottom(), "{card:?} is not in {area:?} at {scale}");
+                }
+                for two in cards[..shown].windows(2) {
+                    assert!(!two[0].intersects(&two[1]), "{two:?} in {area:?} at {scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn as_many_notifications_as_the_screen_has_room_for() {
+        let screen = |height: f32| Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(height)) };
+        assert_eq!(places(screen(1032.), 1.), 4, "never more than the most");
+        assert_eq!(places(screen(1032.), 1.3), 4);
+        assert_eq!(places(screen(569.), 1.3), 3, "a 1080p screen at 175 %");
+        assert_eq!(places(screen(100.), 1.), 1, "one is always shown");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_a_short_one_is_kept() {
+        assert_eq!(cut_short("  The film is ready.\nPlay it.\n"), "The film is ready.\nPlay it.");
+        let edge = "é".repeat(WORDS_MAX);
+        assert_eq!(cut_short(&edge), edge);
+        let cut = cut_short(&"é".repeat(1_000_000));
+        assert_eq!((cut.chars().count(), cut.chars().last()), (WORDS_MAX + 1, Some('…')));
+        assert_eq!(cut_short(&format!("{} {}", "a".repeat(WORDS_MAX - 1), "b".repeat(9))), format!("{}…", "a".repeat(WORDS_MAX - 1)), "no space before the mark");
+        assert_eq!(one_line(" Two\n\n  lines\tand a tab "), "Two lines and a tab");
+    }
+
+    #[test]
+    fn a_message_never_leaves_the_window() {
+        for scale in [0.9, 1., 1.3] {
+            for window in [300., 900., 1440., 3000.] {
+                for beside in [0., 330., 428. * scale, 700., 2000.] {
+                    let (right, width) = toast_place(px(window), px(beside), scale);
+                    assert!(width > px(0.) && width <= px(TOAST_WIDTH * scale), "{width:?}");
+                    assert!(right >= px(TOAST_EDGE * scale) && right + width <= px(window - TOAST_EDGE * scale + 0.01), "{window} {beside} {scale}: {right:?} {width:?}");
+                }
+            }
+        }
+        // Beside the open chat panel in the smallest window; over a panel that leaves no room.
+        assert_eq!(toast_place(px(900.), px(412.), 1.), (px(428.), px(420.)));
+        assert_eq!(toast_place(px(900.), px(700.), 1.), (px(16.), px(420.)));
     }
 }

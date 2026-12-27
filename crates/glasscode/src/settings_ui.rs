@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use glasscode_core::control::{Kind, Rule};
 use glasscode_core::model::{Project, StartupMode, State};
+use glasscode_core::video::films::Length;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FontWeight, ScrollHandle, SharedString, Window,
     div, point, prelude::*, px,
@@ -95,7 +96,7 @@ const SECTIONS: [(Section, &str, &str, &[u8]); 13] = [
     (
         Section::Integrations,
         "Integrations",
-        "Linear, for your tickets on Today and the Board.",
+        "Linear, for your tickets on Today and the Board, and Show me how, for films about the work.",
         icons::PLUG,
     ),
     (
@@ -276,6 +277,13 @@ cards! {
     ProjectAgent in Projects, "": "Default agent", "The agent of a new session when none is chosen: Claude, Codex or Shell. Set in the project's file.";
 
     Linear in Integrations, "": "Linear", "Your tickets on Today and the Board: the API key, who you are, your reviewer label, and who drives sessions started from a ticket.";
+    ShowMeHow in Integrations, "Show me how": "Gemini key", "Free, from Google. Gemini then reads your films aloud. Google gets what the narrator says, and nothing else.";
+    FilmVoice in Integrations, "Show me how": "Voice", "Who reads a film; None is text and music. Gemini never reads for a project that stays on this computer.";
+    FilmNarrator in Integrations, "Show me how": "Narrator", "How the voice of a film speaks.";
+    FilmLength in Integrations, "Show me how": "Length", "Of a film: 30 seconds, 1 minute, 2 minutes, or up to 5 minutes.";
+    FilmCaptions in Integrations, "Show me how": "Captions", "What the narrator says is also in the picture. Off: it is in a subtitles file beside the film.";
+    FilmMusic in Integrations, "Show me how": "Music", "Quiet, behind the narrator of a film.";
+    FilmStoryboard in Integrations, "Show me how": "Storyboard first", "A film waits until you have seen its pictures.";
 
     FixCi in Automation, "Pull requests": "Ask the session's agent to fix failing CI", "Once per commit, when its turn is over and nobody is typing. Never for review sessions.";
     FixConflicts in Automation, "Pull requests": "Ask the session's agent to resolve merge conflicts", "When GitHub says the pull request conflicts with its base: once per new commit on either side. Conflicts come before CI.";
@@ -905,6 +913,9 @@ impl Workspace {
             self.manager_voice_keys_check(cx);
             self.manager_budget_refresh(cx);
         }
+        if section == Section::Integrations {
+            self.film_key_look(cx);
+        }
         self.github.editing = None;
         self.github_accounts_refresh(cx);
         self.tickets.picker = None;
@@ -918,6 +929,11 @@ impl Workspace {
         self.settings_repos_refresh(cx);
         self.settings_count_unsaved(cx);
         self.show_view(crate::shell::View::Settings, cx);
+    }
+
+    /// The end of the section: its last card.
+    pub(crate) fn settings_to_the_end(&self) {
+        self.settings.scroll.scroll_to_bottom();
     }
 
     /// Count the copies of unsaved text for Advanced, in the background (a folder read).
@@ -963,6 +979,11 @@ impl Workspace {
             |this: &mut Workspace, input, event: &InputEvent, cx| match event {
                 InputEvent::Changed => {
                     this.settings.query = input.read(cx).text();
+                    // The search shows cards of a section that was not opened.
+                    let shows_key = || search(&catalog(), &this.settings.query).iter().any(|c| matches!(c.card, CardId::ShowMeHow | CardId::FilmVoice));
+                    if !this.film_key.is_known() && shows_key() {
+                        this.film_key_look(cx);
+                    }
                     this.settings.scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }
@@ -1294,8 +1315,14 @@ impl Workspace {
         let mut open: Option<(Section, &'static str)> = None;
         let mut rows: Vec<Div> = Vec::new();
         let close = |out: &mut Vec<AnyElement>, rows: &mut Vec<Div>, group: Option<(Section, &'static str)>| {
-            if let (Some((_, title)), false) = (group, rows.is_empty()) {
-                out.push(group_card(title, std::mem::take(rows)));
+            match (group, rows.is_empty()) {
+                // It is a thing of its own beside Linear, so it is headed as Linear is.
+                (Some((Section::Integrations, title @ "Show me how")), false) => {
+                    rows.insert(0, row(title, crate::video_settings::ABOUT, None));
+                    out.push(group_card("", std::mem::take(rows)));
+                }
+                (Some((_, title)), false) => out.push(group_card(title, std::mem::take(rows))),
+                _ => {}
             }
         };
         for info in cards {
@@ -1545,6 +1572,14 @@ impl Workspace {
             CardId::Linear => frame().body(
                 ui::card().p(theme::sz(14.)).child(crate::tickets_ui::render_linear_section(self, cx)),
             ),
+
+            CardId::ShowMeHow => crate::video_settings::key_card(self, info.title, info.sentence, cx),
+            CardId::FilmVoice => crate::video_settings::voice_card(self, info.title, info.sentence, cx),
+            CardId::FilmNarrator => frame().control(self.film_narrators(cx)),
+            CardId::FilmLength => frame().control(self.choice(id, Length::ALL.map(|l| (l, l.label())).to_vec(), s.film_defaults.length, |s, l| s.film_defaults.length = l, cx)),
+            CardId::FilmCaptions => frame().control(self.setting_switch(id, !s.film_defaults.captions_off, |s| s.film_defaults.captions_off = !s.film_defaults.captions_off, cx)),
+            CardId::FilmMusic => frame().control(self.setting_switch(id, !s.film_defaults.music_off, |s| s.film_defaults.music_off = !s.film_defaults.music_off, cx)),
+            CardId::FilmStoryboard => frame().control(self.setting_switch(id, s.film_defaults.storyboard_first, |s| s.film_defaults.storyboard_first = !s.film_defaults.storyboard_first, cx)),
 
             CardId::FixCi => frame().control(self.setting_switch(id, !s.ci_autofix_off, |s| s.ci_autofix_off = !s.ci_autofix_off, cx)),
             CardId::FixConflicts => frame().control(self.setting_switch(id, !s.conflict_autofix_off, |s| s.conflict_autofix_off = !s.conflict_autofix_off, cx)),
@@ -2502,6 +2537,7 @@ mod tests {
     use glasscode_core::linear::LinearSettings;
     use glasscode_core::model::{Appearance, Defaults, NotifySettings, Project, TicketSettings};
     use glasscode_core::prefs::Prefs;
+    use glasscode_core::video::voice::FilmDefaults;
 
     /// Where a saved setting shows in Settings: its cards, or why it has none.
     enum Shown {
@@ -2559,7 +2595,11 @@ mod tests {
             manager,
             worktrees_moving,
             worktrees_elsewhere,
+            film_defaults,
+            film_strips_dismissed,
+            last_shown,
         } = State::default();
+        let FilmDefaults { voice, narrator, length, captions_off, music_off, storyboard_first } = film_defaults;
         let Prefs {
             editor,
             confirm_close_off,
@@ -2680,6 +2720,14 @@ mod tests {
             (
                 "State.pinned",
                 not(pinned, "the pins of the sidebar, set there"),
+            ),
+            (
+                "State.film_strips_dismissed",
+                not(film_strips_dismissed, "the films whose strip over a session the person put away, there"),
+            ),
+            (
+                "State.last_shown",
+                not(last_shown, "when each session was last on the screen, noted as the person looks at them"),
             ),
             (
                 "State.hidden_projects",
@@ -2807,6 +2855,12 @@ mod tests {
                 "AgentSettings.morning_off",
                 on(morning_off, &[CardId::Morning]),
             ),
+            ("FilmDefaults.voice", on(voice, &[CardId::FilmVoice])),
+            ("FilmDefaults.narrator", on(narrator, &[CardId::FilmNarrator])),
+            ("FilmDefaults.length", on(length, &[CardId::FilmLength])),
+            ("FilmDefaults.captions_off", on(captions_off, &[CardId::FilmCaptions])),
+            ("FilmDefaults.music_off", on(music_off, &[CardId::FilmMusic])),
+            ("FilmDefaults.storyboard_first", on(storyboard_first, &[CardId::FilmStoryboard])),
             ("LinearSettings.me", on(me, &[CardId::Linear])),
             ("LinearSettings.me_label", on(me_label, &[CardId::Linear])),
             (

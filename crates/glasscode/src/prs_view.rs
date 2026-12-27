@@ -321,7 +321,7 @@ impl Workspace {
 
     /// The session that made one of the person's pull requests: the one whose branch GitHub
     /// says it is (`pr_status`), not a review.
-    fn own_pr_session(&self, repo: &str, number: u64) -> Option<String> {
+    pub(crate) fn own_pr_session(&self, repo: &str, number: u64) -> Option<String> {
         if let Some((_, _, id)) = self.tickets.page.links.iter().find(|(r, n, _)| r.eq_ignore_ascii_case(repo) && *n == number) {
             return Some(id.clone());
         }
@@ -467,6 +467,22 @@ impl Workspace {
                 }
             }))
         });
+        // One place in every row: ▶ plays its film, and the film with a plus makes one. That needs the
+        // code here.
+        let there = self.film_id_of_pull_request(&row.repo, row.number);
+        let film = (there.is_some() || self.film_project_of(&row.repo).is_some()).then(|| {
+            let (repo, number) = (row.repo.clone(), row.number);
+            let (glyph, words) = if there.is_some() { (icons::PLAY, "Play its film") } else { (icons::FILM_ADD, "Explain with a video") };
+            ui::quiet_icon(SharedString::from(format!("{list}-film-{i}")), glyph, words)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    if let Some(film) = &there {
+                        return this.film_show(film, window, cx);
+                    }
+                    let session = this.own_pr_session(&repo, number);
+                    this.film_pull_request(&repo, number, session, window, cx);
+                }))
+        });
         div()
             .id(SharedString::from(format!("{list}-{i}")))
             .flex()
@@ -490,6 +506,7 @@ impl Workspace {
                     .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(row.detail())),
             )
             .children(action)
+            .child(div().flex().flex_none().w(theme::sz(ui::COMPACT)).children(film))
             .into_any_element()
     }
 }

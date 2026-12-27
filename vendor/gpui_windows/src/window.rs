@@ -552,16 +552,26 @@ impl WindowsWindow {
             draw_coordinator,
             parent_hwnd,
         };
+        // Glasscode: a window is made on its display, whole, and only then put in its place there.
+        // `CW_USEDEFAULT` is the monitor the program was started from. When that one has another DPI,
+        // `SetWindowPlacement` below moves the window over to `display`, and `WM_DPICHANGED` scales
+        // the size it has just been given.
+        let made_at = display.physical_bounds();
+        let made_size = params
+            .bounds
+            .to_device_pixels(display.scale_factor())
+            .size
+            .min(&made_at.size);
         let creation_result = unsafe {
             CreateWindowExW(
                 dwexstyle,
                 WINDOW_CLASS_NAME,
                 &window_name,
                 dwstyle,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
+                made_at.origin.x.0,
+                made_at.origin.y.0,
+                made_size.width.0,
+                made_size.height.0,
                 parent_hwnd,
                 None,
                 Some(hinstance.into()),
@@ -1602,6 +1612,8 @@ fn retrieve_window_placement(
     // monitor Windows picked by default, which can have a different DPI than `display`
     // and would otherwise throw off the physical position (e.g. leaving the window
     // partially off-screen when moved to a monitor with a different scale factor).
+    // Glasscode: `WindowsWindow::new` makes the window on `display` now, for the size's sake; the
+    // display's own scale factor is still the one that `bounds` is in.
     let bounds = bounds.to_device_pixels(display.scale_factor());
     placement.rcNormalPosition = calculate_window_rect(bounds, border_offset);
     Ok(placement)

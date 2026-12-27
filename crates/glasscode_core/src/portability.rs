@@ -361,13 +361,7 @@ fn write(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
 }
 
 fn run_tar(args: &[&str]) -> anyhow::Result<()> {
-    // Windows: its own tar.exe, by its place. Another `tar` first on the PATH (the one of Git's
-    // shell) reads `C:` in a path as the name of a computer.
-    #[cfg(windows)]
-    let tar = std::env::var_os("SystemRoot").map(|root| std::path::PathBuf::from(root).join("System32").join("tar.exe")).filter(|tar| tar.is_file()).unwrap_or_else(|| "tar".into());
-    #[cfg(not(windows))]
-    let tar = "tar";
-    let output = crate::sys::command(tar).args(args).output().context("could not run tar")?;
+    let output = crate::sys::command(crate::sys::tar()).args(args).output().context("could not run tar")?;
     if !output.status.success() {
         bail!("tar: {}", String::from_utf8_lossy(&output.stderr).trim());
     }
@@ -999,7 +993,7 @@ fn codex_homes() -> Vec<PathBuf> {
 }
 
 /// The keys Glasscode keeps in the system's keychain, by service.
-const KEYCHAIN: [&str; 2] = ["Glasscode Linear", "glasscode-manager-voice"];
+const KEYCHAIN: [&str; 3] = ["Glasscode Linear", crate::video::voice::KEYCHAIN_SERVICE, "glasscode-manager-voice"];
 
 /// Everything Glasscode made on this computer, and what uninstall would do with each.
 pub fn uninstall_plan() -> Vec<Made> {
@@ -1043,6 +1037,7 @@ pub fn uninstall_plan() -> Vec<Made> {
 fn keychain_account(service: &str) -> &'static str {
     match service {
         "Glasscode Linear" => crate::linear::KEYCHAIN_ACCOUNT,
+        crate::video::voice::KEYCHAIN_SERVICE => crate::video::voice::KEYCHAIN_ACCOUNT,
         _ => crate::manager::voice::KEYCHAIN_ACCOUNT,
     }
 }
@@ -1408,8 +1403,13 @@ mod tests {
         let bad = vec![Made { path: outside.path().to_path_buf(), what: "x".into(), blocks: None, removed: true, kind: MadeKind::Folder }, Made { path: outside.path().join("config.toml"), what: "x".into(), blocks: None, removed: true, kind: MadeKind::CodexTrust }];
         assert_eq!(uninstall(&bad, false).unwrap(), 0);
         assert!(outside.path().exists());
-        // The folder, and the two keys (a test never reaches the keychain itself).
-        assert_eq!(uninstall(&plan, false).unwrap(), 3);
+        // Each key by its service: the Gemini key too.
+        for service in ["Glasscode Linear", "Glasscode Gemini", "glasscode-manager-voice"] {
+            assert!(plan.iter().any(|m| m.removed && m.path == Path::new(&format!("{}: {service}", crate::keychain::NAME))), "{service}");
+        }
+        assert_eq!(keychain_account("Glasscode Gemini"), crate::video::voice::KEYCHAIN_ACCOUNT);
+        // The folder, and the three keys (a test never reaches the keychain itself).
+        assert_eq!(uninstall(&plan, false).unwrap(), 4);
         assert!(!paths::root().exists());
     }
 

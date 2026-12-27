@@ -41,6 +41,7 @@ fn a_claude_session_has_a_settings_file_and_starts_without_cmd() {
         model: None,
         mode: None,
         review: None,
+        film: None,
         created_at: 0,
     };
     let launch = agents::launch(&session, None, &env);

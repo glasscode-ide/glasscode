@@ -19,6 +19,8 @@ pub enum View {
     Board,
     /// The person's open pull requests and the ones that ask for their review.
     PullRequests,
+    /// The films on this computer (Show me how).
+    Films,
     Usage,
     /// Settings; its Appearance section is the Themes page.
     Settings,
@@ -26,12 +28,14 @@ pub enum View {
     FirstRun,
 }
 
-/// A tab of the centre: a session of the worktree on screen, or a file (`file_view.rs`). The
-/// session view draws them.
+/// A tab of the centre: a session of the worktree on screen, a file (`file_view.rs`), or Show me
+/// how for a worktree (`video_tab.rs`). The session view draws them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CenterTab {
     Session(String),
     File(std::path::PathBuf),
+    /// By the worktree it is of.
+    Video(std::path::PathBuf),
 }
 
 /// A popover over the status bar (`status_bar.rs` draws them).
@@ -178,11 +182,12 @@ pub const CARD_RADIUS: f32 = 16.;
 const RAIL_BUTTON: f32 = 40.;
 const RAIL_GAP: f32 = 6.;
 /// The views of the rail, from its top. Settings is apart, at its end.
-const RAIL_VIEWS: [(View, &[u8], &str); 5] = [
+const RAIL_VIEWS: [(View, &[u8], &str); 6] = [
     (View::Sessions, crate::icons::SESSIONS, "Sessions"),
     (View::Today, crate::icons::TODAY, "Today"),
     (View::Board, crate::icons::TICKETS, "Board"),
     (View::PullRequests, crate::icons::PULL_REQUEST, "Pull requests"),
+    (View::Films, crate::icons::FILM, "Films"),
     (View::Usage, crate::icons::USAGE, "Usage"),
 ];
 
@@ -267,6 +272,7 @@ impl Workspace {
         }
         let (from, to) = (self.place(), Place { view, session: self.state.active_session.clone().filter(|_| view == View::Sessions) });
         record(&mut self.history, from, &to);
+        self.films_view_changes(view);
         self.view = view;
     }
 
@@ -286,6 +292,7 @@ impl Workspace {
             View::Today => self.show_today(cx),
             View::Board => self.show_tickets(cx),
             View::PullRequests => self.show_prs(cx),
+            View::Films => self.show_films(cx),
             View::Sessions => {
                 self.center = crate::center::Center::Session;
                 self.show_sessions(window, cx);
@@ -450,13 +457,14 @@ impl Workspace {
         let toast_bottom = if bubble.is_some() && !self.mchat.overlay { 96. } else { 40. };
         // On Today the manager's box is at the foot of the right panel: a toast goes beside the
         // panel, not on the box.
-        let toast_right = if bubble.is_some() && self.mchat.overlay {
-            theme::sz(428.)
+        let beside = if bubble.is_some() && self.mchat.overlay {
+            theme::sz(412.)
         } else if self.assistant_docked() {
-            px(self.right_width()) + theme::sz(16.)
+            px(self.right_width())
         } else {
-            theme::sz(16.)
+            px(0.)
         };
+        let (toast_right, toast_width) = crate::notify_ui::toast_place(window.viewport_size().width, beside, theme::scale());
         // The card: all but the rail. The title bar and the status bar round its corners.
         let card = div()
             .flex()
@@ -505,14 +513,14 @@ impl Workspace {
             .when_some(self.render_row_menu(cx), |d, menu| d.child(menu))
             .when_some(modal, |d, modal| d.child(modal))
             .when_some(self.render_palette(cx), |d, palette| d.child(palette))
-            .when_some(self.toast.as_ref().map(|t| t.0.clone()), |d, message| {
+            .when_some(self.toast.as_ref().map(|t| crate::notify_ui::cut_short(&t.0)), |d, message| {
                 d.child(
                     deferred(
                         div()
                             .absolute()
                             .bottom(theme::sz(toast_bottom))
                             .right(toast_right)
-                            .max_w(theme::sz(460.))
+                            .max_w(toast_width)
                             .px_4()
                             .py_3()
                             .rounded_lg()
@@ -521,7 +529,7 @@ impl Workspace {
                             .bg(theme::selected())
                             .text_color(theme::text())
                             .shadow_lg()
-                            .child(message),
+                            .child(div().overflow_hidden().text_ellipsis().line_clamp(crate::notify_ui::TOAST_LINES).child(message)),
                     )
                     .with_priority(3),
                 )
@@ -541,6 +549,7 @@ impl Workspace {
             View::Today => self.render_today(window, cx),
             View::Board => self.render_tickets(window, cx),
             View::PullRequests => self.render_prs(window, cx),
+            View::Films => self.render_films(window, cx),
             View::Usage => self.render_usage(window, cx),
             View::Settings => self.render_settings(window, cx),
             View::FirstRun => self.render_first_run(window, cx),
@@ -636,7 +645,7 @@ impl Workspace {
         let view = self.view;
         // Today: what is due or late, what waits for the person's OK, and what the manager holds
         // for them (a message to allow, a follow-up to look at again); Board: review requests.
-        let counts = [0, self.today_view().due + self.control.approvals.len() + self.manager_waits().len(), self.tickets.reviews.len(), self.prs_count(), 0];
+        let counts = [0, self.today_view().due + self.control.approvals.len() + self.manager_waits().len(), self.tickets.reviews.len(), self.prs_count(), 0, 0];
         let at = RAIL_VIEWS.iter().position(|(v, _, _)| *v == view);
         let step = theme::sz(RAIL_BUTTON + RAIL_GAP);
         let views = div()
@@ -785,6 +794,7 @@ impl Workspace {
             _ if self.view == View::Today => ("Today".to_string(), String::new()),
             _ if self.view == View::FirstRun => ("Set up Glasscode".to_string(), String::new()),
             _ if self.view == View::PullRequests => ("Pull requests".to_string(), "GitHub".to_string()),
+            _ if self.view == View::Films => ("Films".to_string(), String::new()),
             _ if self.view == View::Board => (
                 "Board".to_string(),
                 {

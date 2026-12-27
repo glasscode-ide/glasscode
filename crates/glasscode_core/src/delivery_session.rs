@@ -18,7 +18,8 @@
 //!   reacting to one event type one message).
 //! - **One at a time**: while one is in flight, the session's next waits.
 //! - **Never on a permission prompt** (land-m3): right before the Enter the app checks again that
-//!   no prompt is showing and that the box holds exactly the typed text ([`may_press_enter`]).
+//!   no prompt is showing and that the box holds the typed text and nothing else
+//!   ([`may_press_enter`]).
 //! - **A receipt** (ops-19): each delivery carries a short marker in its last line. The session's
 //!   `UserPromptSubmit` hook event with that marker is the receipt ([`probe`]). A message typed
 //!   while Claude works fires no such event: its transcript's queue holds it at once, and that is
@@ -201,22 +202,37 @@ pub fn ready(inputs: &Inputs, while_working: bool) -> Result<(), Wait> {
 }
 
 /// Whether the Enter may be pressed after the paste (land-m3): no prompt came up meanwhile, and
-/// the box holds exactly what was typed. White space does not count, also inside a word: a box
-/// read from the screen joins its wrapped lines with spaces, wherever they wrapped. An empty box
-/// (`Some("")`) does not hold it. `box_text` None: the agent shows no box Glasscode can read
-/// (Codex), which counts as holding it when nothing is asking.
+/// the box holds what was typed ([`holds`]). `box_text` None: the agent shows no box Glasscode can
+/// read (Codex), which counts as holding it when nothing is asking.
 pub fn may_press_enter(box_text: Option<&str>, asking: bool, typed: &str) -> bool {
     if asking {
         return false;
     }
     match box_text {
-        Some(text) => squeezed(text) == squeezed(typed),
+        Some(text) => holds(text, typed),
         None => true,
     }
 }
 
+/// Whether Claude's box holds what was typed and nothing else: its words, or the one line Claude
+/// shows for a longer paste, with as many line breaks as were typed. White space does not count,
+/// also inside a word: a box read from the screen joins its wrapped lines with spaces, wherever
+/// they wrapped. An empty box does not hold it.
+pub fn holds(in_box: &str, typed: &str) -> bool {
+    let in_box = squeezed(in_box);
+    in_box == squeezed(typed) || folded(&in_box) == Some(typed.matches('\n').count())
+}
+
+/// The line breaks of a paste that Claude shows as "[Pasted text #1 +4 lines]" (here without its
+/// white space).
+fn folded(in_box: &str) -> Option<usize> {
+    let (number, lines) = in_box.strip_prefix("[Pastedtext#")?.strip_suffix("lines]")?.split_once('+')?;
+    number.parse::<usize>().ok()?;
+    lines.parse().ok()
+}
+
 /// The text without any white space.
-pub fn squeezed(text: &str) -> String {
+fn squeezed(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace()).collect()
 }
 
@@ -670,6 +686,22 @@ mod tests {
         assert!(may_press_enter(Some(&wrapped), false, &typed));
         assert!(may_press_enter(None, false, &typed));
         assert_eq!(Delivery { note: None, ..d.clone() }.typed(), format!("fix the lint {}", d.marker()));
+    }
+
+    /// Claude shows a paste of more than a few lines as one line, with how many line breaks it has.
+    #[test]
+    fn a_paste_that_claude_folds_is_in_its_box() {
+        let d = Delivery { note: Some("(Sent by Glasscode because You asked it to.)".into()), ..delivery("s1", "Not rendered, the person asks: end on the clock\n\nChange it as they ask.") };
+        let typed = d.typed();
+        assert_eq!(typed.matches('\n').count(), 4);
+        assert!(may_press_enter(Some("[Pasted text #1 +4 lines]"), false, &typed));
+        assert!(may_press_enter(Some("[Pasted text #12 +4 li nes]"), false, &typed), "wrapped by the screen");
+        assert!(!may_press_enter(Some("[Pasted text #1 +4 lines]"), true, &typed), "a question came up");
+        // Another paste, or more than this one.
+        assert!(!may_press_enter(Some("[Pasted text #1 +7 lines]"), false, &typed));
+        assert!(!may_press_enter(Some("[Pasted text #1 +4 lines] and what they typed"), false, &typed));
+        assert!(!may_press_enter(Some("what they typed [Pasted text #1 +4 lines]"), false, &typed));
+        assert!(!may_press_enter(Some("[Pasted text #1 +4 lines][Pasted text #2 +4 lines]"), false, &typed));
     }
 
     #[test]

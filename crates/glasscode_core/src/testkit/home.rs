@@ -406,6 +406,7 @@ pub fn build_into(top: &Path, glasscode: &Path, spec: &HomeSpec) -> Built {
                 initial_prompt: None,
                 team_task: None,
                 review: None,
+                film: None,
                 model: None,
                 mode: None,
                 created_at: spec.start_ms / 1000,

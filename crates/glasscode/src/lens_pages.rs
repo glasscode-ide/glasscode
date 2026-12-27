@@ -101,6 +101,7 @@ impl Workspace {
                 None => "tickets".into(),
             },
             View::PullRequests => "pull-requests".into(),
+            View::Films => "films".into(),
             View::Usage => "usage".into(),
             View::Settings => "settings".into(),
             View::Today | View::FirstRun => "today".into(),
@@ -120,6 +121,7 @@ impl Workspace {
             "today" => self.lens_today(),
             "tickets" | "board" => self.lens_tickets(),
             "pull-requests" => self.lens_prs(),
+            "films" => Page::new("films", "films", "Films").eyebrow("Glasscode").body(&format!("Films are watched on the {}.", crate::platform::computer())),
             "usage" => self.lens_usage(),
             "settings" => Page::new("settings", "settings", "Settings").eyebrow("Glasscode").body("Settings are changed on the Mac."),
             "sessions" | "" => self.lens_sessions(),
@@ -367,7 +369,7 @@ impl Workspace {
         } else {
             let word = match place {
                 "board" => "tickets".to_string(),
-                "today" | "tickets" | "pull-requests" | "usage" | "sessions" | "settings" => place.to_string(),
+                "today" | "tickets" | "pull-requests" | "films" | "usage" | "sessions" | "settings" => place.to_string(),
                 said => self.voice_session_for(said)?,
             };
             if word == "tickets" {

@@ -35,6 +35,21 @@ impl FileLock {
         }
         Ok(FileLock(file))
     }
+
+    /// The lock when nobody holds it, without waiting: for one who has more to look at meanwhile.
+    pub fn try_take(path: &Path) -> anyhow::Result<Option<FileLock>> {
+        use std::os::fd::AsRawFd;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(FileLock(file)));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.kind() == std::io::ErrorKind::WouldBlock { Ok(None) } else { Err(anyhow::anyhow!("could not lock {}: {error}", path.display())) }
+    }
 }
 
 impl Drop for FileLock {
@@ -210,6 +225,11 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// The `tar` that unpacks what Glasscode fetched or exported.
+pub fn tar() -> std::path::PathBuf {
+    "tar".into()
+}
+
 /// The person's own shell (zsh, the macOS default, when `SHELL` is not set), as a login shell
 /// so that it reads their profile.
 pub fn default_shell() -> super::Shell {
@@ -364,6 +384,99 @@ pub(crate) fn sound_command(sound: super::Sound) -> std::process::Command {
     afplay
 }
 
+// ----- a file of a folder that others write ------------------------------------------------------
+
+/// Open the file `below` the folder `root` to read it. No link is followed on the way down from
+/// `root`, and the file has no second name: whoever writes below `root` cannot make it another
+/// file, not even while this looks.
+pub fn open_inside(root: &Path, below: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd as _;
+    let (folder, name) = folder_inside(root, below)?;
+    // The names are counted before the file is opened: a second name can be taken away at any moment,
+    // and the open file would then be one with a single name. What is opened is the file that was
+    // counted, or it is refused.
+    // SAFETY: the folder is open, the name ends in a nul, and `about` is a struct of ours to fill.
+    let counted = stat_of(|about| unsafe { libc::fstatat(folder.as_raw_fd(), name.as_ptr(), about, libc::AT_SYMLINK_NOFOLLOW) })?;
+    // Without O_NONBLOCK, opening a pipe that was planted there would wait for ever.
+    let file: std::fs::File = open_at(&folder, &name, libc::O_RDONLY | libc::O_NONBLOCK).map_err(|error| in_words(error, &root.join(below)))?.into();
+    // SAFETY: the file is open, and `about` as above.
+    let opened = stat_of(|about| unsafe { libc::fstat(file.as_raw_fd(), about) })?;
+    let same = (counted.st_dev, counted.st_ino) == (opened.st_dev, opened.st_ino);
+    let own = opened.st_mode & libc::S_IFMT == libc::S_IFREG && counted.st_nlink == 1 && opened.st_nlink == 1;
+    if same && own { Ok(file) } else { Err(super::not_its_own(&root.join(below))) }
+}
+
+/// What one of the `stat` calls, given a place for its answer, says of a file.
+fn stat_of(call: impl FnOnce(*mut libc::stat) -> libc::c_int) -> std::io::Result<libc::stat> {
+    let mut about = std::mem::MaybeUninit::<libc::stat>::uninit();
+    if call(about.as_mut_ptr()) != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the call succeeded, so it has filled the struct.
+    Ok(unsafe { about.assume_init() })
+}
+
+/// Write the file `below` the folder `root` whole, in a folder that is there. No link is followed on
+/// the way; one that has the file's name, and a file with a second name, is replaced and what it
+/// leads to stays as it is.
+pub fn write_inside(root: &Path, below: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    use std::os::fd::AsRawFd as _;
+    let (folder, name) = folder_inside(root, below)?;
+    let mut number = [0; 8];
+    super::random_bytes(&mut number);
+    let part = std::ffi::CString::new(format!("{:016x}.part", u64::from_ne_bytes(number)))?;
+    let write = || {
+        let mut file: std::fs::File = open_at(&folder, &part, libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL)?.into();
+        file.write_all(bytes)?;
+        // SAFETY: the folder is open and both names end in a nul; a rename follows no link.
+        if unsafe { libc::renameat(folder.as_raw_fd(), part.as_ptr(), folder.as_raw_fd(), name.as_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    write().inspect_err(|_| {
+        // SAFETY: as above.
+        unsafe { libc::unlinkat(folder.as_raw_fd(), part.as_ptr(), 0) };
+    })
+}
+
+/// The folder the file `below` `root` is in, opened one name at a time so that no link is followed,
+/// and the file's own name. `root` itself may be reached through a link, which is the person's.
+fn folder_inside(root: &Path, below: &Path) -> std::io::Result<(std::os::fd::OwnedFd, std::ffi::CString)> {
+    use std::os::unix::ffi::OsStrExt as _;
+    use std::path::Component;
+    let mut folder: std::os::fd::OwnedFd = std::fs::File::open(root)?.into();
+    let mut names = below.components().peekable();
+    while let Some(Component::Normal(name)) = names.next() {
+        let name = std::ffi::CString::new(name.as_bytes())?;
+        if names.peek().is_none() {
+            return Ok((folder, name));
+        }
+        folder = open_at(&folder, &name, libc::O_RDONLY | libc::O_DIRECTORY).map_err(|error| in_words(error, &root.join(below)))?;
+    }
+    Err(super::not_its_own(&root.join(below)))
+}
+
+/// Open the entry `name` of an open folder, never through a link. A new file is the person's to
+/// write and everyone's to read, as the system's own `umask` allows.
+fn open_at(folder: &std::os::fd::OwnedFd, name: &std::ffi::CStr, flags: libc::c_int) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _};
+    let mode: libc::c_uint = 0o644;
+    // SAFETY: the folder is open and the name ends in a nul. The mode is an int in the C call.
+    let opened = unsafe { libc::openat(folder.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode) };
+    if opened < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: openat gave this descriptor to us alone.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(opened) })
+}
+
+/// What O_NOFOLLOW says of a link (ELOOP; for a folder, Linux says ENOTDIR), in words.
+fn in_words(error: std::io::Error, path: &Path) -> std::io::Error {
+    if matches!(error.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) { super::not_its_own(path) } else { error }
+}
+
 // ----- agent browser (S17) ---------------------------------------------------------------------
 
 /// Start `command` in the background, with none of Glasscode's standard streams. A program on
@@ -373,10 +486,68 @@ pub fn spawn_detached(command: &mut std::process::Command) -> std::io::Result<u3
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn().map(|child| child.id())
 }
 
+// ----- a program and what it starts --------------------------------------------------------------
+
+/// All that one program starts ([`start_family`]), to be ended together: a process group, which
+/// also has a program whose own parent has ended, where the process list no longer says whose it is.
+pub struct Family(u32);
+
+/// Start `command`, with all that it will start in one [`Family`]: it leads a group of its own, so
+/// its id is the group's.
+pub fn start_family(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, Family)> {
+    use std::os::unix::process::CommandExt as _;
+    let child = command.process_group(0).spawn()?;
+    let group = child.id();
+    Ok((child, Family(group)))
+}
+
+impl Family {
+    /// End every program in it, at once. Only while the first one has not been waited for: from
+    /// then on the group's number may be another's.
+    pub fn end(&self) -> std::io::Result<()> {
+        // killpg(0) reaches the group of Glasscode, and 1 is the system's.
+        let Some(group) = libc::pid_t::try_from(self.0).ok().filter(|&group| group > 1) else { return Ok(()) };
+        // SAFETY: killpg only sends the signal, to the group `group` (above 1), made by `start_family`.
+        if unsafe { libc::killpg(group, libc::SIGKILL) } == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        // None is left. macOS says EPERM of a group whose programs have all ended.
+        if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::EPERM)) { Ok(()) } else { Err(error) }
+    }
+}
+
 /// `std::fs::remove_dir_all`: Unix removes the files of a program at once, also while it has them
 /// open.
 pub fn remove_dir_all(dir: &Path) -> std::io::Result<()> {
     std::fs::remove_dir_all(dir)
+}
+
+// ----- Ctrl-C ----------------------------------------------------------------------------------
+
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the first Ctrl-C at the terminal is only noted, for [`interrupted`]; the second one
+/// ends this program, as the first does without this.
+pub fn note_interrupt() {
+    extern "C" fn note(_signal: libc::c_int) {
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::SeqCst);
+        // SAFETY: a signal handler may call signal; the next Ctrl-C ends the program.
+        unsafe { libc::signal(libc::SIGINT, libc::SIG_DFL) };
+    }
+    let note: extern "C" fn(libc::c_int) = note;
+    // SAFETY: the handler only sets a flag and calls signal, both allowed in one. A program that
+    // was started to ignore Ctrl-C (`nohup`, a script's `&`) goes on ignoring it.
+    unsafe {
+        if libc::signal(libc::SIGINT, note as libc::sighandler_t) == libc::SIG_IGN {
+            libc::signal(libc::SIGINT, libc::SIG_IGN);
+        }
+    }
+}
+
+/// Whether Ctrl-C was pressed since [`note_interrupt`].
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 // ----- resources and ports (U08) ---------------------------------------------------------------

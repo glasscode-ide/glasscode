@@ -17,9 +17,22 @@ pub(crate) fn http(
     headers: &[(&str, String)],
     body: Option<Vec<u8>>,
 ) -> anyhow::Result<(u16, Vec<u8>)> {
+    request(crate::sys::command(crate::sys::CURL), method, url, headers, body)
+}
+
+/// [`http`] without the person's own curl settings (`~/.curlrc`): a `location` line in them makes
+/// curl follow a redirect, and it takes a header like `x-goog-api-key` along to wherever that leads.
+/// The proxy of the environment still counts.
+pub(crate) fn http_without_settings(method: &str, url: &str, headers: &[(&str, String)], body: Option<Vec<u8>>) -> anyhow::Result<(u16, Vec<u8>)> {
+    let mut curl = crate::sys::command(crate::sys::CURL);
+    // It counts only as the first argument.
+    curl.arg("-q");
+    request(curl, method, url, headers, body)
+}
+
+fn request(mut cmd: std::process::Command, method: &str, url: &str, headers: &[(&str, String)], body: Option<Vec<u8>>) -> anyhow::Result<(u16, Vec<u8>)> {
     let _ = paths::ensure_dirs();
     let mut body_file = None;
-    let mut cmd = crate::sys::command(crate::sys::CURL);
     cmd.args(["-sS", "--max-time", "90", "-X", method, "-H", "@-", "-w", "\n%{http_code}"]);
     if let Some(bytes) = body {
         let file = tempfile::Builder::new()

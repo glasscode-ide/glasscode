@@ -897,6 +897,7 @@ impl Workspace {
             let label = match about.strip_prefix("About: ").unwrap_or(&about) {
                 "tickets" => "the Board",
                 "pull-requests" => "Pull requests",
+                "films" => "Films",
                 "usage" => "Usage",
                 "settings" => "Settings",
                 other => other,

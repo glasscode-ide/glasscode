@@ -274,7 +274,7 @@ pub const SECRET: &str = "[secret]";
 /// The text with its secrets replaced by [`SECRET`]: tokens by their known prefixes (GitHub,
 /// Anthropic, OpenAI, Slack, AWS, Linear, GitLab, npm, Google, Hugging Face), JSON web tokens,
 /// private key blocks, `Bearer` tokens, the password of a URL, and the value of an assignment whose
-/// name says it is a secret (`API_KEY=…`, `password: …`).
+/// name says it is a secret (`API_KEY=…`, `password: …`, `"password": "…"`, `password: string = "…"`).
 pub fn scrub(text: &str) -> String {
     replace(text, &secrets(text))
 }
@@ -340,11 +340,202 @@ fn token_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '-')
 }
 
-/// The secrets of `text`, sorted and apart.
+/// Names that hold one of those words and say how many tokens there are, or of what kind.
+const ORDINARY_NAMES: &[&str] = &["TOKENIZER", "TOKEN_TYPE", "TOKENTYPE", "TOKEN_COUNT", "TOKENCOUNT"];
+/// Words of a name that ends in `tokens` and counts them: `max_new_tokens`, `maxOutputTokens`. Any
+/// other tokens may be secrets.
+const COUNTED: &[&str] = &["MAX", "MIN", "TOTAL", "NUM", "INPUT", "OUTPUT", "PROMPT", "COMPLETION", "CACHED", "REASONING"];
+
+/// What the names say that end at one place: in `a-b-password=…`, that is `a-b-password`,
+/// `b-password` and `password`. They are read once, together: each word of a long chain begins one.
+struct Names {
+    end: usize,
+    /// Where the last part begins that names a secret, of the parts between `-` before the last one.
+    secret: Option<usize>,
+    /// Where the last part begins that has a word which counts, when the names end in `tokens`.
+    counted: Option<usize>,
+    /// Whether the last part names a secret, and whether it does without the `tokens` that are counted.
+    last: bool,
+    uncounted: bool,
+}
+
+impl Names {
+    /// The names of `text` that end at `end`; the longest begins at `from`.
+    fn read(text: &str, from: usize, end: usize) -> Names {
+        const TOKENS: &str = "TOKENS";
+        let says = |name: &str| SECRET_NAMES.iter().any(|word| name.contains(word));
+        // No name of either list has a `-`, so each part speaks for itself. What is left of one may
+        // still say so: `tokenizer_password`.
+        let secret = |part: &str| {
+            let capitals = part.to_ascii_uppercase();
+            says(&capitals) && says(&ORDINARY_NAMES.iter().fold(capitals, |name, ordinary| name.replace(ordinary, "")))
+        };
+        let counts = |part: &str| words_of(part).any(|word| COUNTED.contains(&word.to_ascii_uppercase().as_str()));
+        let mut names = Names { end, secret: None, counted: None, last: false, uncounted: false };
+        let mut parts = text[from..end].split('-').scan(from, |next, part| {
+            let at = *next;
+            *next += part.len() + 1;
+            Some((at, part))
+        });
+        let Some((mut at, mut part)) = parts.next() else { return names };
+        for (next, following) in parts {
+            if secret(part) {
+                names.secret = Some(at);
+            }
+            if counts(part) {
+                names.counted = Some(at);
+            }
+            (at, part) = (next, following);
+        }
+        names.last = secret(part);
+        match part.len().checked_sub(TOKENS.len()).filter(|&cut| part[cut..].eq_ignore_ascii_case(TOKENS)) {
+            Some(cut) => {
+                names.uncounted = secret(&part[..cut]);
+                if counts(&part[..cut]) {
+                    names.counted = Some(at);
+                }
+            }
+            None => names.counted = None,
+        }
+        names
+    }
+
+    /// Whether the one that begins at `from` says that its value is a secret.
+    fn say_secret(&self, from: usize) -> bool {
+        self.secret.is_some_and(|at| at >= from) || if self.counted.is_some_and(|at| at >= from) { self.uncounted } else { self.last }
+    }
+}
+
+/// The words of a name, parted by `_`, by `-` or by a capital after a small letter.
+fn words_of(name: &str) -> impl Iterator<Item = &str> {
+    name.split(['_', '-']).flat_map(|part| {
+        let bytes = part.as_bytes();
+        let starts = (1..bytes.len()).filter(|&at| bytes[at - 1].is_ascii_lowercase() && bytes[at].is_ascii_uppercase());
+        let mut from = 0;
+        starts.chain([part.len()]).map(move |to| &part[std::mem::replace(&mut from, to)..to]).collect::<Vec<_>>()
+    })
+}
+
+/// Where something comes next in a text, asked for one place after another: what was found from an
+/// earlier place holds until it is passed. So a long rest that many words have in common is read
+/// once, and not once for each of them.
+struct Ahead<'a> {
+    text: &'a str,
+    next: fn(&str) -> Option<usize>,
+    found: Option<usize>,
+}
+
+impl<'a> Ahead<'a> {
+    fn new(text: &'a str, next: fn(&str) -> Option<usize>) -> Ahead<'a> {
+        Ahead { text, next, found: None }
+    }
+
+    /// The first at or after `from`, which is never before the one asked for last; the end of the text
+    /// when there is none.
+    fn of(&mut self, from: usize) -> usize {
+        match self.found.filter(|&found| found >= from) {
+            Some(found) => found,
+            None => *self.found.insert((self.next)(&self.text[from..]).map_or(self.text.len(), |at| from + at)),
+        }
+    }
+}
+
+/// The value at `from` when it stands in quotes, and is not replaced yet. A quote that is escaped is a
+/// part of it. The next value in such quotes begins with one that is not, so no two of them read the
+/// same text.
+fn quoted_at(text: &str, from: usize) -> Option<Range<usize>> {
+    let quote = ["\"", "'", "\\\""].into_iter().find(|quote| text[from..].starts_with(quote))?;
+    let from = from + quote.len();
+    let mut slashes = 0;
+    let end = text[from..].bytes().position(|byte| {
+        // In a text that is itself quoted, each backslash of the value is two, and its quotes have one
+        // more: `\"` ends it, and `\\\"` does not.
+        let ends = quote.ends_with(char::from(byte)) && if quote.len() == 1 { slashes % 2 == 0 } else { slashes % 4 == 1 };
+        slashes = if byte == b'\\' { slashes + 1 } else { 0 };
+        ends
+    });
+    let end = end.map_or(text.len(), |length| from + length + 1 - quote.len());
+    (from < end && &text[from..end] != SECRET).then_some(from..end)
+}
+
+/// The brackets that close what a value is in.
+const CLOSING: [char; 3] = ['}', ']', ')'];
+
+/// Whether a value goes on after a bracket in it, from what follows: a password does, and what closes
+/// a call or an object is followed by nothing, or by a sign (`).then(`, `}</script>`).
+fn goes_on(after: &str) -> bool {
+    after.trim_start_matches(CLOSING).trim_start_matches(['@', '#', '$', '%', '^', '~', '!']).starts_with(|c: char| c.is_alphanumeric() || c == '_')
+}
+
+/// The values without quotes, up to a space.
+struct Bare<'a> {
+    text: &'a str,
+    end: Ahead<'a>,
+    closing: Ahead<'a>,
+    /// Where the last value ended, and where it did without the brackets at its end.
+    trimmed: (usize, usize),
+}
+
+impl<'a> Bare<'a> {
+    fn new(text: &'a str) -> Bare<'a> {
+        let end = Ahead::new(text, |rest| rest.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';')));
+        Bare { text, end, closing: Ahead::new(text, |rest| rest.find(CLOSING)), trimmed: (0, 0) }
+    }
+
+    /// The value at `from`, when it is long enough to be a secret, is not replaced yet, and is no number
+    /// and no `true`, `false` or `null`. A bracket at its end closes what it is in
+    /// (`{"reset": false}`); one in the middle of it can be a part of a password, which is never
+    /// replaced by halves, and never left because its first half is a number.
+    fn at(&mut self, from: usize) -> Option<Range<usize>> {
+        let end = self.end.of(from);
+        if self.trimmed.0 != end {
+            self.trimmed = (end, self.text[..end].trim_end_matches(CLOSING).len());
+        }
+        let value = from..self.trimmed.1.max(from);
+        if self.text[from..end].starts_with(SECRET) && value.len() <= SECRET.len() {
+            return None;
+        }
+        let (first, after) = self.text[from..end].split_at(self.closing.of(from).min(end) - from);
+        // Such a first part belongs to one value only, so what follows it is read once.
+        if (matches!(first, "true" | "false" | "null") || !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit())) && !goes_on(after) {
+            return None;
+        }
+        (value.len() >= 6).then_some(value)
+    }
+}
+
+/// The longest text that is taken for a type.
+const TYPE: usize = 60;
+
+/// Whether what stands between a `:` and a `=` can be a type: `string`, `&'static str`,
+/// `Option<String>`, `string | null`.
+fn names_a_type(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text.len() <= TYPE && text.chars().all(|c| c.is_ascii_alphanumeric() || " _<>[]|&'.,?:*".contains(c))
+}
+
+/// What a declaration gives its name, from what follows the `:` (`type = value`). Only as much is
+/// looked at as a type can take, and a space after it: a line can be long, with a name like this in
+/// each of its fields.
+fn declared(text: &str) -> Option<&str> {
+    let text = text.trim_start_matches([' ', '\t']);
+    let at = text.bytes().take(TYPE + 2).position(|b| matches!(b, b'=' | b'\n'))?;
+    let given = text[at..].strip_prefix('=')?;
+    names_a_type(&text[..at]).then_some(given)
+}
+
+/// The secrets of `text`, sorted and apart. Every word of it is looked at, and a text can be one long
+/// line that somebody else wrote: what reaches past a word is read through [`Ahead`].
 fn secrets(text: &str) -> Vec<Range<usize>> {
     let mut found = Vec::new();
     let starts_word = |at: usize| text[..at].chars().next_back().is_none_or(|c| !(c.is_ascii_alphanumeric() || c == '_'));
-    let run = |from: usize, more: fn(char) -> bool| from + text[from..].find(|c: char| !more(c)).unwrap_or(text.len() - from);
+    let mut token = Ahead::new(text, |rest| rest.find(|c| !token_char(c)));
+    let mut dotted = Ahead::new(text, |rest| rest.find(|c| !(token_char(c) || c == '.')));
+    let mut dots = [(); 3].map(|()| Ahead::new(text, |rest| rest.find('.')));
+    let [mut line, mut private, mut last_line, mut key] = [|rest: &str| rest.find('\n'), |rest: &str| rest.find("PRIVATE KEY"), |rest: &str| rest.find("-----END "), |rest: &str| rest.find("KEY-----")].map(|next: fn(&str) -> Option<usize>| Ahead::new(text, next));
+    let mut bare = Bare::new(text);
+    // The names that were read last, and whether their value was looked at.
+    let mut names: Option<(Names, bool)> = None;
     for (at, _) in text.char_indices() {
         if !starts_word(at) {
             continue;
@@ -352,8 +543,7 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
         let rest = &text[at..];
         // Known prefixes.
         if let Some((prefix, least)) = PREFIXES.iter().find(|(prefix, _)| rest.starts_with(prefix)) {
-            let dotted = |c: char| token_char(c) || c == '.';
-            let end = run(at + prefix.len(), if *prefix == "ya29." { dotted } else { token_char });
+            let end = if *prefix == "ya29." { dotted.of(at) } else { token.of(at) };
             if end - at - prefix.len() >= *least {
                 found.push(at..end);
                 continue;
@@ -361,44 +551,60 @@ fn secrets(text: &str) -> Vec<Range<usize>> {
         }
         // JSON web tokens: three base64url parts.
         if rest.starts_with("eyJ") {
-            let end = run(at, |c| token_char(c) || c == '.');
-            let token = &text[at..end];
-            if token.len() >= 30 && token.matches('.').count() == 2 {
+            let end = dotted.of(at);
+            let mut after = at;
+            let [_, second, third] = dots.each_mut().map(|dot| {
+                let dot = dot.of(after);
+                after = text.len().min(dot + 1);
+                dot
+            });
+            if end - at >= 30 && second < end && third >= end {
                 found.push(at..end);
                 continue;
             }
         }
         // Private key blocks, to their end line (or the end of the text).
-        if rest.starts_with("-----BEGIN ") && rest.lines().next().is_some_and(|line| line.contains("PRIVATE KEY")) {
-            let end = rest.find("-----END ").map(|end| at + end + rest[end..].find("KEY-----").map_or(rest.len() - end, |key| key + "KEY-----".len())).unwrap_or(text.len());
-            found.push(at..end.min(text.len()));
+        if rest.starts_with("-----BEGIN ") && private.of(at) < line.of(at) {
+            let end = key.of(last_line.of(at));
+            found.push(at..text.len().min(end + "KEY-----".len()));
             continue;
         }
         // Bearer tokens.
         if rest.get(..7).is_some_and(|word| word.eq_ignore_ascii_case("bearer ")) {
             let from = at + 7;
-            let end = run(from, |c| token_char(c) || matches!(c, '.' | '~' | '+' | '/' | '='));
+            let end = from + text[from..].find(|c| !(token_char(c) || matches!(c, '.' | '~' | '+' | '/' | '='))).unwrap_or(text.len() - from);
             if end - from >= 16 {
                 found.push(from..end);
                 continue;
             }
         }
         // A name that says it is a secret, then = or :, then its value.
-        let name_end = run(at, token_char);
-        if name_end > at && SECRET_NAMES.iter().any(|word| text[at..name_end].to_ascii_uppercase().contains(word)) {
-            let after = text[name_end..].trim_start_matches([' ', '\t']);
+        let name_end = token.of(at);
+        if name_end == at {
+            continue;
+        }
+        let (names, looked) = match &mut names {
+            Some(read) if read.0.end == name_end => read,
+            read => read.insert((Names::read(text, at, name_end), false)),
+        };
+        if !*looked && names.say_secret(at) {
+            *looked = true;
+            let blank = [' ', '\t'];
+            // The name of a field may be quoted, also as `\"password\"` in a text that is itself
+            // quoted, and in brackets.
+            let named = &text[name_end..];
+            let named = named.strip_prefix(['"', '\'']).or_else(|| named.strip_prefix("\\\"")).unwrap_or(named);
+            let after = named.strip_prefix(']').unwrap_or(named).trim_start_matches(blank);
             if let Some(value) = after.strip_prefix(['=', ':']) {
-                let value = value.trim_start_matches([' ', '\t']);
-                let from = text.len() - value.len();
-                let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''));
-                let (from, end) = match quote {
-                    Some(q) => (from + 1, from + 1 + value[1..].find(q).unwrap_or(value.len() - 1)),
-                    None => (from, from + value.find(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ';')).unwrap_or(value.len())),
-                };
-                let secret = &text[from..end];
-                let long_enough = if quote.is_some() { !secret.is_empty() } else { secret.len() >= 6 && !secret.bytes().all(|b| b.is_ascii_digit()) };
-                if long_enough && secret != SECRET {
-                    found.push(from..end);
+                let start = |value: &str| text.len() - value.len();
+                let from = start(value.trim_start_matches(blank));
+                found.extend(quoted_at(text, from).or_else(|| bare.at(from)));
+                // `name: type = value`: what comes first is only the type. A value without quotes is
+                // code (`= read_it()`).
+                if after.starts_with(':')
+                    && let Some(given) = declared(value)
+                {
+                    found.extend(quoted_at(text, start(given.trim_start_matches(blank))));
                 }
             }
         }
@@ -1296,6 +1502,176 @@ mod tests {
         // Replacing twice changes nothing more.
         let once = scrub("API_KEY=abcdef123456 and ghp_aaaaaaaaaaaaaaaaaaaaaaaa");
         assert_eq!(scrub(&once), once);
+    }
+
+    /// As they stand in a config file, in a request, and in code.
+    #[test]
+    fn finds_the_secrets_of_fields_and_typed_declarations() {
+        for (text, kept) in [
+            (r#"{"password": "hunter2", "user": "ada"}"#, r#"{"password": "[secret]", "user": "ada"}"#),
+            (r#"{"apiKey":"abc"}"#, r#"{"apiKey":"[secret]"}"#),
+            ("{'db_password' : 'hunter2'}", "{'db_password' : '[secret]'}"),
+            (r#"-d "{\"password\": \"hunter2\", \"n\": 1}""#, r#"-d "{\"password\": \"[secret]\", \"n\": 1}""#),
+            (r#"config["client_secret"] = "hunter2""#, r#"config["client_secret"] = "[secret]""#),
+            (r#"const password: string = "hunter2";"#, r#"const password: [secret] = "[secret]";"#),
+            (r#"const API_KEY: &'static str = "hunter2";"#, r#"const API_KEY: &'static str = "[secret]";"#),
+            (r#"let token: Option<String> = "hunter2".into();"#, r#"let token: [secret] = "[secret]".into();"#),
+            ("password: str = 'hunter2'", "password: str = '[secret]'"),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+        for text in [r#""password" is a field"#, r#"{"tokens": 4096}"#, "the token: see https://example.com/?page=introduction", "\"secret\"", "password:", "password: x = "] {
+            assert_eq!(scrub(text), text);
+        }
+        // What was a secret before is one still, whatever comes after it.
+        assert_eq!(scrub("password: s3cr3tpass, user=ada"), "password: [secret], user=ada");
+    }
+
+    /// Memory refuses a text that this changes, so a setting that only sounds like a secret must stay.
+    #[test]
+    fn leaves_settings_and_counts_alone() {
+        for text in [
+            r#"{"max_tokens": 64000}"#,
+            r#""token_type": "bearer""#,
+            r#""tokenizer": "cl100k_base""#,
+            r#"{"enforcePasswordReset": false}"#,
+            "token_count: usize = estimate(text)",
+            "max_tokens: u32 = DEFAULT_MAX",
+            // The same with less room, and in more brackets.
+            r#"{"a":[{"enforcePasswordReset":false}]}</script>"#,
+            "ask(password=1234567).then(done)",
+            r#"max_new_tokens=args.max_new_tokens, "maxOutputTokens": limits.output, cache_read_input_tokens: usage.cached"#,
+            "maxTokens: limits.output, tokenType: 'refresh', tokenizerPath: './cl100k.json'",
+            "password: str = read_it()",
+        ] {
+            assert_eq!(scrub(text), text);
+        }
+        for (text, kept) in [
+            // A bracket closes what a value is in, and may also be a part of it.
+            ("{password: hunter22}", "{password: [secret]}"),
+            ("log_in(password=hunter22)", "log_in(password=[secret])"),
+            ("DB_PASSWORD=ab}cd)ef]gh", "DB_PASSWORD=[secret]"),
+            // Tokens that are not counted, and another word in the name.
+            ("API_TOKENS=abcdef123456", "API_TOKENS=[secret]"),
+            (r#""admin_tokens": "hunter2""#, r#""admin_tokens": "[secret]""#),
+            ("maxmindTokens: hunter22", "maxmindTokens: [secret]"),
+            (r#""tokenizer_password": "hunter2""#, r#""tokenizer_password": "[secret]""#),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+    }
+
+    /// Each field is looked at with only what comes right after it: with the rest of the line, this
+    /// one would take minutes.
+    #[test]
+    fn a_long_line_of_fields_is_read_once() {
+        let line = r#""token":1,"#.repeat(60_000);
+        let started = std::time::Instant::now();
+        assert_eq!(scrub(&line), line);
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+        // A type ends within what is looked at, or it is none.
+        let declared = |kind: usize| format!("token: {} = 'hunter2'", "T ".repeat(kind / 2));
+        assert_eq!((scrub(&declared(60)), scrub(&declared(80))), (declared(60).replace("hunter2", SECRET), declared(80)));
+    }
+
+    /// Every word of these begins a name, a token or a value that reaches to the end of the line. Read
+    /// anew from each word, one of them takes most of a minute.
+    #[test]
+    fn a_long_line_of_one_word_is_read_once() {
+        let started = std::time::Instant::now();
+        for (line, kept) in [
+            ("a-".repeat(30_000), None),
+            (format!("{}max_tokens=1", "max-a-".repeat(10_000)), None),
+            (format!("{}password=hunter22", "a-".repeat(30_000)), Some(format!("{}password={SECRET}", "a-".repeat(30_000)))),
+            ("password=".repeat(7_000), Some(format!("password={SECRET}"))),
+            (format!("{}{}", "token=".repeat(5_000), "]".repeat(30_000)), Some(format!("token={SECRET}{}", "]".repeat(30_000)))),
+            ("sk-".repeat(20_000), Some(SECRET.to_string())),
+            ("eyJ-".repeat(15_000), None),
+            ("-----BEGIN PRIVATE KEY\n".repeat(3_000), Some(SECRET.to_string())),
+        ] {
+            assert!(scrub(&line) == kept.unwrap_or_else(|| line.clone()), "{}…", &line[..20]);
+        }
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+        // A long value goes as a whole.
+        assert_eq!(scrub(&format!("PRIVATE_KEY={}", "aB3/+".repeat(20_000))), format!("PRIVATE_KEY={SECRET}"));
+    }
+
+    /// What begins as a number or as `true` does may still be a password: no half of it stays.
+    #[test]
+    fn a_password_that_begins_like_a_number_goes_as_a_whole() {
+        for (text, kept) in [
+            ("DB_PASSWORD=123)s3cr3tPass", "DB_PASSWORD=[secret]"),
+            ("API_KEY=true}hunter22 and more", "API_KEY=[secret] and more"),
+            ("log_in(password=2024])$ummer)", "log_in(password=[secret])"),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+        for text in ["ask(password=1234567)!", "f(password=true).then(g)", r#"{"passwordReset":null}]}</script>"#, "{passwordLength:1234567}/2"] {
+            assert_eq!(scrub(text), text);
+        }
+    }
+
+    /// A quote in a password does not end it.
+    #[test]
+    fn a_password_with_a_quote_in_it_goes_as_a_whole() {
+        for (text, kept) in [
+            (r#"{"password": "abc\"def", "user": "ada"}"#, r#"{"password": "[secret]", "user": "ada"}"#),
+            (r#"{"password": "abc\\", "user": "ada"}"#, r#"{"password": "[secret]", "user": "ada"}"#),
+            (r"password = 'it\'s mine'", "password = '[secret]'"),
+            // In a text that is itself quoted, each of the value's own quotes has two more.
+            (r#"-d "{\"password\": \"abc\\\"def\", \"n\": 1}""#, r#"-d "{\"password\": \"[secret]\", \"n\": 1}""#),
+            (r#"-d "{\"password\": \"abc\\\\\", \"n\": 1}""#, r#"-d "{\"password\": \"[secret]\", \"n\": 1}""#),
+            // Cut off before its end.
+            (r#"{"password": "abc\"def"#, r#"{"password": "[secret]"#),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+            assert_eq!(scrub(kept), kept, "twice: {text}");
+        }
+        for text in [r#"{"password": ""}"#, r#"\"password\": \"\""#] {
+            assert_eq!(scrub(text), text);
+        }
+    }
+
+    /// Four times the text takes about four times as long, not sixteen: whatever a value ends with, it
+    /// is read by that value only.
+    #[test]
+    fn values_with_brackets_and_quotes_are_read_once() {
+        let time = |line: &str| {
+            (0..3)
+                .map(|_| {
+                    let started = std::time::Instant::now();
+                    std::hint::black_box(scrub(line));
+                    started.elapsed()
+                })
+                .min()
+                .unwrap()
+        };
+        for part in [r#"token=\\\""#, r#"token=\""#, r#"token="\""#, "token='\\'", "token=1)", "token=1))))x", "token=true}!", r#"token="a\"b","#] {
+            let (short, long) = (time(&part.repeat(8_000)), time(&part.repeat(32_000)));
+            assert!(long < short * 9 + std::time::Duration::from_millis(50), "{part}: {short:?}, then {long:?}");
+        }
+        let brackets = |count: usize| format!("{}1{}", "token=".repeat(count), ")".repeat(count * 5));
+        let (short, long) = (time(&brackets(5_000)), time(&brackets(20_000)));
+        assert!(long < short * 9 + std::time::Duration::from_millis(50), "{short:?}, then {long:?}");
+    }
+
+    /// The names that end at one place are judged together, and each for itself.
+    #[test]
+    fn a_name_of_many_parts_is_a_secrets_when_one_of_its_ends_is() {
+        for (text, kept) in [
+            ("my-api_key-name=hunter22", "my-api_key-name=[secret]"),
+            ("max-api_tokens=hunter22", "max-api_tokens=[secret]"),
+            ("api_key-max-tokens=hunter22", "api_key-max-tokens=[secret]"),
+            ("tokenizer-password=hunter22", "tokenizer-password=[secret]"),
+        ] {
+            assert_eq!(scrub(text), kept, "{text}");
+        }
+        for text in ["api-max_tokens=hunter22", "tokenizer-token_type=hunter22", "-=hunter22", "a--b=hunter22"] {
+            assert_eq!(scrub(text), text);
+        }
     }
 
     #[test]

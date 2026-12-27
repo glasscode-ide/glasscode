@@ -179,7 +179,8 @@ impl Workspace {
         use glasscode_core::memstore::archive::{ArchiveInput, Conversation, Ended};
         let project = self.state.projects.iter().find(|p| p.root == root)?;
         let key = self.control.project_keys.get(&project.id)?.clone();
-        let sessions: Vec<&glasscode_core::model::Session> = self.state.sessions.iter().filter(|s| s.worktree == wt.path).collect();
+        // Without its film sessions: how a film of the work was written is none of it.
+        let sessions: Vec<&glasscode_core::model::Session> = self.state.sessions.iter().filter(|s| s.worktree == wt.path && s.film.is_none()).collect();
         let mut input = ArchiveInput::new(key.clone(), Ended::Removed, glasscode_core::clock::now_ms());
         input.worktree = Some(wt.path.clone());
         input.branch = (!wt.branch.is_empty()).then(|| wt.branch.clone());
@@ -240,12 +241,12 @@ impl Workspace {
                 }
                 // What memory keeps of its work (M24), read while its sessions are still there.
                 let archive = ws.archive_input(&root, &wt);
+                ws.removing.insert(wt.path.clone());
                 // Its sessions end first: their terminals hold the folder open.
                 let doomed: Vec<String> = ws.state.sessions.iter().filter(|s| s.worktree == wt.path).map(|s| s.id.clone()).collect();
                 for id in doomed {
                     ws.close_session(&id, window, cx);
                 }
-                ws.removing.insert(wt.path.clone());
                 cx.notify();
                 let delete = delete_branch && !wt.is_detached() && (force || check.branch_only_commits == 0);
                 let kept_reason = (delete_branch && !delete).then(|| format!("its branch has {} not pushed anywhere, so it stays (use --force to delete it anyway)", plural(check.branch_only_commits, "commit", "commits")));

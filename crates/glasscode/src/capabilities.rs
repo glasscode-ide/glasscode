@@ -66,7 +66,7 @@ impl Place {
 }
 
 /// Every view of the centre.
-pub const VIEWS: [View; 7] = [View::Today, View::Sessions, View::Board, View::PullRequests, View::Usage, View::Settings, View::FirstRun];
+pub const VIEWS: [View; 8] = [View::Today, View::Sessions, View::Board, View::PullRequests, View::Films, View::Usage, View::Settings, View::FirstRun];
 
 /// Every tab of a session's side panel.
 pub const TABS: [RightTab; 4] = [RightTab::PullRequest, RightTab::Checks, RightTab::Changes, RightTab::Files];
@@ -79,6 +79,7 @@ fn view_name(view: View) -> &'static str {
         View::Sessions => "sessions",
         View::Board => "tickets",
         View::PullRequests => "pull-requests",
+        View::Films => "films",
         View::Usage => "usage",
         View::Settings => "settings",
         View::FirstRun => "first-run",
@@ -160,6 +161,14 @@ pub fn card_key(card: CardId) -> CardKey {
         CardId::ProjectFolder => ActionOnly,
         CardId::ProjectAgent => ActionOnly,
         CardId::Linear => ActionOnly,
+        // A secret: the table lists it, and nothing sets or gives it.
+        CardId::ShowMeHow => Key("integrations.gemini_key"),
+        CardId::FilmVoice => Key("films.voice"),
+        CardId::FilmNarrator => Key("films.narrator"),
+        CardId::FilmLength => Key("films.length"),
+        CardId::FilmCaptions => Key("films.captions"),
+        CardId::FilmMusic => Key("films.music"),
+        CardId::FilmStoryboard => Key("films.storyboard_first"),
         CardId::FixCi => Key("automation.fix_ci"),
         CardId::FixConflicts => Key("automation.fix_conflicts"),
         CardId::FixTries => Key("automation.fix_tries"),
@@ -271,6 +280,7 @@ pub const INVENTORY: &[Capability] = &[
     op("Tree sidebar", "a worktree's menu: open in the editor", "open_in_editor", "worktree.open"),
     planned("Tree sidebar", "pin a session", "toggle_pin", "worktree.pin"),
     local("Tree sidebar", "fold a project", "set_folded"),
+    local("Tree sidebar", "a worktree's menu: Show me how…", "open_film_tab"),
     op("Tree sidebar", "the session list", "render_tree", "session.list"),
     op("Tree sidebar", "the worktrees of a project", "render_tree", "worktree.list"),
     // ----- Today
@@ -329,6 +339,16 @@ pub const INVENTORY: &[Capability] = &[
     op("Session view", "comment on the pull request", "render_pr_section", "pr.comment"),
     planned("Session view", "reply to a review thread", "render_pr_section", "pr.reply"),
     op("Session view", "the preview label", "render_pr_section", "pr.label"),
+    op("Session view", "tab: pull request, Explain with a video, or Make a new film in the menu of its film", "film_pull_request", "video.make"),
+    op("Session view", "tab: pull request, its film: Play, also with a click on its picture", "film_of_pull_request", "video.open"),
+    op("Session view", "tab: pull request, its film: Show in folder", "film_of_pull_request", "video.open"),
+    local("Session view", "tab: pull request, its film: Copy path, and of the compact file", "film_copy_path"),
+    op("Session view", "a film is ready: Play", "film_strip", "video.open"),
+    op("Session view", "a film is ready: Show in folder", "film_strip", "video.open"),
+    local("Session view", "a film is ready: put the strip away", "film_strip"),
+    op("Session view", "it went on without you: Catch me up", "film_catch_up", "video.make"),
+    local("Session view", "it went on without you: put the strip away", "catch_up_strip"),
+    local("Session view", "the header's menu: Show me how…", "open_film_tab"),
     planned("Session view", "tab: changes, stage a file", "toggle_stage", "git.stage"),
     planned("Session view", "tab: changes, unstage a file", "toggle_stage", "git.unstage"),
     planned("Session view", "tab: changes, stage all", "stage_all", "git.stage"),
@@ -370,11 +390,14 @@ pub const INVENTORY: &[Capability] = &[
     // ----- pull requests
     op("Pull requests", "the pull requests asking for your review", "render_prs", "pr.list"),
     op("Pull requests", "build on a pull request", "work_on_pr", "pr.build"),
+    op("Pull requests", "Explain with a video", "film_pull_request", "video.make"),
+    op("Pull requests", "▶ Play its film", "film_show", "video.open"),
     // ----- Jump
     op("Jump", "jump New session…", "open_new_session", "session.new"),
     op("Jump", "jump Go to Today", "open_today", "app.open"),
     op("Jump", "jump Go to the Board", "show_tickets", "app.open"),
     op("Jump", "jump Go to Pull requests", "show_prs", "ui.open"),
+    op("Jump", "jump Go to Films", "show_films", "ui.open"),
     op("Jump", "jump Go to Usage", "show_view", "app.open"),
     op("Jump", "jump Go back", "go_back", "ui.back"),
     op("Jump", "jump Go forward", "go_forward", "ui.forward"),
@@ -385,6 +408,8 @@ pub const INVENTORY: &[Capability] = &[
     op("Jump", "jump GitHub account for a project", "open_settings", "ui.open"),
     op("Jump", "jump Add a project…", "prompt_add_project", "project.import"),
     op("Jump", "jump Hand off this session…", "open_handoff", "session.hand_off"),
+    local("Jump", "jump Show me how…", "open_film_tab_here"),
+    local("Jump", "Show me how: what was typed", "open_film_tab_here"),
     op("Jump", "jump Show or hide the left sidebar", "toggle_left", "ui.panel"),
     op("Jump", "jump Show or hide the side panel", "toggle_right", "ui.panel"),
     op("Jump", "jump Browser", "open_settings", "ui.open"),
@@ -399,6 +424,15 @@ pub const INVENTORY: &[Capability] = &[
     // ----- Settings
     op("Settings", "a setting's switch or choice", "settings_card", "settings.set"),
     op("Settings", "a setting's value", "settings_card", "settings.get"),
+    person("Settings", "Show me how: open the page that makes a Gemini key", "key_card", "Only you can make a Gemini key: Settings › Integrations › Show me how opens the page.", Place::Settings(Section::Integrations)),
+    person("Settings", "Show me how: save the Gemini key, also in the place of the one there", "film_key_save", "Only you can save the Gemini key: Settings › Integrations › Show me how.", Place::Settings(Section::Integrations)),
+    person("Settings", "Show me how: remove the Gemini key", "film_key_forget", "Only you can remove the Gemini key: Settings › Integrations › Show me how.", Place::Settings(Section::Integrations)),
+    person("Settings", "Show me how: who reads films", "voice_card", "Only you choose who reads films when nobody says otherwise: Settings › Integrations › Show me how.", Place::Settings(Section::Integrations)),
+    op("Settings", "Show me how: the narrator", "film_narrators", "settings.set"),
+    op("Settings", "Show me how: how long films are", "settings_piece", "settings.set"),
+    op("Settings", "Show me how: captions", "settings_piece", "settings.set"),
+    op("Settings", "Show me how: music", "settings_piece", "settings.set"),
+    op("Settings", "Show me how: storyboard first", "settings_piece", "settings.set"),
     planned("Settings", "a theme, accent or backdrop", "set_appearance", "appearance.set"),
     planned("Settings", "hide or show a project", "set_project_hidden", "project.hide"),
     op("Settings", "a project's GitHub account", "set_project_github", "project.set_account"),
@@ -457,6 +491,8 @@ pub const INVENTORY: &[Capability] = &[
     planned("Notifications", "the notifications", "notify_session", "notification.list"),
     planned("Notifications", "dismiss a notification", "dismiss_popups_for", "notification.dismiss"),
     local("Notifications", "a notification: snooze it for an hour (v2)", "snooze"),
+    op("Notifications", "a film is ready: Play", "notify_film", "video.open"),
+    local("Notifications", "a storyboard is ready: Open shows it", "notify_storyboard"),
     person("Notifications", "allow or deny a request", "control_decide", "Only you can allow what waits for you.", Place::View(View::Today)),
     op("Notifications", "the result of a request that waited", "control_decide", "app.wait"),
     op("Command", "glasscode cancel <id>", "control_cancel", "ops.cancel"),
@@ -641,6 +677,57 @@ pub const INVENTORY: &[Capability] = &[
     op("Command", "glasscode data move-out", "control_handle_as", "data.move_out"),
     op("Command", "glasscode data forget", "control_handle_as", "data.forget"),
     op("Command", "glasscode data uninstall", "control_handle_as", "data.uninstall"),
+    op("Command", "glasscode video make", "control_handle_as", "video.make"),
+    op("Command", "glasscode video check", "control_handle_as", "video.check"),
+    op("Command", "glasscode video guide", "control_handle_as", "video.guide"),
+    op("Command", "glasscode video lint", "control_handle_as", "video.lint"),
+    op("Command", "glasscode video preview", "control_handle_as", "video.preview"),
+    op("Command", "glasscode video render", "control_handle_as", "video.render"),
+    op("Command", "glasscode video list", "control_handle_as", "video.list"),
+    op("Command", "glasscode video open", "control_handle_as", "video.open"),
+    op("Command", "glasscode video delete (for you only)", "control_handle_as", "video.delete"),
+    // The Show me how tab (S7): a film is asked for and watched there, one stage at a time.
+    local("Show me how", "what it explains, the text, the length, the narrator, the voice and the agent", "film_form"),
+    op("Show me how", "Make film, also once more after its session was closed", "film_make", "video.make"),
+    local("Show me how", "New film: the form", "film_form"),
+    local("Show me how", "Back to the film in hand", "film_form"),
+    local("Show me how", "an earlier film of the session: show it", "film_earlier"),
+    local("Show me how", "Details of what the first film fetches", "film_asides"),
+    op("Show me how", "Stop the setting up or the render", "film_stop", "ops.cancel"),
+    op("Show me how", "how far the film is", "film_stage", "video.check"),
+    local("Show me how", "Storyboard first", "film_form"),
+    person("Show me how", "Record and render", "film_record", "Only you can say that a storyboard is recorded as it is.", Place::View(View::Films)),
+    local("Show me how", "a picture of the storyboard, large", "film_sheet"),
+    local("Show me how", "the chapters of a walkthrough", "film_chapters"),
+    op("Show me how", "a missing chapter: Make chapter N", "film_chapters", "session.send"),
+    local("Show me how", "Get Node.js", "film_act"),
+    local("Show me how", "Add a key: its card in Settings", "film_asides"),
+    person("Show me how", "Keep this voice, instead of a Gemini key", "film_act", "Only you can choose who reads your films.", Place::Settings(Section::Integrations)),
+    op("Show me how", "See its session, or answer in it", "film_act", "session.open"),
+    op("Show me how", "Play, also with a click on its picture", "film_act", "video.open"),
+    op("Show me how", "Show in folder", "film_act", "video.open"),
+    local("Show me how", "Copy path, and of the compact file", "film_act"),
+    local("Show me how", "Save a copy…", "film_save_copy"),
+    op("Show me how", "the “…” menu: Delete…", "film_actions", "video.delete"),
+    op("Show me how", "Change something", "film_change", "session.send"),
+    op("Show me how", "try again, also with this computer's voice", "film_again", "video.render"),
+    local("Show me how", "Tab, Esc and the arrows", "film_key_down"),
+    op("Films", "the films on this computer", "films_look", "video.list"),
+    local("Films", "New film", "open_film_form"),
+    local("Films", "the search field", "render_films"),
+    local("Films", "the project's films", "films_projects"),
+    local("Films", "Clear search, or show all films", "films_act"),
+    op("Films", "a film being made: Stop", "films_making", "ops.cancel"),
+    local("Films", "a film being made: its tab, with the storyboard that waits for you", "film_tab_of"),
+    op("Films", "a film: Play, with a click on its card", "film_play", "video.open"),
+    local("Films", "a walkthrough: its tab, with a click on its card", "open_film_in_tab"),
+    op("Films", "a chapter of a walkthrough: Play", "film_card_rows", "video.open"),
+    op("Films", "a film: Show in folder", "film_do", "video.open"),
+    local("Films", "a film: Copy path, and of the compact file", "film_copy_path"),
+    local("Films", "a film: Save a copy…", "film_save_copy"),
+    op("Films", "a film: See its session", "film_do", "session.open"),
+    op("Films", "a film: Delete…", "film_delete", "video.delete"),
+    local("Films", "Tab, Esc and the arrows", "films_key_down"),
 ];
 
 /// What the manager cannot do, in its own words, by screen (design section 11): the person-only
@@ -725,7 +812,7 @@ mod tests {
     #[test]
     fn every_view_section_and_tab_has_a_place() {
         let places: Vec<Place> = VIEWS.into_iter().map(Place::View).chain(Section::all().into_iter().map(Place::Settings)).chain(TABS.into_iter().map(Place::Tab)).chain([Place::Manager]).collect();
-        assert_eq!(places.len(), 7 + 13 + 4 + 1);
+        assert_eq!(places.len(), 8 + 13 + 4 + 1);
         let mut names = BTreeSet::new();
         for place in places {
             let name = place.name();

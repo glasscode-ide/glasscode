@@ -491,6 +491,7 @@ impl Workspace {
                         initial_prompt: first,
                         team_task: None,
                         review: review.clone(),
+                        film: None,
                         model: spec.model.clone(),
                         mode: spec.mode.clone(),
                         created_at: now(),

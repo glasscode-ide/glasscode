@@ -1,5 +1,5 @@
-//! The centre of the Sessions view: a tab for each session of the worktree on screen and for each
-//! file open in it (`file_view.rs`), the Chat and Terminal control, and the session in a column
+//! The centre of the Sessions view: a tab for each session of the worktree on screen, for its Show
+//! me how (`video_tab.rs`) and for each file open in it (`file_view.rs`), the Chat and Terminal control, and the session in a column
 //! with a short header, over the backdrop. With no session, the empty state.
 
 use gpui::{AnyElement, ClickEvent, Context, Focusable, FontWeight, ScrollHandle, SharedString, Stateful, Window, deferred, div, prelude::*, px};
@@ -26,6 +26,8 @@ const TAB_MIN: f32 = 42.;
 /// The narrowest a file tab gets: its mark, the start of its name and its × (padding 14, mark
 /// 14, gaps 10, × 20, and about six letters). With more tabs than fit, the strip scrolls.
 const FILE_TAB_MIN: f32 = 104.;
+/// The name of a film tab: always the whole name of the feature.
+const FILM_TITLE: &str = "Show me how";
 /// Room in the strip for three tabs at their narrowest, "+" and the Chat and Terminal control.
 const STRIP_ROOM: f32 = 360.;
 /// Room in the header for the Chat and Terminal control on a line of its own.
@@ -36,21 +38,21 @@ const WORDS_ROOM: f32 = 460.;
 // ----- the tabs ------------------------------------------------------------------------------------
 
 /// The tabs of the centre while `active` is on screen: one for each session of its worktree, in
-/// the order of `sessions`, then the file tabs of `open` in their order (the files open in that
-/// worktree, `FileTabs::paths_in`).
+/// the order of `sessions`, then the other tabs of `open` in their order (Show me how, and the
+/// files open in that worktree, `FileTabs::paths_in`).
 pub fn tab_list(sessions: &[Session], active: &Session, open: &[CenterTab]) -> Vec<CenterTab> {
     sessions
         .iter()
         .filter(|s| s.project_id == active.project_id && s.worktree == active.worktree)
         .map(|s| CenterTab::Session(s.id.clone()))
-        .chain(open.iter().filter(|t| matches!(t, CenterTab::File(_))).cloned())
+        .chain(open.iter().filter(|t| !matches!(t, CenterTab::Session(_))).cloned())
         .collect()
 }
 
-/// The tab in front: the file tab that was in front while it stays open, else the tab of the
-/// session on screen.
+/// The tab in front: the file or Show me how that was in front while it stays open, else the tab
+/// of the session on screen.
 pub fn front_tab(tabs: &[CenterTab], was: Option<&CenterTab>, active: &str) -> usize {
-    was.filter(|t| matches!(t, CenterTab::File(_)))
+    was.filter(|t| !matches!(t, CenterTab::Session(_)))
         .and_then(|was| tabs.iter().position(|t| t == was))
         .or_else(|| tabs.iter().position(|t| matches!(t, CenterTab::Session(id) if id == active)))
         .unwrap_or(0)
@@ -63,6 +65,11 @@ pub fn neighbour(tabs: &[CenterTab], closing: usize) -> Option<&CenterTab> {
         return None;
     }
     tabs.get(closing + 1).or_else(|| closing.checked_sub(1).and_then(|i| tabs.get(i)))
+}
+
+/// Whether the tab in front shows a session, with its Chat and its Terminal.
+fn shows_a_session(front: Option<&CenterTab>) -> bool {
+    !matches!(front, Some(CenterTab::File(_) | CenterTab::Video(_)))
 }
 
 // ----- what fits -----------------------------------------------------------------------------------
@@ -135,22 +142,27 @@ impl Workspace {
     }
 
     /// `Workspace.tabs`, made again from the sessions of the worktree on screen (sessions come
-    /// and go in many places) and the files open in it. A file tab stays in front until a
-    /// session is shown (`FileTabs::front`; `show_session` notes when in `today.navigated_at`).
+    /// and go in many places), its Show me how and the files open in it. These two stay in front
+    /// until a session is shown (`FileTabs::front`, `FilmTabs::front`; `show_session` notes when
+    /// in `today.navigated_at`).
     fn sync_tabs(&mut self, active: &Session) {
-        let files: Vec<CenterTab> = self.gh.files.tabs.paths_in(&active.worktree).into_iter().map(CenterTab::File).collect();
-        self.tabs = tab_list(&self.state.sessions, active, &files);
-        let front = self.gh.files.tabs.front(&active.id, self.today.navigated_at).map(CenterTab::File);
+        let files = self.gh.files.tabs.paths_in(&active.worktree).into_iter().map(CenterTab::File);
+        let open: Vec<CenterTab> = self.film_tabs.beside(active).map(CenterTab::Video).into_iter().chain(files).collect();
+        self.tabs = tab_list(&self.state.sessions, active, &open);
+        let shown = self.today.navigated_at;
+        let film = self.film_tabs.front(Some(&active.id), shown).map(CenterTab::Video);
+        let front = film.or_else(|| self.gh.files.tabs.front(&active.id, shown).map(CenterTab::File));
         self.tab = front_tab(&self.tabs, front.as_ref(), &active.id);
     }
 
     /// A click on a tab: a session tab shows its session, as its row in the sidebar does (a
-    /// session change, so it goes on the back list); a file tab comes to the front.
+    /// session change, so it goes on the back list); a file or Show me how comes to the front.
     fn select_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         match self.tabs.get(index).cloned() {
             Some(CenterTab::Session(id)) => {
                 self.tab = index;
                 self.gh.files.tabs.session_to_front();
+                self.film_tabs.step_back();
                 self.open_session(&id, window, cx);
             }
             Some(CenterTab::File(path)) => {
@@ -162,6 +174,10 @@ impl Workspace {
                     window.focus(&editor.read(cx).focus_handle(cx), cx);
                 }
             }
+            Some(CenterTab::Video(worktree)) => {
+                self.tab = index;
+                self.film_tab_to_front(&worktree, cx);
+            }
             None => {}
         }
     }
@@ -172,7 +188,7 @@ impl Workspace {
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(index).cloned() else { return };
         let next = neighbour(&self.tabs, index).cloned();
-        match tab {
+        match tab.clone() {
             CenterTab::Session(id) => {
                 if self.state.active_session.as_deref() == Some(id.as_str()) {
                     // A file next to it leaves the choice to `close_session`.
@@ -189,13 +205,23 @@ impl Workspace {
                     self.close_file_tab(&path, window, cx);
                 }
             }
+            // A film goes on being made; the tab has it again when it is opened again.
+            CenterTab::Video(worktree) => {
+                self.film_tabs.close(&worktree);
+                self.tab_closed(&tab, window, cx);
+            }
         }
     }
 
     /// The file tab goes, and its neighbour comes to the front if it was in front.
     pub(crate) fn close_file_tab(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) {
         self.gh.files.tabs.close(path);
-        let Some(index) = self.tabs.iter().position(|t| matches!(t, CenterTab::File(p) if p == path)) else {
+        self.tab_closed(&CenterTab::File(path.to_path_buf()), window, cx);
+    }
+
+    /// `tab`, a file or Show me how, leaves the strip.
+    fn tab_closed(&mut self, tab: &CenterTab, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.tabs.iter().position(|t| t == tab) else {
             return cx.notify();
         };
         let next = neighbour(&self.tabs, index).cloned();
@@ -205,6 +231,7 @@ impl Workspace {
             self.tab = next.as_ref().and_then(|n| self.tabs.iter().position(|t| t == n)).unwrap_or(0);
             match next {
                 Some(CenterTab::File(next)) => self.show_file_tab(next, cx),
+                Some(CenterTab::Video(next)) => self.film_tab_to_front(&next, cx),
                 Some(CenterTab::Session(next)) if self.state.active_session.as_deref() != Some(next.as_str()) => self.open_session(&next, window, cx),
                 // The session on screen comes back: so does the keyboard, which the window
                 // held while the file was in front (`keep_keys_on_screen`).
@@ -223,20 +250,37 @@ impl Workspace {
         // The backdrop shows behind sessions unless Appearance says otherwise; without it the
         // column's glass lies on the plain ground.
         let layer = self.state.appearance.backdrop_in_sessions.then(|| self.backdrop_layer(BACKDROP_STRENGTH, window, cx));
-        let (strip, body) = match active {
-            Some(session) => {
+        let alone = self.film_tabs.alone(active.as_ref(), self.today.navigated_at);
+        let (strip, body) = match (alone, active) {
+            // Show me how of a worktree without a session.
+            (Some(worktree), active) => {
+                (self.tabs, self.tab) = (vec![CenterTab::Video(worktree.clone())], 0);
+                if let Some(session) = active {
+                    self.keep_keys_on_screen(&session, window, cx);
+                }
+                self.film_tab_keys(&worktree, window, cx);
+                let place = self.film_tabs.get(&worktree).map(|tab| (tab.project().to_string(), worktree.clone()));
+                let strip = place.map(|place| self.render_tab_strip(place, None, fit, window, cx));
+                (strip, self.render_film_tab(&worktree, window, cx))
+            }
+            (None, Some(session)) => {
                 self.sync_tabs(&session);
-                let strip = self.render_tab_strip(&session, fit, window, cx);
+                let strip = self.render_tab_strip((session.project_id.clone(), session.worktree.clone()), Some(&session), fit, window, cx);
                 let body = match self.tabs.get(self.tab).cloned() {
                     Some(CenterTab::File(path)) => {
                         self.keep_keys_on_screen(&session, window, cx);
                         self.render_file_view(&path, fit.view == ViewControl::Strip, cx)
                     }
+                    Some(CenterTab::Video(worktree)) => {
+                        self.keep_keys_on_screen(&session, window, cx);
+                        self.film_tab_keys(&worktree, window, cx);
+                        self.render_film_tab(&worktree, window, cx)
+                    }
                     _ => self.render_session(session, fit, window, cx),
                 };
                 (Some(strip), body)
             }
-            None => (None, self.render_empty_state(cx)),
+            (None, None) => (None, self.render_empty_state(cx)),
         };
         div()
             .flex()
@@ -249,7 +293,7 @@ impl Workspace {
             .child(div().relative().flex().flex_col().flex_1().min_h_0().p(theme::sz(if fit.view == ViewControl::Menu { MARGIN_NARROW } else { MARGIN })).children(layer).child(body))
     }
 
-    /// With a file in front, the session's terminal or message box is not drawn, and a key sent
+    /// With a file or Show me how in front, the session's terminal or message box is not drawn, and a key sent
     /// to it would go nowhere (Jump, opening a session, Mention in session give it the keyboard).
     /// The window takes the keyboard, as after a click, so that its keys keep working.
     fn keep_keys_on_screen(&mut self, session: &Session, window: &mut Window, cx: &mut Context<Self>) {
@@ -261,9 +305,9 @@ impl Workspace {
         }
     }
 
-    /// The tabs of the worktree, "+" for one more session there, and (where it fits) the Chat
-    /// and Terminal control.
-    fn render_tab_strip(&mut self, session: &Session, fit: CentreFit, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    /// The tabs of the worktree at `place` (its project and its folder), "+" for one more session
+    /// there, and (where it fits) the Chat and Terminal control of the session on screen.
+    fn render_tab_strip(&mut self, place: (String, std::path::PathBuf), session: Option<&Session>, fit: CentreFit, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         // The tab that comes to the front scrolls into view; otherwise the strip stays where
         // the person scrolled it.
         let front = self.tabs.get(self.tab).cloned();
@@ -309,6 +353,17 @@ impl Workspace {
                     None,
                     FILE_TAB_MIN,
                 ),
+                // Its × shows as a file's, and a dot in its place says that a film is being made, or
+                // waits for the person, as on the tab of its session.
+                CenterTab::Video(worktree) => {
+                    let mark = icons::icon(icons::FILM, theme::sz(14.), theme::sz(14.), theme::muted()).into_any_element();
+                    let stage = self.film_stage(worktree);
+                    let waits = matches!(stage, glasscode_core::video::tab::Stage::Asks | glasscode_core::video::tab::Stage::YourTurn);
+                    match stage.goes_on() {
+                        true => (mark, FILM_TITLE.into(), ui::dot(if waits { theme::attention() } else { theme::added() }).into_any_element(), Some(close), FILE_TAB_MIN),
+                        false => (mark, FILM_TITLE.into(), close, None, FILE_TAB_MIN),
+                    }
+                }
             };
             let group = SharedString::from(format!("center-tab-{i}"));
             tabs.push(
@@ -351,14 +406,15 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        // With a file in front, the Chat and Terminal control would change a view that is not on
-        // screen; it shows again with the session. The file's Edit and Preview take its place.
-        let file_in_front = matches!(self.tabs.get(self.tab), Some(CenterTab::File(_)));
+        // With a file or Show me how in front, the Chat and Terminal control would change a view
+        // that is not on screen; it shows again with the session. The file's Edit and Preview take
+        // its place.
+        let viewed = session.filter(|_| shows_a_session(self.tabs.get(self.tab)));
         let edit_control = match self.tabs.get(self.tab) {
             Some(CenterTab::File(path)) if fit.view == ViewControl::Strip => Some(self.edit_control(path, cx)),
             _ => None,
         };
-        let (project, worktree) = (session.project_id.clone(), session.worktree.clone());
+        let (project, worktree) = place;
         let add = div()
             .id("center-tab-add")
             .flex()
@@ -395,7 +451,7 @@ impl Workspace {
             )
             // Outside the tabs' scroll, so that it shows however many tabs there are.
             .child(add)
-            .when(fit.view == ViewControl::Strip && session.agent != AgentKind::Shell && !file_in_front, |d| d.child(self.view_control(session, cx)))
+            .children(viewed.filter(|session| fit.view == ViewControl::Strip && session.agent != AgentKind::Shell).map(|session| self.view_control(session, cx)))
             .children(edit_control)
             .into_any_element()
     }
@@ -468,6 +524,8 @@ impl Workspace {
                     .into_any_element(),
             );
         }
+        // One strip at a time.
+        top.extend(self.catch_up_strip(&session.id, cx).or_else(|| self.film_strip(&session.id, cx)));
         let column = || backdrop::glass_strong(theme::sz(RADIUS)).when(theme::is_light(), |d| d.shadow_md()).flex().flex_col().flex_1().min_h_0();
         // A new worktree's setup script: its question or its run in place of the agent, or a line.
         if let Some(setup) = self.render_setup(&session, &mut top, cx) {
@@ -737,6 +795,7 @@ impl Workspace {
                 .child(label)
         };
         let (move_id, close_id, view_id) = (session.id.clone(), session.id.clone(), session.id.clone());
+        let (film_project, film_worktree, film_id) = (session.project_id.clone(), session.worktree.clone(), session.id.clone());
         let conversation = session.agent_session_id.clone();
         deferred(
             div()
@@ -775,6 +834,10 @@ impl Workspace {
                 .child(item("more-editor", format!("Open in {}", self.preferred_editor().map(|(name, _)| name).unwrap_or(crate::platform::file_manager()))).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                     this.session_more = false;
                     this.open_in_editor(None, cx)
+                })))
+                .child(item("more-film", "Show me how…".to_string()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.session_more = false;
+                    this.open_film_tab(film_project.clone(), film_worktree.clone(), Some(film_id.clone()), window, cx)
                 })))
                 .when_some(conversation, |d, id| {
                     let label = if words { format!("Copy conversation id ({})", &id[..8.min(id.len())]) } else { "Copy conversation id".to_string() };
@@ -926,6 +989,7 @@ mod tests {
             initial_prompt: None,
             team_task: None,
             review: None,
+            film: None,
             model: None,
             mode: None,
             created_at: 0,
@@ -964,6 +1028,21 @@ mod tests {
         // A session that closed elsewhere leaves the strip the next time it is made.
         let left = [sessions[0].clone(), sessions[2].clone(), sessions[4].clone()];
         assert_eq!(tab_list(&left, &left[0], &tabs), vec![tab("a"), tab("b"), tab("d")]);
+    }
+
+    /// Show me how is a tab as a file is: it stays in front while it is open, its neighbour takes
+    /// the front when it closes, and while it is in front there is no Chat and Terminal control.
+    #[test]
+    fn a_film_tab_is_listed_selected_and_closed_like_a_file_tab() {
+        let film = CenterTab::Video(PathBuf::from("/w/app"));
+        let sessions = [session("a", "p", "/w/app"), session("b", "p", "/w/app")];
+        let tabs = tab_list(&sessions, &sessions[0], &[film.clone(), file("/w/app/src/main.rs")]);
+        assert_eq!(tabs, vec![tab("a"), tab("b"), film.clone(), file("/w/app/src/main.rs")]);
+        assert_eq!(front_tab(&tabs, Some(&film), "a"), 2);
+        assert_eq!((neighbour(&tabs, 2), neighbour(&tabs, 3)), (Some(&file("/w/app/src/main.rs")), Some(&film)));
+        // Closed: the session on screen is in front again.
+        assert_eq!(front_tab(&tab_list(&sessions, &sessions[0], &[]), Some(&film), "a"), 0);
+        assert!(!shows_a_session(Some(&film)) && !shows_a_session(Some(&file("/w/app/src/main.rs"))) && shows_a_session(Some(&tab("a"))));
     }
 
     /// File tabs (U13) stay after the session tabs, and stay in front while open.

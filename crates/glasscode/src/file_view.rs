@@ -700,6 +700,7 @@ impl Workspace {
     pub(crate) fn show_file_tab(&mut self, full: PathBuf, cx: &mut Context<Self>) {
         let Some(session) = self.active_session().map(|s| s.id.clone()) else { return };
         self.gh.files.tabs.bring_to_front(full.clone(), &session);
+        self.film_tabs.step_back();
         self.file_tab_check(&full, cx);
         cx.notify();
     }
@@ -1365,6 +1366,7 @@ mod tests {
             initial_prompt: None,
             team_task: None,
             review: None,
+            film: None,
             model: None,
             mode: None,
             created_at: 0,

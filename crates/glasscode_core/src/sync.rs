@@ -537,13 +537,17 @@ pub(crate) fn create_on_server(
 }
 
 /// Move a session from this Mac to the server and resume it there. The caller closes the local
-/// session afterwards (its worktree stays as it is).
+/// session afterwards (its worktree stays as it is). A session that makes a film stays here
+/// ([`crate::switch::film_sessions`]).
 pub fn move_to_server(
     client: &RemoteClient,
     config: &ServerConfig,
     local: &State,
     session: &Session,
 ) -> anyhow::Result<RemoteSession> {
+    if session.film.is_some() {
+        bail!("{} makes a film, and films are made on this computer. Close it first", session.title);
+    }
     let project = local
         .project(&session.project_id)
         .ok_or_else(|| anyhow!("no project for {}", session.title))?;
@@ -726,6 +730,7 @@ pub(crate) fn local_session(
         model: session.model.clone(),
         mode: session.mode.clone(),
         review: session.review.clone(),
+        film: None,
         created_at: now(),
     }
 }

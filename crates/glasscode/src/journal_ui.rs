@@ -458,7 +458,8 @@ impl Workspace {
             if ledger.of_session(id).is_some() {
                 return None;
             }
-            let session = self.state.session(id).filter(|s| s.agent != glasscode_core::model::AgentKind::Shell)?;
+            // A film session does none of the work it tells of: its turns say nothing of that branch.
+            let session = self.state.session(id).filter(|s| s.agent != glasscode_core::model::AgentKind::Shell && s.film.is_none())?;
             let project = self.control.project_keys.get(&session.project_id)?;
             Some((self.state.work_key(project, session), session.clone(), self.state.ticket_of.get(id).cloned()))
         });
@@ -496,7 +497,7 @@ impl Workspace {
             .state
             .sessions
             .iter()
-            .filter(|s| s.agent != glasscode_core::model::AgentKind::Shell)
+            .filter(|s| s.agent != glasscode_core::model::AgentKind::Shell && s.film.is_none())
             .filter_map(|s| {
                 let project = self.control.project_keys.get(&s.project_id)?;
                 let ticket = self.state.ticket_of.get(&s.id).cloned();

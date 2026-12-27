@@ -21,6 +21,8 @@ use crate::workspace::Workspace;
 pub struct RowMenu {
     pub project_id: String,
     pub worktree: Option<PathBuf>,
+    /// The session whose row it was opened from.
+    pub session: Option<String>,
     pub position: Point<Pixels>,
 }
 
@@ -144,7 +146,7 @@ impl Workspace {
     // ----- ⋯ menus ---------------------------------------------------------------------------
 
     pub fn open_row_menu(&mut self, project_id: String, worktree: Option<PathBuf>, position: Point<Pixels>, cx: &mut Context<Self>) {
-        self.row_menu = Some(RowMenu { project_id, worktree, position });
+        self.row_menu = Some(RowMenu { project_id, worktree, session: None, position });
         cx.notify();
     }
 
@@ -173,8 +175,8 @@ impl Workspace {
                     .get(&project_id)
                     .and_then(|list| list.iter().find(|w| &w.path == path))
                     .is_some_and(|w| w.is_main);
-                let (p1, p2, p3, p4) = (path.clone(), path.clone(), path.clone(), path.clone());
-                let (id1, id4) = (project_id.clone(), project_id.clone());
+                let (p1, p2, p3, p4, p5) = (path.clone(), path.clone(), path.clone(), path.clone(), path.clone());
+                let (id1, id4, id5) = (project_id.clone(), project_id.clone(), project_id.clone());
                 // Rename the session this worktree opens to.
                 let here: Vec<&glasscode_core::model::Session> = self.state.sessions.iter().filter(|s| &s.worktree == path).collect();
                 let rename_id = self
@@ -183,6 +185,7 @@ impl Workspace {
                     .filter(|id| here.iter().any(|s| &&s.id == id))
                     .cloned()
                     .or_else(|| here.iter().find(|s| s.agent != glasscode_core::model::AgentKind::Shell).or(here.first()).map(|s| s.id.clone()));
+                let film_of = menu.session.clone().or_else(|| rename_id.clone());
                 if let Some(rename_id) = rename_id {
                     items.push(
                         item("menu-wt-rename", "Rename…".into(), false)
@@ -198,6 +201,14 @@ impl Workspace {
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.row_menu = None;
                             this.open_new_session(Some(id1.clone()), Some(p1.clone()), window, cx);
+                        }))
+                        .into_any_element(),
+                );
+                items.push(
+                    item("menu-wt-film", "Show me how…".into(), false)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.row_menu = None;
+                            this.open_film_tab(id5.clone(), p5.clone(), film_of.clone(), window, cx);
                         }))
                         .into_any_element(),
                 );

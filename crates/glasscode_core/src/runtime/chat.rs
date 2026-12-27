@@ -1204,6 +1204,7 @@ mod tests {
     fn a_show_me_chip_names_its_place() {
         assert_eq!(show_me_place("today"), "Today");
         assert_eq!(show_me_place("pull-requests"), "Pull requests");
+        assert_eq!(show_me_place("films"), "Films");
         assert_eq!(show_me_place("settings:automation"), "Settings › automation");
         assert_eq!(show_me_place("tab:changes"), "the Changes tab");
     }
