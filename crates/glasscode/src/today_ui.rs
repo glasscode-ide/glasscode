@@ -1050,7 +1050,7 @@ impl Workspace {
         if listed.is_some_and(|l| l.is_empty()) {
             return vec![(None, "In the folder".into())];
         }
-        let mut out: Vec<(Option<PathBuf>, String)> = vec![(None, "New worktree".into())];
+        let mut out: Vec<(Option<PathBuf>, String)> = vec![(None, cards::NEW_WORKTREE.into())];
         let named = |path: &PathBuf, branch: &str| if branch.is_empty() { path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default() } else { branch.to_string() };
         for w in listed.into_iter().flatten() {
             out.push((Some(w.path.clone()), named(&w.path, &w.branch)));
@@ -1304,7 +1304,7 @@ impl Workspace {
         let soft = |glyph: &'static [u8]| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::card_soft_text()).into_any_element();
         let places = if fit.folded {
             let some = agents.len() > 1 || projects > 1 || froms.len() > 1;
-            vec![pill("today-start-all", brand, cards::folded_words(&project_name, &from_label), format!("Where a session starts: {agent_label}, in {project_name}, {from_label}"), some.then_some(StartMenu::All), cx)]
+            vec![pill("today-start-all", brand, cards::folded_words(&project_name, &from_label, fit.start), format!("Where a session starts: {agent_label}, in {project_name}, {from_label}"), some.then_some(StartMenu::All), cx)]
         } else {
             let account = if fit.short { cards::short_agent(&agent_label).to_string() } else { agent_label.clone() };
             vec![

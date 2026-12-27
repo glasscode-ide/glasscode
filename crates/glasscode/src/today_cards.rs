@@ -869,7 +869,13 @@ pub struct StartFit {
     pub short: bool,
     /// The second action ("Start session") has its words, not its icon alone.
     pub words: bool,
+    /// The one pill says the start point beside the project. Without it, it says the project alone:
+    /// that is a new worktree, as usual, and the tip has all three.
+    pub start: bool,
 }
+
+/// The start point of a session that gets a worktree of its own.
+pub const NEW_WORKTREE: &str = "New worktree";
 
 /// The room for the pills and the second action in a centre `centre` wide.
 pub fn start_room(centre: f32, mic: bool) -> f32 {
@@ -880,13 +886,16 @@ pub fn start_fit(room: f32, agent: &str, project: &str, from: &str, other: Optio
     let action = other.map_or(0., |label| PILL_GAP + OTHER_TAKES + pill_words(label));
     let pills = |agent: &str| pill_width(agent) + pill_width(project) + pill_width(from) + 2. * PILL_GAP;
     if pills(agent) + action <= room {
-        return StartFit { folded: false, short: false, words: true };
+        return StartFit { folded: false, short: false, words: true, start: true };
     }
     if pills(short_agent(agent)) + action <= room {
-        return StartFit { folded: false, short: true, words: true };
+        return StartFit { folded: false, short: true, words: true, start: true };
     }
-    let one = pill_width(&folded_words(project, from)).min(FOLDED_LEAST);
-    StartFit { folded: true, short: true, words: one + action <= room }
+    let one = pill_width(&folded_words(project, from, true));
+    let words = one.min(FOLDED_LEAST) + action <= room;
+    // A branch is worth its first letters; "New w…" is not.
+    let start = from != NEW_WORKTREE || !words || one + action <= room;
+    StartFit { folded: true, short: true, words, start }
 }
 
 /// "Personal" of "Claude · Personal"; an agent with no account's name keeps its own.
@@ -895,8 +904,8 @@ pub fn short_agent(label: &str) -> &str {
 }
 
 /// What the one pill says, beside the agent's mark.
-pub fn folded_words(project: &str, from: &str) -> String {
-    format!("{project} · {from}")
+pub fn folded_words(project: &str, from: &str, start: bool) -> String {
+    if start { format!("{project} · {from}") } else { project.to_string() }
 }
 
 /// Whether the greeting's row has room for the whole date beside `title`.
@@ -1494,14 +1503,14 @@ mod tests {
     #[test]
     fn the_start_box_is_one_row_at_every_width() {
         let fit = |centre: f32| start_fit(start_room(centre, false), "Claude · Personal", "shop", "New worktree", Some("Start session"));
-        let whole = StartFit { folded: false, short: false, words: true };
+        let whole = StartFit { folded: false, short: false, words: true, start: true };
         assert_eq!(fit(1000.), whole);
         assert_eq!(fit(1078.), fit(1000.), "the page is no wider than this");
         assert_eq!(fit(658.), StartFit { short: true, ..whole });
         assert_eq!(fit(630.), StartFit { short: true, ..whole });
-        assert_eq!(fit(538.), StartFit { folded: true, short: true, words: true });
-        assert_eq!(fit(420.), StartFit { folded: true, short: true, words: true });
-        assert_eq!(fit(360.), StartFit { folded: true, short: true, words: false });
+        assert_eq!(fit(538.), StartFit { folded: true, short: true, words: true, start: true });
+        assert_eq!(fit(420.), StartFit { folded: true, short: true, words: true, start: false }, "1100 with the right panel: not “New w…”");
+        assert_eq!(fit(360.), StartFit { folded: true, short: true, words: false, start: true });
         // What shows is in the room, and a narrower page never shows more.
         let mut before = 3;
         for centre in (320..=1000).rev() {
@@ -1519,7 +1528,7 @@ mod tests {
         assert_eq!(start_room(658., true), room - MIC_TAKES);
         // With no second action there is more room for the pills.
         let room = pill_width("Codex · Work") + pill_width("shop") + pill_width("main") + 2. * PILL_GAP;
-        assert_eq!(start_fit(room, "Codex · Work", "shop", "main", None), StartFit { folded: false, short: false, words: true });
+        assert_eq!(start_fit(room, "Codex · Work", "shop", "main", None), StartFit { folded: false, short: false, words: true, start: true });
         assert!(start_fit(room, "Codex · Work", "shop", "main", Some("Ask Max")).folded);
     }
 
@@ -1527,7 +1536,8 @@ mod tests {
     fn the_short_words_of_the_start_box() {
         assert_eq!(short_agent("Claude · Personal"), "Personal");
         assert_eq!(short_agent("Claude"), "Claude");
-        assert_eq!(folded_words("shop", "New worktree"), "shop · New worktree");
+        assert_eq!(folded_words("shop", NEW_WORKTREE, true), "shop · New worktree");
+        assert_eq!(folded_words("shop", NEW_WORKTREE, false), "shop");
     }
 
     #[test]
