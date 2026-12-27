@@ -446,8 +446,18 @@ pub fn row_button(id: SharedString, glyph: &'static [u8], on_click: OnClick) -> 
 }
 
 /// The buttons of a row, over its right end while the pointer is on the row (or its menu is
-/// open). They cover the counts under them, which show again when the pointer leaves.
+/// open). They cover the counts under them, which show again when the pointer leaves; the words that
+/// go on under them fade out.
 fn hover_buttons(group: SharedString, keep: bool, buttons: Vec<AnyElement>) -> Div {
+    let (ground, mut clear) = (theme::hover(), theme::hover());
+    clear.a = 0.;
+    let fade = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(theme::sz(-16.))
+        .w(theme::sz(16.))
+        .bg(gpui::linear_gradient(90., gpui::linear_color_stop(clear, 0.), gpui::linear_color_stop(ground, 1.)));
     div()
         .absolute()
         .top_0()
@@ -457,9 +467,10 @@ fn hover_buttons(group: SharedString, keep: bool, buttons: Vec<AnyElement>) -> D
         .items_center()
         .gap(theme::sz(2.))
         .pl(theme::sz(4.))
-        .rounded(theme::sz(5.))
-        .bg(theme::hover())
+        .rounded_r(theme::sz(5.))
+        .bg(ground)
         .when(!keep, |d| d.invisible().group_hover(group, |s| s.visible()))
+        .child(fade)
         .children(buttons)
 }
 
