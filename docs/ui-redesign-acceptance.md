@@ -55,10 +55,10 @@ Do the steps in Dark at 100 % first. The steps use the Windows keys; the macOS k
 
 | # | Screen | Steps | P | F | – | Conditions box |
 |---|---|---|---|---|---|---|
-| 1 | Shell and title bar | 10 | | | | |
+| 1 | Shell and title bar | 14 | | | | |
 | 2 | Tree sidebar | 10 | | | | |
 | 3 | Today | 19 | | | | |
-| 4 | Session view and tabs | 10 | | | | |
+| 4 | Session view and tabs | 15 | | | | |
 | 5 | File tabs | 9 | | | | |
 | 6 | Editor | 13 | | | | |
 | 7 | Board | 9 | | | | |
@@ -212,6 +212,7 @@ Slices U03 and U05. Use a home with two projects and three sessions.
 | 11 | At 900 x 560, click the right panel button. Press Esc. Click it again, then click beside the panel. | The panel lies over the right side of the page, 320 wide, and what is under it is dim. Esc closes it, and so does a click beside it, which does nothing else. The button shows as pressed only while the panel is open. | |
 | 12 | At 900 x 560 and 130 %, click the left panel button, then the right one. | The sidebar lies over the page from the left; the right panel then takes its place. The two are never open at once. A click on a session closes the sidebar and shows the session. | |
 | 13 | Make the window 1440 x 900 again. Quit and start again. | Both panels are back beside the page at their widths: a small window does not change what is saved. | |
+| 14 | Start a copy with `GLASSCODE_DEBUG_NOTIFY=toast` and `GLASSCODE_DEBUG_OPEN=wt-remove:<end of a path>`, then with `new`, then with `handoff`. Look at 1440 x 900 and at 900 x 560, at 100 % and 130 %. | The message at no time lies on the dialog, its title or its buttons: it is over the dialog, or under it when only there is room, with as many of its lines as fit. Where the dialog has the height of the window it is one thin line at the top edge, clear of the window buttons. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|

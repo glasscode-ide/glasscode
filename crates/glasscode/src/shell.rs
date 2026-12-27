@@ -373,7 +373,9 @@ impl Workspace {
         self.keyboard_from_dialog(window, cx);
         self.drawer_settle(window, cx);
         let modal = self.modal.as_ref().map(|m| m.render(self, window, cx));
-        let over_dialog = modal.is_some() || self.gh.files.tabs.ask.is_some();
+        // The dialog on top, for a message that comes while one is open.
+        let dialog = if self.gh.files.tabs.ask.is_some() { Some(&self.unsaved_dialog) } else { modal.is_some().then_some(&self.dialog) };
+        let dialog = dialog.map(|keeps| keeps.card.clone());
         let title_bar = frames::part(frames::Part::Title, || self.render_title_bar(window, cx).into_any_element());
         let left = self.side_shows(Side::Left).then(|| frames::part(frames::Part::Left, || self.render_left(window, cx)));
         let main = frames::part(frames::Part::Main, || self.render_main(window, cx));
@@ -460,29 +462,11 @@ impl Workspace {
             .when_some(modal, |d, modal| d.child(modal))
             .when_some(self.render_palette(cx), |d, palette| d.child(palette))
             .when_some(self.toast.as_ref().map(|t| crate::notify_ui::cut_short(&t.0)), |d, message| {
-                // The foot of the window is where the buttons of a dialog may be: with one open the
-                // message goes to the top, over the dimmed window.
-                let place = if over_dialog {
-                    div().absolute().top(theme::sz(12.)).left_0().right_0().flex().justify_center()
-                } else {
-                    div().absolute().bottom(theme::sz(toast_bottom)).right(toast_right)
-                };
-                d.child(
-                    deferred(
-                        place.child(div()
-                            .max_w(toast_width)
-                            .px_4()
-                            .py_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(theme::border_strong())
-                            .bg(theme::selected())
-                            .text_color(theme::text())
-                            .shadow_lg()
-                            .child(div().overflow_hidden().text_ellipsis().line_clamp(crate::notify_ui::TOAST_LINES).child(message))),
-                    )
-                    .with_priority(if over_dialog { 9 } else { 3 }),
-                )
+                // Beside a dialog, and not at the foot of the window, where its buttons may be.
+                d.child(match dialog {
+                    Some(card) => deferred(crate::notify_ui::ToastOverDialog::new(message, card)).with_priority(9),
+                    None => deferred(div().absolute().bottom(theme::sz(toast_bottom)).right(toast_right).child(crate::notify_ui::toast_box(message).max_w(toast_width))).with_priority(3),
+                })
             })
             .children(frames::last_mark())
             .into_any_element();

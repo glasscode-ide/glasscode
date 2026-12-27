@@ -139,11 +139,13 @@ pub struct Keeps {
     first: Rc<Cell<bool>>,
     /// The room at the last frame: in another one the field may be out of view.
     room: Cell<Option<Room>>,
+    /// Where its box is, as each frame lays it out: a message goes beside it (`notify_ui::ToastOverDialog`).
+    pub card: Rc<Cell<Option<Bounds<Pixels>>>>,
 }
 
 impl Keeps {
     pub fn new(cx: &App) -> Self {
-        Keeps { focus: cx.focus_handle(), list: Rc::new(Cell::new(None)), back: Cell::new(None), scroll: ScrollHandle::new(), typed_in: RefCell::new(None), arrives: Cell::new(false), reveal: Rc::new(Cell::new(false)), first: Rc::new(Cell::new(false)), room: Cell::new(None) }
+        Keeps { focus: cx.focus_handle(), list: Rc::new(Cell::new(None)), back: Cell::new(None), scroll: ScrollHandle::new(), typed_in: RefCell::new(None), arrives: Cell::new(false), reveal: Rc::new(Cell::new(false)), first: Rc::new(Cell::new(false)), room: Cell::new(None), card: Rc::new(Cell::new(None)) }
     }
 
     /// The list that is open in it.
@@ -293,6 +295,7 @@ impl Frame {
             .child(div().flex().flex_none().ml_auto().gap_2().children(self.buttons));
         let (own, order) = (keeps.focus.clone(), handles);
         let reveal = keeps.reveal.clone();
+        let card = keeps.card.clone();
         deferred(
             div()
                 .id(self.id)
@@ -351,6 +354,7 @@ impl Frame {
                         .border_color(theme::border_strong())
                         .bg(theme::dialog())
                         .shadow_lg()
+                        .child(canvas(move |bounds, _, _| card.set(Some(bounds)), |_, _, _, _| ()).absolute().inset_0())
                         .child(head)
                         .children(body)
                         .children(self.notice.map(|notice| div().flex_none().px_5().pb_3().child(notice)))
