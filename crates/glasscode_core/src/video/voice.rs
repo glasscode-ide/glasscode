@@ -134,10 +134,12 @@ impl Narrator {
 
 /// How films are made unless the person says otherwise (in `state.json`; the key is not here).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "Kept")]
 pub struct FilmDefaults {
     pub voice: Reader,
     pub narrator: Narrator,
+    /// Not under its old name ([`Kept::length`]), and not at all while nobody set one.
+    #[serde(rename = "film_length", skip_serializing_if = "Length::is_auto")]
     pub length: Length,
     /// The narrator's words are not written in the picture: they are a subtitles file beside it.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -147,6 +149,29 @@ pub struct FilmDefaults {
     /// The film waits until the person has seen its storyboard.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub storyboard_first: bool,
+}
+
+/// [`FilmDefaults`] as the file has them.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Kept {
+    voice: Reader,
+    narrator: Narrator,
+    film_length: Option<Length>,
+    /// From before a film could be as long as it needs. "standard" was the default then and was
+    /// written with every save, so it does not say that anyone chose it, and who did not choose gets
+    /// today's default. The other lengths were chosen.
+    length: Option<Length>,
+    captions_off: bool,
+    music_off: bool,
+    storyboard_first: bool,
+}
+
+impl From<Kept> for FilmDefaults {
+    fn from(kept: Kept) -> FilmDefaults {
+        let length = kept.film_length.or(kept.length.filter(|length| *length != Length::Standard)).unwrap_or_default();
+        FilmDefaults { voice: kept.voice, narrator: kept.narrator, length, captions_off: kept.captions_off, music_off: kept.music_off, storyboard_first: kept.storyboard_first }
+    }
 }
 
 // ----- the key ---------------------------------------------------------------------------------
@@ -562,5 +587,20 @@ mod tests {
         let chosen = FilmDefaults { voice: Reader::None, narrator: Narrator::Noir, length: Length::Long, captions_off: true, music_off: true, storyboard_first: true };
         assert_eq!(serde_json::from_value::<FilmDefaults>(json!(chosen)).unwrap(), chosen);
         assert_eq!(serde_json::from_value::<FilmDefaults>(json!({ "voice": "system" })).unwrap(), FilmDefaults { voice: Reader::System, ..FilmDefaults::default() });
+    }
+
+    /// Every save wrote a length before, chosen or not.
+    #[test]
+    fn a_length_nobody_chose_gives_way_to_the_new_default() {
+        let read = |file: serde_json::Value| serde_json::from_value::<FilmDefaults>(file).unwrap();
+        let older = |length: &str| read(json!({ "voice": "system", "narrator": "noir", "length": length }));
+        assert_eq!(older("standard"), FilmDefaults { voice: Reader::System, narrator: Narrator::Noir, length: Length::Auto, ..FilmDefaults::default() });
+        assert_eq!([older("quick").length, older("long").length, older("walkthrough").length], [Length::Quick, Length::Long, Length::Walkthrough]);
+        // One that is chosen now stays, Standard too, and an earlier Glasscode finds no word it does not know.
+        for length in Length::ALL {
+            let kept = json!(FilmDefaults { length, ..FilmDefaults::default() });
+            assert!(kept.get("length").is_none() && kept.get("film_length").is_none() == length.is_auto(), "{kept}");
+            assert_eq!(read(kept).length, length);
+        }
     }
 }
