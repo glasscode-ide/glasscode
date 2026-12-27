@@ -19,7 +19,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::CursorShape;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui::{
     App, AppContext, BorderStyle, Bounds, ClipboardItem, Context, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, Hsla,
@@ -792,6 +792,21 @@ fn grid_tail<T>(term: &Term<T>, max_lines: usize, typed: bool) -> String {
     // The input box's rows (its two rules and what is between them), and its last column.
     let rows: Vec<i32> = (start..=bottom).collect();
     let input_box = typed.then(|| input_box_span(rows.iter().map(|&line| (0..columns).map(move |col| grid[Line(line)][Column(col)].c)))).flatten();
+    // What stands right of the box on its rows is Claude's companion. It is drawn in one colour, and
+    // so is the small one that visits it, which stands over the end of the box and touches it.
+    let colour = |line: i32, col: usize| {
+        let cell = &grid[Line(line)][Column(col)];
+        (!cell.c.is_whitespace() && cell.fg != Color::Named(NamedColor::Foreground)).then_some(cell.fg)
+    };
+    let mut companion = Vec::new();
+    if let Some((first, end, last)) = input_box {
+        for (i, &line) in rows.iter().enumerate().take(end + 1).skip(first) {
+            companion.extend((last + 1..columns).filter_map(|col| colour(line, col)));
+            if first < i && i < end && last + 1 < columns && colour(line, last + 1).is_some() {
+                companion.extend(colour(line, last));
+            }
+        }
+    }
     let mut out = String::new();
     for (i, &line) in rows.iter().enumerate() {
         let row = &grid[Line(line)];
@@ -803,8 +818,9 @@ fn grid_tail<T>(term: &Term<T>, max_lines: usize, typed: bool) -> String {
         let mut text = String::new();
         for col in 0..last {
             let cell = &row[Column(col)];
+            let of_companion = || matches!(input_box, Some((first, end, last)) if first < i && i < end && col + REACH > last) && companion.contains(&cell.fg);
             if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                text.push(if typed && cell.flags.contains(Flags::DIM) { ' ' } else { cell.c });
+                text.push(if typed && (cell.flags.contains(Flags::DIM) || of_companion()) { ' ' } else { cell.c });
             }
         }
         let wrapped = typed && columns > 0 && row[Column(columns - 1)].flags.contains(Flags::WRAPLINE);
@@ -817,6 +833,9 @@ fn grid_tail<T>(term: &Term<T>, max_lines: usize, typed: bool) -> String {
     }
     out
 }
+
+/// How many of the box's last columns Claude's companion and its visitor can stand over: 6 as seen.
+const REACH: usize = 12;
 
 /// Where a program's input box is among `rows` (each row's characters, a cell each): the indexes
 /// of its two rules (the last two rows with at least 20 cells of `─`, as `ci_fix::prompt_box` finds
@@ -904,6 +923,34 @@ mod box_tests {
             let named = screen(37, &[&format!("❯ {words}")]).replacen(&"─".repeat(106), &rule, 1);
             let read = typed(&named);
             assert_eq!(crate::ci_fix::prompt_box(&read).as_deref(), Some(words), "{read}");
+        }
+    }
+
+    /// A small white one visits Stamp now and then. It stands over the end of the box, and Stamp
+    /// moves to the box's edge (as captured, in two places).
+    #[test]
+    fn a_visitor_over_the_box_is_not_in_it() {
+        let (white, green) = ("\x1b[38;2;255;255;255m", "\x1b[38;2;78;186;101m");
+        let visit = |body: usize, col: usize| {
+            format!(
+                "\x1b[{};{}H{white}.-.   {green}.-----.\x1b[{};{}H{white}((◉))\x1b[{};{}H{green}((◉)v(◉)) \x1b[{};{}H{white}`-´\\_{green}(\\\u{a0}'\u{a0}'\u{a0}/) \x1b[m",
+                body - 2,
+                col + 1,
+                body - 1,
+                col,
+                body - 1,
+                col + 6,
+                body,
+                col + 1
+            )
+        };
+        let read = |first: usize, lines: &[&str], col: usize| crate::ci_fix::prompt_box(&typed(&format!("{}{}", screen(first, lines), visit(first + lines.len(), col))));
+        for col in [101, 102] {
+            assert_eq!(read(37, &["❯ fix the token refresh"], col).as_deref(), Some("fix the token refresh"));
+            assert_eq!(read(37, &["❯\u{a0}\x1b[2mTry \"refactor AppModel.swift\"\x1b[m"], col).as_deref(), Some(""));
+            assert_eq!(read(34, &["❯ fix the token refresh", "  run the tests", "  then push", "  and tell me"], col).as_deref(), Some("fix the token refresh run the tests then push and tell me"));
+            // Words of the companion's colour are words, away from its reach.
+            assert_eq!(read(37, &["❯ \x1b[38;2;78;186;101m/compact\x1b[m the plan"], col).as_deref(), Some("/compact the plan"));
         }
     }
 
