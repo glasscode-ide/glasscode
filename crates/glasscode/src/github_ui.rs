@@ -860,7 +860,7 @@ impl Workspace {
         body = body.child(section("reviews", reviews_open, "Reviews", reviews_summary, changes_requested.then(theme::removed)).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.gh_toggle(&k, "reviews", reviews_open, cx))));
         if reviews_open {
             let rows: Vec<AnyElement> = if d.reviewers.is_empty() {
-                vec![div().text_size(theme::sz(12.)).text_color(theme::muted()).child("No reviews or review requests yet.").into_any_element()]
+                vec![div().px(theme::sz(CARD_PAD)).text_size(theme::sz(12.)).text_color(theme::muted()).child("No reviews or review requests yet.").into_any_element()]
             } else {
                 d.reviewers
                     .iter()

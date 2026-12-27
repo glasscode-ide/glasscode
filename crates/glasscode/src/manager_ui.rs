@@ -58,6 +58,9 @@ pub struct PageUi {
 /// Things to say to it, one click each.
 pub(crate) const TRY: [&str; 5] = ["Give me today's update", "What needs me?", "What is blocked?", "Which follow-ups are open?", "Explain what my last session changed"];
 
+/// Under this height of the window (as at 100 %) the manager's empty chat has no orb.
+const LOW_WINDOW: f32 = 500.;
+
 /// How many items of the conversation the panel lays out: Today draws ten times a second while
 /// its backdrop moves, and each item is laid out on each frame (measured in a debug build: about
 /// 2 ms an item). The earlier ones are one click away ("Show earlier messages").
@@ -941,7 +944,10 @@ impl Workspace {
         let typing = input.as_ref().is_some_and(|input| input.read(cx).focus_handle_clone().is_focused(window));
         let body = match stage {
             Stage::Chat if talk => div().flex().flex_col().flex_1().min_h_0().child(self.manager_talk(cx)).child(self.assistant_composer(docked, input, typing, cx)).into_any_element(),
-            Stage::Chat => self.assistant_chat(docked, input, typing, cx),
+            Stage::Chat => {
+                let low = f32::from(window.viewport_size().height) / theme::scale() < LOW_WINDOW;
+                self.assistant_chat(docked, low, input, typing, cx)
+            }
             Stage::FollowUps => {
                 let content = self.manager_followups(cx);
                 self.stage_scroll(content)
@@ -1158,7 +1164,7 @@ impl Workspace {
     }
 
     /// The conversation and its box.
-    fn assistant_chat(&self, docked: bool, input: Option<gpui::Entity<TextInput>>, typing: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn assistant_chat(&self, docked: bool, low: bool, input: Option<gpui::Entity<TextInput>>, typing: bool, cx: &mut Context<Self>) -> AnyElement {
         let limit = DOCKED_ITEMS + self.manager.page.earlier;
         let view = if docked { ThreadView { id: "manager-thread", limit, compact: false, fold: true, topics: true } } else { ThreadView { id: "overlay-thread", limit: FLOATING_ITEMS, compact: true, fold: true, topics: false } };
         // The conversation is longer than what is laid out: the earlier part is one click away.
@@ -1174,7 +1180,8 @@ impl Workspace {
                 cx.notify();
             })))
         });
-        // Nothing said yet, and nothing wrong: what the panel is for, in the middle of it.
+        // Nothing said yet, and nothing wrong: what the panel is for, in the middle of it. A low
+        // window has room for the words only: the orb would lie over the tabs above it.
         let quiet = self.mchat.items.is_empty() && self.mchat.turn.is_none() && self.mchat.queue.is_empty() && !self.chat_fails();
         let body = if quiet {
             let name = self.state.manager.name.clone();
@@ -1183,11 +1190,12 @@ impl Workspace {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_center()
                 .gap(theme::sz(10.))
                 .px(theme::sz(24.))
-                .child(self.manager_orb("manager-empty-orb", 40., false, mark(40., true)))
+                .when(!low, |d| d.child(self.manager_orb("manager-empty-orb", 40., false, mark(40., true))))
                 .child(div().text_size(theme::sz(14.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(format!("Ask {name}")))
                 .child(
                     div()
