@@ -578,6 +578,7 @@ pub const INVENTORY: &[Capability] = &[
     op("Manager", "a chip in the chat that opens a session or a pull request", "chat_open", "ui.open"),
     op("Manager", "Stop the answer being written", "chat_stop", "manager.stop"),
     op("Manager", "the bubble: open or close the chat over the window", "render_manager_bubble", "ui.panel"),
+    local("Manager", "the bubble's words: close them", "bubble_close"),
     op("Manager", "close the chat over the window", "assistant_header", "ui.panel"),
     op("Manager", "open the full conversation from the chat", "show_manager", "manager.show"),
     op("Manager", "send in the chat over the window", "chat_overlay_send", "manager.ask"),

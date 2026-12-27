@@ -389,7 +389,7 @@ impl Workspace {
             .max_w(theme::sz(MAX_WIDTH))
             .px(theme::sz(20.))
             .pt(theme::sz(16.))
-            .pb(theme::sz(24.))
+            .pb(self.foot(24.))
             .child(header);
         // The first read of "Mine" has nothing to show yet: rows that stand for what comes.
         let first_load = self.today.prs.is_none() && self.today.prs_loading;

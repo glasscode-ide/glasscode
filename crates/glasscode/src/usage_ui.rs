@@ -325,7 +325,7 @@ impl Workspace {
             .h_full()
             .overflow_y_scroll()
             .bg(theme::bg())
-            .child(div().max_w(theme::sz(1200.)).mx_auto().px_7().py_6().flex().flex_col().gap_5().child(header).child(body))
+            .child(div().max_w(theme::sz(1200.)).mx_auto().px_7().pt_6().pb(self.foot(24.)).flex().flex_col().gap_5().child(header).child(body))
             .into_any_element()
     }
 

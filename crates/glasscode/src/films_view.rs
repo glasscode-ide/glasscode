@@ -620,7 +620,7 @@ impl Workspace {
         };
         let count = shelf::cards(&self.films.list).into_iter().filter(|card| self.film_shows(card[0])).count();
         let header = self.films_header(any, count, room < NARROW, project.as_deref(), window, cx);
-        let page = div().flex().flex_col().gap(theme::sz(GAP)).w_full().max_w(theme::sz(MAX_WIDTH)).px(theme::sz(MARGIN)).pt(theme::sz(16.)).pb(theme::sz(24.)).child(header).child(body);
+        let page = div().flex().flex_col().gap(theme::sz(GAP)).w_full().max_w(theme::sz(MAX_WIDTH)).px(theme::sz(MARGIN)).pt(theme::sz(16.)).pb(self.foot(24.)).child(header).child(body);
         let scroll = window.use_keyed_state("films-scroll", cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let layer = self.backdrop_layer(crate::tickets_view::BACKDROP, window, cx);
         div()

@@ -1083,7 +1083,7 @@ impl Workspace {
                 .gap(theme::sz(GROUP_GAP))
                 .px(theme::sz(if narrow { 12. } else { 20. }))
                 .pt(theme::sz(12.))
-                .pb(theme::sz(40.))
+                .pb(self.foot(40.))
                 .children(chips)
                 .child(column),
         );

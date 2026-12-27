@@ -253,23 +253,37 @@ pub fn bar_accounts(accounts: &[Account]) -> Vec<Account> {
 pub struct Fit {
     /// The words after each meter's percent.
     pub words: bool,
+    pub saved: bool,
+    /// The versions of the CLIs, or what is wrong with them.
+    pub cli: bool,
     /// The second meter (the week) of each account.
     pub week: bool,
-    pub cli: bool,
-    pub saved: bool,
+    /// The plan of the session's account.
+    pub plan: bool,
     pub github: bool,
-    pub account: bool,
+    /// The meters; else one item with the highest of them.
+    pub meters: bool,
 }
 
-/// The texts of the bar's items, to measure.
+/// The texts of the bar's items, to measure. The branch, the changes and the account are of the
+/// session on screen.
+#[derive(Clone, Copy, Default)]
 pub struct Texts<'a> {
-    pub branch: &'a str,
-    pub changes: &'a str,
+    pub branch: Option<&'a str>,
+    pub changes: Option<&'a str>,
+    /// The agent with its account's name, and with its plan too.
+    pub account: Option<(&'a str, &'a str)>,
     pub github: Option<&'a str>,
     pub cli: Option<&'a str>,
+    /// `cli` says that something is wrong, not only the versions.
+    pub warning: bool,
     pub saved: &'a str,
-    pub account: Option<&'a str>,
 }
+
+/// The versions of the CLIs show from this width of the window on.
+const VERSIONS_FROM: f32 = 1100.;
+/// The manager's orb, where it is in the bar.
+pub const ORB: f32 = 18.;
 
 // Estimates at 100 %, for 11.5 px text; generous, so that an item goes before the bar clips one.
 const CHAR: f32 = 6.4;
@@ -282,8 +296,9 @@ const ICON: f32 = 13.;
 const INNER_GAP: f32 = 5.;
 const ACCOUNT_GAP: f32 = 10.;
 const SAVED_DOT: f32 = 12.;
-const BRANCH_MAX: f32 = 180.;
-const GITHUB_MAX: f32 = 200.;
+pub const BRANCH_MAX: f32 = 180.;
+pub const ACCOUNT_MAX: f32 = 200.;
+pub const GITHUB_MAX: f32 = 200.;
 
 fn text_width(text: &str) -> f32 {
     text.chars().count() as f32 * CHAR
@@ -333,29 +348,40 @@ fn counts_width(counts: &Summary) -> f32 {
         + 2. * 2.
 }
 
-/// What the bar takes whatever the width (the 5-hour meters with their percent, refresh, the
-/// branch, changes and the counts), and the width of each optional part in the order they give
-/// way: the meters' words, the week meters, the CLI versions, the saved sessions, the GitHub
-/// account, the agent with its account. Logical widths, as at 100 %.
-pub fn widths(usage: &[Account], texts: &Texts, counts: Option<&Summary>) -> (f32, [f32; 6]) {
+/// The one item the meters fold to.
+fn fullest_width(accounts: &[Account]) -> f32 {
+    fullest(accounts).map_or(0., |m| ITEM_PADDING + ICON + INNER_GAP + text_width(&m.percent) + GAP)
+}
+
+/// The meter that is nearest to its limit.
+fn fullest(accounts: &[Account]) -> Option<&Meter> {
+    accounts.iter().flat_map(|a| &a.meters).max_by(|a, b| a.fraction.total_cmp(&b.fraction))
+}
+
+/// What the bar takes whatever the width (the branch, changes, the agent with its account, one item
+/// for the usage, and the counts with the orb), and the width of each optional part in the order they
+/// give way: the meters' words, the saved sessions, the CLI versions, the week meters, the account's
+/// plan, the GitHub account, the meters. Logical widths, as at 100 %.
+pub fn widths(usage: &[Account], texts: &Texts, counts: Option<&Summary>) -> (f32, [f32; 7]) {
     let shown = bar_accounts(usage);
+    let account = |text: &str| (text_width(text) + GAP).min(ACCOUNT_MAX);
     let kept = BAR_PADDING
-        + usage_width(&shown, false, false)
-        + ((texts.branch.chars().count() + 1) as f32 * MONO_CHAR).min(BRANCH_MAX)
-        + GAP
-        + text_width(texts.changes)
-        + GAP
+        + texts.branch.map_or(0., |t| ((t.chars().count() + 1) as f32 * MONO_CHAR).min(BRANCH_MAX) + GAP)
+        + texts.changes.map_or(0., |t| text_width(t) + GAP)
+        + texts.account.map_or(0., |(short, _)| account(short))
+        + fullest_width(&shown)
         + counts.map_or(0., counts_width)
+        + ORB
+        + 10.
         + mic_width(crate::glasscode_ui::VOICE);
     let optional = [
         usage_width(&shown, true, true) - usage_width(&shown, false, true),
-        usage_width(&shown, false, true) - usage_width(&shown, false, false),
-        texts.cli.map_or(0., |t| text_width(t) + GAP),
         text_width(texts.saved) + SAVED_DOT + GAP,
-        texts
-            .github
-            .map_or(0., |t| text_width(t).min(GITHUB_MAX) + GAP),
-        texts.account.map_or(0., |t| text_width(t) + GAP),
+        texts.cli.map_or(0., |t| text_width(t) + GAP),
+        usage_width(&shown, false, true) - usage_width(&shown, false, false),
+        texts.account.map_or(0., |(short, long)| account(long) - account(short)),
+        texts.github.map_or(0., |t| text_width(t).min(GITHUB_MAX) + GAP),
+        usage_width(&shown, false, false) - fullest_width(&shown),
     ];
     (kept, optional)
 }
@@ -375,25 +401,13 @@ pub fn give_way(room: f32, kept: f32, optional: &[f32]) -> Vec<bool> {
     shown
 }
 
-/// The parts of a bar `width` pixels wide on the screen at `scale` that show. Nothing the bar had
-/// before goes while a part of the new meters can go first.
-pub fn fit_at(
-    width: f32,
-    scale: f32,
-    usage: &[Account],
-    texts: &Texts,
-    counts: Option<&Summary>,
-) -> Fit {
-    let (kept, optional) = widths(usage, texts, counts);
-    let shown = give_way(width / scale, kept, &optional);
-    Fit {
-        words: shown[0],
-        week: shown[1],
-        cli: shown[2],
-        saved: shown[3],
-        github: shown[4],
-        account: shown[5],
-    }
+/// The parts that show of a bar `width` wide in a window `window` wide (logical widths).
+pub fn fit(window: f32, width: f32, usage: &[Account], texts: &Texts, counts: Option<&Summary>) -> Fit {
+    let versions = window >= VERSIONS_FROM || texts.warning;
+    let texts = Texts { cli: texts.cli.filter(|_| versions), ..*texts };
+    let (kept, optional) = widths(usage, &texts, counts);
+    let shown = give_way(width, kept, &optional);
+    Fit { words: shown[0], saved: shown[1], cli: shown[2] && versions, week: shown[3], plan: shown[4], github: shown[5], meters: shown[6] }
 }
 
 /// The left edge of a popover `width` wide over its item (its left and right edge, when the bar
@@ -1020,6 +1034,7 @@ fn item(id: &'static str, on: bool) -> Stateful<Div> {
         .cursor_pointer()
         .when(on, |d| d.bg(theme::selected()).text_color(theme::text()))
         .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+        .active(|s| s.bg(theme::selected()))
 }
 
 // Rows of the popovers. Text on glass is `text`, `text_soft` or `card_soft_text` only.
@@ -1451,8 +1466,20 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let shown = bar_accounts(accounts);
-        if shown.is_empty() {
+        let Some(fullest) = fullest(&shown) else {
             return Vec::new();
+        };
+        let open = self.popover == Some(Popover::Usage);
+        let toggle = |this: &mut Workspace, _: &ClickEvent, window: &mut Window, cx: &mut Context<Workspace>| this.status_toggle(Popover::Usage, window, cx);
+        // One item: the limit that is the nearest. Its popover has them all.
+        if !fit.meters {
+            let color = if fullest.hot { theme::attention() } else { theme::muted() };
+            let one = item("status-usage", open)
+                .child(anchor(0))
+                .child(icons::icon(icons::GAUGE, sz(ICON), sz(ICON), color))
+                .child(fullest.percent.clone())
+                .tooltip(ui::tip("The limit you are nearest to. A click shows them all."));
+            return vec![one.on_click(cx.listener(toggle)).into_any_element()];
         }
         let meters = shown.iter().map(|account| {
             div()
@@ -1486,13 +1513,11 @@ impl Workspace {
                         }),
                 )
         });
-        let usage = item("status-usage", self.popover == Some(Popover::Usage))
+        let usage = item("status-usage", open)
             .gap(sz(ACCOUNT_GAP))
             .child(anchor(0))
             .children(meters)
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.status_toggle(Popover::Usage, window, cx)
-            }));
+            .on_click(cx.listener(toggle));
         let loading = self.usage.loading;
         let refresh = item("status-usage-refresh", false)
             .child(icons::icon(
@@ -1512,7 +1537,8 @@ impl Workspace {
     }
 
     /// The counts on the right: memory, terminals with the orphans, ports (nothing before the
-    /// first read); then, where voice exists, the microphone of the voice screen (U19).
+    /// first read); then, where voice exists, the microphone of the voice screen (U19), and the
+    /// manager's orb where it does not float over the page.
     pub(crate) fn status_counts(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         self.status_start(cx);
         let mic = crate::glasscode_ui::VOICE.then(|| {
@@ -1529,8 +1555,9 @@ impl Workspace {
                 )
                 .into_any_element()
         });
+        let orb = self.status_orb(cx);
         let Some(summary) = self.status_summary() else {
-            return mic.into_iter().collect();
+            return mic.into_iter().chain(orb).collect();
         };
         let resources = self.popover == Some(Popover::Resources);
         let open = |popover: Popover| {
@@ -1568,6 +1595,7 @@ impl Workspace {
         ]
         .into_iter()
         .chain(mic)
+        .chain(orb)
         .collect()
     }
 
@@ -2354,13 +2382,20 @@ mod tests {
 
     fn busy_texts() -> Texts<'static> {
         Texts {
-            branch: "⎇ feat/board-drag",
-            changes: "12 changed",
+            branch: Some("⎇ feat/board-drag"),
+            changes: Some("12 changed"),
+            account: Some(("Claude · Personal", "Claude · Personal (Max)")),
             github: Some("acme-bot (work)"),
             cli: Some("Claude 2.1.3 · Codex 0.50.0"),
+            warning: false,
             saved: "12 sessions saved · restored on relaunch",
-            account: Some("Claude · Personal"),
         }
+    }
+
+    /// The parts of a bar in a window `window` px wide on the screen at `scale`.
+    fn fit_in(window: f32, scale: f32, usage: &[Account], texts: &Texts) -> Fit {
+        let logical = window / scale;
+        fit(logical, logical - crate::shell::RAIL - crate::shell::INSET, usage, texts, Some(&counts()))
     }
 
     fn counts() -> Summary {
@@ -2385,62 +2420,59 @@ mod tests {
         assert_eq!(give_way(50., 50., &[0., 10.]), [false, false]);
     }
 
-    /// In a wide window everything shows; as it narrows, the new meters give way before any item
-    /// the bar had, and the order holds at each width; in the narrowest window at 130 % what is
-    /// kept still fits.
+    /// In a wide window everything shows; as it narrows, the parts give way in their order. The
+    /// branch, the changes and the agent's account always show, and fit in the narrowest window at
+    /// 130 %.
     #[test]
     fn the_bar_fits_at_each_width_and_scale() {
-        let (usage, texts, counts) = (two_accounts(), busy_texts(), counts());
-        let all = Fit {
-            words: true,
-            week: true,
-            cli: true,
-            saved: true,
-            github: true,
-            account: true,
-        };
-        assert_eq!(fit_at(2560., 1., &usage, &texts, Some(&counts)), all);
-        let as_list = |f: Fit| [f.words, f.week, f.cli, f.saved, f.github, f.account];
+        let (usage, texts) = (two_accounts(), busy_texts());
+        let all = Fit { words: true, saved: true, cli: true, week: true, plan: true, github: true, meters: true };
+        assert_eq!(fit_in(2560., 1., &usage, &texts), all);
+        let as_list = |f: Fit| [f.words, f.saved, f.cli, f.week, f.plan, f.github, f.meters];
         let mut last = as_list(all);
         for width in (500..2560).rev().step_by(10) {
             for scale in [0.9, 1., 1.15, 1.3] {
-                let shown = as_list(fit_at(width as f32, scale, &usage, &texts, Some(&counts)));
-                // Once a part gives way, each part before it in the order has given way too.
-                let first_kept = shown.iter().position(|s| *s).unwrap_or(shown.len());
-                assert!(
-                    shown[first_kept..].iter().all(|s| *s),
-                    "{shown:?} at {width} px and {scale}"
-                );
+                let shown = as_list(fit_in(width as f32, scale, &usage, &texts));
+                // Once a part gives way, each part before it in the order has given way too, but for
+                // the versions, which also have a width of their own.
+                let mut order = shown.to_vec();
+                order.remove(2);
+                let first_kept = order.iter().position(|s| *s).unwrap_or(order.len());
+                assert!(order[first_kept..].iter().all(|s| *s), "{shown:?} at {width} px and {scale}");
                 if scale == 1. {
-                    assert!(
-                        shown.iter().zip(last).all(|(now, before)| !now || before),
-                        "nothing comes back as the window narrows"
-                    );
+                    assert!(shown[3..].iter().zip(&last[3..]).all(|(now, before)| !now || *before), "nothing comes back as the window narrows");
                     last = shown;
                 }
             }
         }
-        let (kept, optional) = widths(&usage, &texts, Some(&counts));
-        assert!(
-            kept <= 900. / 1.3,
-            "the essentials fit at 900 px and 130 %: {kept}"
-        );
-        assert!(optional.iter().all(|w| *w >= 0.));
-        // 900 px at 130 %: the meters keep their percent; the rest gives way.
-        assert_eq!(
-            fit_at(900., 1.3, &usage, &texts, Some(&counts)),
-            Fit {
-                words: false,
-                week: false,
-                cli: false,
-                saved: false,
-                github: false,
-                account: false
-            }
-        );
-        // With no limit known, the old items get the room: at 1440 px all of them show.
-        let old = fit_at(1440., 1., &[], &texts, Some(&counts));
-        assert!(old.cli && old.saved && old.github && old.account, "{old:?}");
+        // 900 px at 130 %: one item for the usage, and what always shows ends in an ellipsis at the
+        // worst, for this is with generous estimates.
+        let small = fit_in(900., 1.3, &usage, &texts);
+        assert_eq!(small, Fit { words: false, saved: false, cli: false, week: false, plan: false, github: false, meters: false });
+        let (kept, optional) = widths(&usage, &texts, Some(&counts()));
+        assert!(optional.iter().all(|w| *w >= 0.), "{optional:?}");
+        let short = |text: &str, width: f32| width - width.min(text.chars().count() as f32 * 4.);
+        let slack = short("⎇ feat/board-drag", 126.) + short("Claude · Personal", 109.);
+        assert!(kept - slack <= 900. / 1.3 - 62., "{kept} with {slack} to give");
+        // With no limit known the others get the room: at 1440 px all of them show.
+        let old = fit_in(1440., 1., &[], &texts);
+        assert!(old.cli && old.saved && old.github, "{old:?}");
+    }
+
+    /// The versions go under 1100 whatever room there is; what is wrong with a CLI stays.
+    #[test]
+    fn the_versions_need_a_wide_window() {
+        let texts = Texts { cli: Some("Claude 2.1.3"), saved: "1 session saved", ..Texts::default() };
+        assert!(fit_in(1100., 1., &[], &texts).cli && !fit_in(1099., 1., &[], &texts).cli);
+        assert!(!fit_in(1300., 1.3, &[], &texts).cli, "as at 100 %");
+        assert!(fit_in(900., 1., &[], &Texts { warning: true, ..texts }).cli);
+    }
+
+    #[test]
+    fn the_folded_usage_is_the_nearest_limit() {
+        let usage = two_accounts();
+        assert_eq!(fullest(&usage).map(|m| m.percent.as_str()), Some("84%"));
+        assert_eq!(fullest(&[]), None);
     }
 
     /// Where voice exists (macOS) the microphone of the voice screen takes room at the right end:
@@ -2455,7 +2487,7 @@ mod tests {
         assert_eq!(mic_width(false), 0.);
         assert!(with > without);
         assert!(
-            with <= 900. / 1.3,
+            with <= 900. / 1.15 - 62.,
             "the essentials with the microphone: {with}"
         );
         let all = with + optional.iter().sum::<f32>();

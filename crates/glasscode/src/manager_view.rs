@@ -82,6 +82,8 @@ pub struct ManagerUi {
     /// It speaks until then (the bubble pulses), and the caption stays a little longer.
     pub speaking_until: Option<Instant>,
     pub caption_until: Option<Instant>,
+    /// The words of the bubble that the person closed: it stays closed until it has others to say.
+    pub(crate) bubble_shut: Option<String>,
     pub tour: Option<Tour>,
     pub highlight: Option<Highlight>,
     pub scene: Option<ScenePlay>,
@@ -128,6 +130,7 @@ impl ManagerUi {
             caption: String::new(),
             speaking_until: None,
             caption_until: None,
+            bubble_shut: None,
             tour: None,
             highlight: None,
             scene: None,

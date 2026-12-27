@@ -329,10 +329,8 @@ impl Workspace {
         orb_place(self.window_logical(), self.view, beside, self.view == View::Board && self.tickets.selected.is_some())
     }
 
-    fn orb_floats(&self) -> bool {
-        // On Today its panel is in the right panel, and there is no orb while that shows.
-        let none = !self.state.manager.enabled || (self.view == View::Today && self.side_shows(Side::Right));
-        !none && self.orb_place() == OrbPlace::Floats
+    pub(crate) fn orb_floats(&self) -> bool {
+        self.orb_shows() && self.orb_place() == OrbPlace::Floats
     }
 
     /// The space at the foot of a page or a panel that reaches into the orb's corner: `usual`, and

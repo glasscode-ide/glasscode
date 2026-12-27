@@ -386,7 +386,7 @@ impl Workspace {
         // panel) or while a popover of the status bar takes that corner. A toast goes above the
         // bubble, and to the left of the open panel.
         let bubble = (self.view != View::FirstRun && self.popover.is_none()).then(|| self.render_manager_bubble(window, cx)).flatten();
-        let toast_bottom = if bubble.is_some() && !self.mchat.overlay { 96. } else { 40. };
+        let toast_bottom = if self.orb_floats() && !self.mchat.overlay { 96. } else { 40. };
         // On Today the manager's box is at the foot of the right panel: a toast goes beside the
         // panel, not on the box.
         let beside = if bubble.is_some() && self.mchat.overlay {
@@ -941,17 +941,15 @@ impl Workspace {
             )
     }
 
-    /// The left side of the status bar: a usage meter for each account with limits and their
-    /// refresh (U17), then the items the bar had: branch, changes, GitHub account, CLI versions,
-    /// saved sessions, and the agent with its account. In a narrow window parts give way in the
-    /// order of `status_bar::fit_at`: the meters' words and week meters first.
+    /// The left side of the status bar: the branch, the changes and the agent with its account of the
+    /// session on screen, which always show; then the usage meters with their refresh (U17), the
+    /// GitHub account, the CLI versions and the saved sessions, which give way in a narrow window
+    /// (`status_bar::fit`).
     pub fn status_left(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let session = self.active_session();
         let account = session.and_then(|s| {
-            s.account_id
-                .as_deref()
-                .and_then(|id| self.state.account(id))
-                .map(|a| format!("{} · {}", s.agent.name(), a.display()))
+            let account = s.account_id.as_deref().and_then(|id| self.state.account(id))?;
+            Some((format!("{} · {}", s.agent.name(), account.label), format!("{} · {}", s.agent.name(), account.display())))
         });
         let cli_warning = self
             .cli_status
@@ -973,15 +971,9 @@ impl Workspace {
         } else {
             Some(cli_ok).filter(|ok| !ok.is_empty())
         };
-        let branch = format!(
-            "⎇ {}",
-            session.map(|s| s.branch.clone()).unwrap_or_default()
-        );
-        let changes = if self.changes.is_empty() {
-            "Clean".to_string()
-        } else {
-            format!("{} changed", self.changes.len())
-        };
+        // Of the session on screen: without one there is nothing to say.
+        let branch = session.map(|s| format!("⎇ {}", s.branch));
+        let changes = session.map(|_| if self.changes.is_empty() { "Clean".to_string() } else { format!("{} changed", self.changes.len()) });
         let github =
             session.and_then(|s| crate::github_accounts_ui::status_label(self, &s.project_id));
         let saved = {
@@ -999,22 +991,17 @@ impl Workspace {
         };
         let usage = self.status_accounts();
         let texts = crate::status_bar::Texts {
-            branch: &branch,
-            changes: &changes,
+            branch: branch.as_deref(),
+            changes: changes.as_deref(),
+            account: account.as_ref().map(|(short, long)| (short.as_str(), long.as_str())),
             github: github.as_deref(),
             cli: cli.as_deref(),
+            warning,
             saved: &saved,
-            account: account.as_deref(),
         };
-        let fit = crate::status_bar::fit_at(
-            self.window_width,
-            theme::scale(),
-            &usage,
-            &texts,
-            self.status_summary().as_ref(),
-        );
-        // The long items also end in an ellipsis; the branch and the GitHub account keep their
-        // room up to a width.
+        let width = self.window_width / theme::scale();
+        let fit = crate::status_bar::fit(self.window_logical(), width, &usage, &texts, self.status_summary().as_ref());
+        // Each ends in an ellipsis at its width, or before where the bar has no room at all.
         let item = || {
             div()
                 .min_w_0()
@@ -1022,17 +1009,18 @@ impl Workspace {
                 .whitespace_nowrap()
                 .text_ellipsis()
         };
-        let kept = |width: f32| item().flex_none().max_w(theme::sz(width));
-        let mut items = self.status_usage(&usage, fit, cx);
-        items.push(
-            kept(180.)
-                .font_family(theme::MONO_FONT)
-                .child(branch)
-                .into_any_element(),
-        );
-        items.push(div().flex_none().child(changes).into_any_element());
+        let kept = |width: f32| item().flex_shrink(1.).max_w(theme::sz(width));
+        let mut items: Vec<AnyElement> = Vec::new();
+        if let Some(branch) = branch {
+            items.push(kept(crate::status_bar::BRANCH_MAX).font_family(theme::MONO_FONT).child(branch).into_any_element());
+        }
+        items.extend(changes.map(|changes| div().flex_none().whitespace_nowrap().child(changes).into_any_element()));
+        if let Some((short, long)) = account {
+            items.push(kept(crate::status_bar::ACCOUNT_MAX).child(if fit.plan { long } else { short }).into_any_element());
+        }
+        items.extend(self.status_usage(&usage, fit, cx));
         if let Some(label) = github.filter(|_| fit.github) {
-            items.push(kept(200.).child(label).into_any_element());
+            items.push(kept(crate::status_bar::GITHUB_MAX).child(label).into_any_element());
         }
         if let Some(cli) = cli.filter(|_| fit.cli) {
             items.push(
@@ -1059,9 +1047,6 @@ impl Workspace {
                     .child(item().child(saved))
                     .into_any_element(),
             );
-        }
-        if let Some(account) = account.filter(|_| fit.account) {
-            items.push(item().child(account).into_any_element());
         }
         items
     }
