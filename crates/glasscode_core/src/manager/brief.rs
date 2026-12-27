@@ -458,7 +458,12 @@ fn sentences(found: &[Item], waiting: &Waiting, asks: usize, next: &str) -> Vec<
 
     // What needs the person.
     let names: Vec<String> = found.iter().filter(|i| i.kind == "needs_you" && i.show.is_some()).filter_map(|i| i.text.split(" needs you").next().map(str::to_string)).collect();
-    out.push(opening(waiting, &names));
+    let mut first = opening(waiting, &names);
+    // "Nothing needs you" and then "2 things are blocked" would contradict each other.
+    if waiting.count() == 0 && found.iter().any(|i| matches!(i.kind, "review" | "blocked")) {
+        first = "Nothing waits for your answer.".to_string();
+    }
+    out.push(first);
 
     // The rest, most important first: the number, and the first one when there is room.
     let mut more: Vec<(String, Option<String>)> = Vec::new();
@@ -813,7 +818,7 @@ mod tests {
         fewer.sessions.retain(|s| s.id == "s-ci" || s.id == "s-conf");
         fewer.review_asks.clear();
         let text = build(&settings, &Data::default(), &fewer, 10_000).text;
-        assert_eq!(text, "Nothing needs you right now. 2 things are blocked. First: Checks fail on PR 13 (Servers table). Next I keep watching your sessions and pull requests, and tell you when something changes.");
+        assert_eq!(text, "Nothing waits for your answer. 2 things are blocked. First: Checks fail on PR 13 (Servers table). Next I keep watching your sessions and pull requests, and tell you when something changes.");
 
         // A quiet day still makes three sentences.
         let quiet = build(&settings, &Data::default(), &Snapshot::default(), 10_000);
