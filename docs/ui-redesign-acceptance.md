@@ -208,7 +208,10 @@ Slices U03 and U05. Use a home with two projects and three sessions.
 | 7 | Click Back two times, then click Board in the sidebar. | Forward is faint: a new place clears the forward list. | |
 | 8 | Double-click the title bar. Double-click again. Drag the title bar. Use the three window buttons. | Maximize, restore, move, minimize and close work. Close quits. | |
 | 9 | Hide the right panel, choose the Checks tab in a session, make the left sidebar wider. Quit with Ctrl+Shift+Q and start again. | The panels, their widths and the right panel's tab are as you left them. | |
-| 10 | Make the window 900 x 560. | The title bar gives way in this order: the word Glasscode, then the place, then the words of the search field (its icon and key stay). The window buttons stay. | |
+| 10 | Make the window 900 x 560, then set the scale to 130 %. | At 900 x 560 the title bar keeps the place and the search field. At 130 % the place goes and the field becomes a button beside Forward; a click on it opens the palette. The server pill keeps its dot and its name, and the window buttons stay. | |
+| 11 | At 900 x 560, click the right panel button. Press Esc. Click it again, then click beside the panel. | The panel lies over the right side of the page, 320 wide, and what is under it is dim. Esc closes it, and so does a click beside it, which does nothing else. The button shows as pressed only while the panel is open. | |
+| 12 | At 900 x 560 and 130 %, click the left panel button, then the right one. | The sidebar lies over the page from the left; the right panel then takes its place. The two are never open at once. A click on a session closes the sidebar and shows the session. | |
+| 13 | Make the window 1440 x 900 again. Quit and start again. | Both panels are back beside the page at their widths: a small window does not change what is saved. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
@@ -274,14 +277,18 @@ with the switch on, a Claude session shows a line in place of its program.
 |---|---|---|---|
 | 1 | Open a session of the worktree. | One tab for each session of the worktree, "+" after them, and the Chat and Terminal control at the right of the strip. | |
 | 2 | Click each tab. Close one with its ×. Click "+". | Each session shows. The × closes the session and its neighbour shows. "+" does what the sidebar's "+" does. | |
-| 3 | Look at the header in the column. | One row that wraps: agent mark, project and branch, account, state; the account menu, Browser, Hand off, "⋯". | |
+| 3 | Look at the header in the column. | One row, at each width: agent mark, project and branch, account, state; the account menu, Browser, Hand off, "⋯". | |
 | 4 | In a Claude session, switch Chat and Terminal. | The Chat view and the terminal. A Shell session has the terminal only. | |
 | 5 | Click Files, Changes, Checks and Pull request in the right panel. Start with `GLASSCODE_DEBUG_RIGHT_TAB=checks:sample`, then `pr:sample`. | Each tab. With the sample, a made-up pull request with a failed, a running and passed checks. | |
 | 6 | With "Backdrop behind sessions" on, then off (Settings › Appearance). | On: the backdrop behind the column, the conversation and the message box on glass, the terminal opaque with a margin. Off: a plain ground. | |
-| 7 | Make the centre narrower (wider sidebars, smaller window). | The Chat and Terminal control moves from the strip to the header, then into the "⋯" menu. | |
+| 7 | Make the centre narrower (wider sidebars, smaller window). | The Chat and Terminal control stays at the end of the tab strip. Under 540 px of header, Browser and Hand off go into the "⋯" menu, and a long path loses its start ("…/feat/cache"). | |
 | 8 | Open the "⋯" menu and click each entry. | The menu stays inside the header; a click on it does what the entry says and does not reach the left sidebar. | |
 | 9 | With a real Claude session (signed in, outside a scratch check): send a prompt that needs a permission. | While Claude works, the mark beside its words is a still dot (no turning spinner). The question shows as buttons in Chat; an answer reaches Claude. | |
 | 10 | In a chat with many exchanges (a few hundred), with the moving backdrop behind sessions: type in the message box, then scroll the conversation. | Each letter shows at once; the scroll does not stutter. (The frame log of U12 showed a letter one or two frames after the key and 17 to 38 frames each second while scrolling; nobody looked.) | |
+| 11 | At 900 x 560, open six files from the Files tab. | The tabs scroll sideways in one row and the one in front stays in view. The button with an arrow at the end lists all tabs; a click on a line brings that tab to the front. | |
+| 12 | Open a changed file at 900 x 560. | One row: the name, its state, Edit and Preview, Diff and File, "⋯". The menu has Open in, Copy path and Mention in session. In a wide window these three are buttons. | |
+| 13 | At 900 x 560, find the manager. Then make the window 1440 x 900. | In the small window it is at the right end of the status bar, with its count. In the wide one it floats over the foot of the right panel, and the last button of each tab ends beside or above it. | |
+| 14 | Ask the manager to say something long, then press the × of what it says. | Three lines at most, cut after a word. The × closes it; the next thing it says shows again. While a dialog, the palette or a panel is over the page, it does not show. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
@@ -422,8 +429,8 @@ Slice U17. Use a home with made-up limits for one Claude and one Codex account, 
 
 | # | Do | Must see | P / F / – |
 |---|---|---|---|
-| 1 | Look at the status bar. | Left: a usage meter for each account with limits (5 hours and week; hot colour from 80 %), refresh, then branch, changes, the GitHub account, CLI versions, saved sessions, agent and account. Right: memory, terminals, ports. | |
-| 2 | Make the window narrower. | Parts give way in this order: the meters' words, the week meters, the CLI versions, the saved sessions, the GitHub account, agent and account. The right side stays. | |
+| 1 | Look at the status bar. | Left: branch, changes, agent and account, then a usage meter for each account with limits (5 hours and week; hot colour from 80 %), refresh, the GitHub account, CLI versions, saved sessions. Right: memory, terminals, ports. | |
+| 2 | Make the window narrower. | The branch, the changes and the agent's account always show, and the right side stays. The others give way in this order: the meters' words, the saved sessions, the CLI versions (always under 1100 px), the week meters, the account's plan, the GitHub account. Last the meters become one item with the highest percent; a click on it opens the same list. | |
 | 3 | Click a meter. Click "Open usage". | The Usage popover: each account with its limits and reset times. "Open usage" opens the Usage page. | |
 | 4 | Click the memory. | The Resources popover: project, worktree and program, with processor and memory. | |
 | 5 | Click × on a program; confirm. | One confirm line ("End <program> and N under it?"); the program ends. | |
@@ -709,7 +716,6 @@ others have no slice yet.
 - A few pixels at the outer ring of the voice orb's glow show as dots in the dark theme with the
   smooth finish (U19). The cause was not found; a correction needs a change in `vendor/` or a
   composite of the orb on the processor (U23).
-- Today at 900 x 560 and 130 %, with both side panels shown, cuts its date line (U23).
 - At 900 x 560 and 130 % the sign-in terminal of the first run shows only its top lines, with no
   scroll (U18).
 - Closing a session draws the change about 0.75 s after the click (U10; the build before too).
