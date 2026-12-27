@@ -170,7 +170,7 @@ fn command(label: &str, icon: &'static [u8], hint: &str, keys: String, run: Run)
 /// What was typed names nothing here: a film can explain it. None when nothing was typed.
 fn film_item(typed: &str) -> Option<Item> {
     let topic = typed.split_whitespace().collect::<Vec<_>>().join(" ");
-    (!topic.is_empty()).then(|| Item::new(Group::Commands, Mark::Icon(icons::FILM), format!("Show me how: {topic}"), "A short film about it".into(), "", Target::Film(topic)))
+    (!topic.is_empty()).then(|| Item::new(Group::Commands, Mark::Icon(icons::FILM), format!("Show me how: {topic}"), "A film about it".into(), "", Target::Film(topic)))
 }
 
 fn session_item(id: &str, title: String, agent: AgentKind, branch: &str, project: &str, state: RowState) -> Item {
@@ -597,7 +597,7 @@ impl Workspace {
             }),
             command("Add a project…", icons::FOLDER, "", keymap::label(&AddProject), |ws, window, cx| ws.prompt_add_project(window, cx)),
             command("Hand off this session…", icons::SESSIONS, "", keymap::label(&Handoff), |ws, window, cx| ws.open_handoff(None, None, window, cx)),
-            command("Show me how…", icons::FILM, "A short film that explains the work", String::new(), |ws, window, cx| ws.open_film_tab_here(None, window, cx)),
+            command("Show me how…", icons::FILM, "A film that explains the work", String::new(), |ws, window, cx| ws.open_film_tab_here(None, window, cx)),
             command("Show or hide the left sidebar", icons::PANEL_LEFT, "", keymap::label(&ToggleLeftPanel), |ws, _, cx| ws.toggle_left(cx)),
             command("Show or hide the side panel", icons::PANEL_RIGHT, "", keymap::label(&ToggleRightPanel), |ws, _, cx| ws.toggle_right(cx)),
             command("Browser", icons::GEAR, "Settings", String::new(), |ws, window, cx| ws.open_settings(crate::settings_ui::Section::Browser, window, cx)),

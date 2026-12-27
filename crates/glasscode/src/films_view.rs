@@ -685,7 +685,7 @@ impl Workspace {
             .py(theme::sz(64.))
             .child(icons::icon(icons::FILM, theme::sz(28.), theme::sz(28.), theme::text_soft()))
             .child(div().text_size(theme::sz(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("No films yet"))
-            .child(quiet("A film is a short cartoon with a voice. It explains a session, a pull request, or anything you ask about your code.").max_w(theme::sz(380.)).text_center())
+            .child(quiet("A film is a cartoon with a voice. It explains a session, a pull request, or anything you ask about, in your code or outside it.").max_w(theme::sz(380.)).text_center())
             .child(does(ui::main_button("films-first", Some(icons::PLUS), "New film").mt(theme::sz(8.)), Act::Make, cx));
         crate::motion::fade_in("films-empty", card).into_any_element()
     }
