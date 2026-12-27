@@ -2389,20 +2389,14 @@ fn pending_card(ws: &Workspace, id: u64) -> bool {
     ws.control.approvals.iter().any(|a| a.id == id && a.pending.is_some())
 }
 
-/// "Waits 23 h more", "Waits 12 min more": how long a pending action still waits.
+/// "23 h left", "12 min left": how long a pending action still waits.
 fn waits_for(expires_ms: u64) -> String {
     let left = expires_ms.saturating_sub(glasscode_core::clock::now_ms()) / 60_000;
     match left {
-        0 => "It is about to expire.".to_string(),
-        m if m < 120 => format!("Waits {m} min more."),
-        m => format!("Waits {} h more.", m / 60),
+        0 => "about to expire".to_string(),
+        m if m < 120 => format!("{m} min left"),
+        m => format!("{} h left", m / 60),
     }
-}
-
-fn clip_command(command: &str) -> String {
-    let short: String = command.chars().take(220).collect();
-    let short = short.lines().take(4).collect::<Vec<_>>().join("\n");
-    if short.len() < command.len() { format!("{short} …") } else { short }
 }
 
 fn lower_first(text: &str) -> String {
@@ -2440,12 +2434,21 @@ fn avatar(name: &str) -> AnyElement {
         .into_any_element()
 }
 
-/// An agent's request waiting for the person: what it wants to do, the command, Allow / Deny.
-/// `compact` for the Chat view.
+/// Where a request comes from and how long it waits, in one line: "In “Make the cache forget” ·
+/// 23 h left". A card under its own session's conversation (`compact`) does not name it.
+fn approval_place(session: Option<&str>, compact: bool, waits: Option<String>) -> String {
+    let place = session.filter(|_| !compact).map(|title| format!("In “{title}”"));
+    let parts: Vec<String> = place.into_iter().chain(waits).collect();
+    upper_first(&parts.join(" · "))
+}
+
+/// An agent's request that waits for the person, in plain words: what it asks, where it comes from
+/// and why it has to ask. What would run, as it is stored (the op with every argument, never
+/// clipped, or the command), is behind "Details" (`open`). One filled button: Approve.
+/// `compact` for the Chat view and under a terminal.
 pub fn render_approval(a: &Approval, compact: bool, open: bool, cx: &mut Context<Workspace>) -> AnyElement {
     let id = a.id;
-    // With the v2 engine (M21.2): who asks and the rule that asks, the expiry, and the full
-    // payload, which opens and is never clipped; the answer is the `approvals.decide` op.
+    // With the v2 engine (M21.2) the answer is the `approvals.decide` op.
     let pending = a.pending.as_ref();
     let decide = move |allow: bool| {
         move |this: &mut Workspace, _: &ClickEvent, window: &mut Window, cx: &mut Context<Workspace>| {
@@ -2456,16 +2459,18 @@ pub fn render_approval(a: &Approval, compact: bool, open: bool, cx: &mut Context
             }
         }
     };
-    let from = match (&a.caller.session_title, compact) {
-        (Some(t), false) => format!("From “{t}”."),
-        _ => String::new(),
-    };
+    let place = approval_place(a.caller.session_title.as_deref(), compact, pending.map(|p| waits_for(p.expires_ms)));
+    let raw = open.then(|| match pending {
+        Some(p) => format!("{}\n{}", p.op_name(), p.payload()),
+        None => a.command.clone(),
+    });
+    let line = |words: String| div().text_size(theme::sz(12.5)).line_height(theme::sz(18.)).text_color(theme::muted()).child(words);
     div()
         .flex()
         .flex_col()
-        .gap(theme::sz(12.))
-        .p(theme::sz(16.))
-        .rounded(theme::sz(14.))
+        .gap(theme::sz(10.))
+        .p(theme::sz(14.))
+        .rounded(theme::sz(12.))
         .border_1()
         .border_color(theme::border())
         .bg(theme::raised())
@@ -2473,115 +2478,60 @@ pub fn render_approval(a: &Approval, compact: bool, open: bool, cx: &mut Context
         .child(
             div()
                 .flex()
-                .items_center()
-                .gap_2()
-                .child(div().flex_none().size(theme::sz(22.)).rounded_full().bg(theme::warn_bg()).flex().items_center().justify_center().text_color(crate::sidebar::attention()).text_size(theme::sz(12.)).font_weight(FontWeight::BOLD).child("?"))
-                .child(div().flex_1().min_w_0().font_weight(FontWeight::SEMIBOLD).text_size(theme::sz(13.5)).text_color(theme::text_strong()).child(format!("{} to {}", glasscode_core::caller::who_does(&a.caller.who, "ask"), a.what))),
-        )
-        .when(!from.is_empty(), |d| d.child(div().text_size(theme::sz(13.)).text_color(theme::text_soft()).child(from)))
-        .when_some(a.why.clone().filter(|_| pending.is_some()), |d, why| d.child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child(format!("Why it asks: {why}."))))
-        .when_some(pending.map(|p| waits_for(p.expires_ms)), |d, expiry| d.child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child(expiry)))
-        .when(pending.is_none(), |d| d.child(div().px(theme::sz(10.)).py(theme::sz(8.)).rounded(theme::sz(8.)).bg(theme::hover()).font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).max_h(theme::sz(72.)).overflow_hidden().child(clip_command(&a.command))))
-        .when_some(pending, |d, p| {
-            let payload = p.payload();
-            let lines = payload.lines().count();
-            let shown = if open { payload.clone() } else { payload.lines().take(4).collect::<Vec<_>>().join("\n") };
-            d.child(
-                div()
-                    .px(theme::sz(10.))
-                    .py(theme::sz(8.))
-                    .rounded(theme::sz(8.))
-                    .bg(theme::hover())
-                    .font_family(theme::MONO_FONT)
-                    .text_size(theme::sz(12.))
-                    .text_color(theme::text_soft())
-                    .child(format!("{}\n{shown}", p.op_name())),
-            )
-            .when(lines > 4, |d| {
-                d.child(
+                .items_start()
+                .gap(theme::sz(8.))
+                .child(div().flex_none().pt(theme::sz(2.)).child(icons::icon(icons::SHIELD, theme::sz(15.), theme::sz(15.), theme::attention())))
+                .child(
                     div()
-                        .id(SharedString::from(format!("approval-payload-{id}-{compact}")))
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .gap(theme::sz(4.))
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_size(theme::sz(13.5)).line_height(theme::sz(19.)).text_color(theme::text_strong()).child(format!("{} to {}", glasscode_core::caller::who_does(&a.caller.who, "ask"), a.what)))
+                        .when(!place.is_empty(), |d| d.child(line(place)))
+                        .when_some(a.why.clone().filter(|_| pending.is_some()), |d, why| d.child(line(format!("Why it asks: {why}.")))),
+                ),
+        )
+        .when_some(raw, |d, raw| {
+            d.child(div().px(theme::sz(10.)).py(theme::sz(8.)).rounded(theme::sz(8.)).bg(theme::hover()).font_family(theme::MONO_FONT).text_size(theme::sz(12.)).line_height(theme::sz(18.)).text_color(theme::text_soft()).child(raw))
+        })
+        .child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(theme::sz(8.))
+                .child(ui::main_button(SharedString::from(format!("approve-{id}-{compact}")), None, "Approve").on_click(cx.listener(decide(true))))
+                .child(ui::quiet_button(SharedString::from(format!("deny-{id}-{compact}")), None, "Deny").on_click(cx.listener(decide(false))))
+                .child(div().flex_1())
+                .child(
+                    ui::word_link(SharedString::from(format!("approval-details-{id}-{compact}")), if open { "Hide details" } else { "Details" })
                         .text_size(theme::sz(12.5))
-                        .text_color(theme::muted())
-                        .cursor_pointer()
-                        .hover(|s| s.text_color(theme::text()))
+                        .aria_expanded(open)
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                             if !this.control.expanded.remove(&id) {
                                 this.control.expanded.insert(id);
                             }
                             cx.notify();
-                        }))
-                        .child(if open { "Show less".to_string() } else { format!("Show all {lines} lines") }),
-                )
-            })
-        })
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(theme::sz(6.))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("approve-{id}-{compact}")))
-                        .flex_1()
-                        .h(theme::sz(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme::sz(8.))
-                        .bg(theme::text_strong())
-                        .text_color(theme::bg())
-                        .text_size(theme::sz(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .cursor_pointer()
-                        .hover(|s| s.opacity(0.88))
-                        .on_click(cx.listener(decide(true)))
-                        .child(if pending.is_some() { "Approve" } else { "Allow" }),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("deny-{id}-{compact}")))
-                        .flex_1()
-                        .h(theme::sz(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme::sz(8.))
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::raised())
-                        .text_size(theme::sz(13.))
-                        .text_color(theme::text())
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
-                        .on_click(cx.listener(decide(false)))
-                        .child("Deny"),
+                        })),
                 ),
         )
-        .when_some(a.always_in.clone(), |d, project| {
+        .when(a.always_in.is_some() || (a.caller.session.is_some() && a.allow_here), |d| {
             d.child(
                 div()
-                    .id(SharedString::from(format!("approve-always-{id}-{compact}")))
-                    .self_center()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .ml(theme::sz(-4.))
+                    .gap(theme::sz(2.))
                     .text_size(theme::sz(12.5))
-                    .text_color(theme::muted())
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme::text()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.control_offer_always(id, cx)))
-                    .child(format!("Always allow this in {project}")),
-            )
-        })
-        .when(a.caller.session.is_some() && a.allow_here, |d| {
-            d.child(
-                div()
-                    .id(SharedString::from(format!("approve-session-{id}-{compact}")))
-                    .self_center()
-                    .text_size(theme::sz(12.5))
-                    .text_color(theme::muted())
-                    .cursor_pointer()
-                    .hover(|s| s.text_color(theme::text()))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.control_decide(id, true, true, window, cx)))
-                    .child("Allow this for the rest of the session"),
+                    .when_some(a.always_in.clone(), |d, project| {
+                        d.child(ui::word_link(SharedString::from(format!("approve-always-{id}-{compact}")), format!("Always allow this in {project}")).max_w_full().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.control_offer_always(id, cx))))
+                    })
+                    .when(a.caller.session.is_some() && a.allow_here, |d| {
+                        d.child(ui::word_link(SharedString::from(format!("approve-session-{id}-{compact}")), "Allow this for the rest of the session").max_w_full().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.control_decide(id, true, true, window, cx))))
+                    }),
             )
         })
         .into_any_element()

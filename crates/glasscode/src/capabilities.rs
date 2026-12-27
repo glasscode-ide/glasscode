@@ -487,7 +487,7 @@ pub const INVENTORY: &[Capability] = &[
     person("Today", "an approval card: Always allow this in <project>", "control_offer_always", "Only you can allow something always in a project.", Place::View(View::Today)),
     person("Today", "always allow? Allow always", "control_always_confirmed", "Only you can change a project's policy.", Place::View(View::Today)),
     local("Today", "always allow? Cancel", "close_modal"),
-    local("Today", "an approval card: Show all lines", "render_approval"),
+    local("Today", "an approval card: Details, with the request as it came", "render_approval"),
     op("Notification", "an approval: Review", "open_today", "ui.open"),
     person("Settings", "the policy changed: Import this change", "control_answer_policy", "Only you can import a change to a project's policy.", Place::Settings(Section::Projects)),
     person("Settings", "the policy changed: Keep what I approved", "control_answer_policy", "Only you can decide about a change to a project's policy.", Place::Settings(Section::Projects)),
