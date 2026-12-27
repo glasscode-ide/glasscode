@@ -74,6 +74,7 @@ mod today_ui;
 mod theme;
 mod ui;
 mod update_ui;
+mod usage_fit;
 mod usage_ui;
 mod video_make;
 mod video_ops;

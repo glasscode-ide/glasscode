@@ -525,6 +525,8 @@ pub const INVENTORY: &[Capability] = &[
     // ----- status bar, usage, resources, ports
     op("Status bar", "the usage of each account", "status_usage", "usage.get"),
     op("Usage", "the usage page", "render_usage", "app.open"),
+    local("Usage", "in a small window, the menu of whose usage shows", "usage_choice"),
+    local("Usage", "in a small window, the menu of how many days show", "usage_choice"),
     planned("Status bar", "processes and ports", "status_popover", "process.list"),
     planned("Status bar", "end a process", "end_question", "process.end"),
     planned("Status bar", "end the orphans", "end_orphans_question", "process.end"),

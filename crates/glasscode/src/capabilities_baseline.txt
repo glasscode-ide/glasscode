@@ -1,7 +1,7 @@
 # The raw click handlers (`.on_click(` and `cx.listener(`) of each file of crates/glasscode/src, and the
 # rows of the inventory then (capabilities.rs, baseline_only_goes_down). A count may only go down,
 # unless the same change adds inventory rows.
-rows 502
+rows 504
 backdrop.rs 8
 browser_ui.rs 14
 catch_up_ui.rs 4
@@ -17,7 +17,7 @@ films_view.rs 6
 first_run.rs 32
 github_accounts_ui.rs 12
 github_ui.rs 54
-kit.rs 14
+kit.rs 12
 manager_chat.rs 34
 manager_settings.rs 56
 manager_ui.rs 61
@@ -48,7 +48,7 @@ today_cards.rs 4
 today_ui.rs 63
 trust_ui.rs 24
 update_ui.rs 2
-usage_ui.rs 7
+usage_ui.rs 12
 video_settings.rs 9
 video_tab.rs 4
 voice_view.rs 6

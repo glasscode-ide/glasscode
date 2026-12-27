@@ -91,14 +91,6 @@ pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(theme::sz(7.)).rounded_full().bg(color)
 }
 
-pub fn caps_label(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(theme::sz(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::muted())
-        .child(text.into())
-}
-
 /// A selectable card (used for radio-style choices in dialogs).
 pub fn choice_card(
     id: impl Into<ElementId>,
@@ -272,26 +264,6 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
         .child(label.into())
 }
 
-/// The pill of the one thing to do now ("Answer", "Fix with agent").
-pub fn action_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .px(theme::sz(8.))
-        .py(theme::sz(2.))
-        .rounded(theme::sz(5.))
-        .bg(theme::action())
-        .text_color(theme::on_action())
-        .text_size(theme::sz(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
-        .child(label.into())
-}
-
 /// A thin bar filled to `fraction` (0 to 1); `hot` makes the fill orange, for a limit that is
 /// near. It grows in a row; give it a width to stop that.
 pub fn meter(fraction: f32, hot: bool) -> Div {
@@ -411,6 +383,19 @@ pub fn quiet_icon(id: impl Into<ElementId>, glyph: &'static [u8], name: impl Int
     // The ✕ fills its square, and the others leave a margin in theirs.
     let side = if std::ptr::eq(glyph, icons::CLOSE) { 11. } else { 15. };
     pressable(compact(id).px_0().w(theme::sz(COMPACT)).text_color(theme::text_soft())).aria_label(name.clone()).tooltip(tip(name)).child(icons::icon(glyph, theme::sz(side), theme::sz(side), theme::text_soft()))
+}
+
+/// The button that reads a page again, its icon alone. While it reads (`busy`) the icon turns and a
+/// press does nothing; it is as wide then, so that what is beside it stays. `name` is what its `tip`
+/// says then or now.
+pub fn read_again(id: &'static str, name: impl Into<SharedString>, busy: bool) -> Stateful<Div> {
+    let name = name.into();
+    let square = compact(id).px_0().w(theme::sz(COMPACT)).border_color(theme::border()).text_color(theme::text_soft()).aria_label(name.clone()).tooltip(tip(name));
+    // The arc turns only for as long as something is read.
+    if busy {
+        return square.child(crate::motion::spinner(SharedString::from(format!("{id}-spin")), 14., theme::text_soft()));
+    }
+    pressable(square).child(icons::icon(icons::REFRESH, theme::sz(14.), theme::sz(14.), theme::text_soft()))
 }
 
 /// Words that do something, in a line of quiet text.

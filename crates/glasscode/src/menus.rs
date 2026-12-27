@@ -137,6 +137,8 @@ pub const ACCOUNT: &str = "account";
 pub const MORE: &str = "more";
 pub const FILE_MORE: &str = "file-more";
 pub const TABS: &str = "tabs";
+pub const USAGE_ACCOUNTS: &str = "usage-accounts";
+pub const USAGE_DAYS: &str = "usage-days";
 
 /// The press that closed a menu from outside it, and which one: a click on the button of that very
 /// menu starts with this press, and must not open it again.
@@ -183,6 +185,9 @@ impl Workspace {
         if let Some(menu) = self.today.menu {
             return Some(menu.name().into());
         }
+        if self.view == View::Usage && self.usage.menu.is_some() {
+            return self.usage.menu.map(String::from);
+        }
         self.tickets.picker.map(String::from)
     }
 
@@ -198,6 +203,7 @@ impl Workspace {
         self.gh.files.menu = None;
         self.today.menu = None;
         self.tickets.picker = None;
+        self.usage.menu = None;
         open
     }
 

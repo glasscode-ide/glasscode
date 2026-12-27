@@ -259,8 +259,8 @@ impl Workspace {
                         .rounded(theme::sz(6.))
                         .hover(|s| s.bg(theme::tint()))
                         .child(div().flex_1().text_size(theme::sz(12.)).text_color(theme::text_soft()).child("A row: tint on hover"))
-                        .child(ui::action_pill(SharedString::from(format!("kit-answer-{key}")), "Answer").on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.show_toast("action_pill pressed", cx)),
+                        .child(ui::pill(SharedString::from(format!("kit-answer-{key}")), "Answer").on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.show_toast("pill pressed", cx)),
                         )),
                 )
         };
@@ -314,10 +314,6 @@ impl Workspace {
                             .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(13.), theme::sz(13.), theme::text_soft()))
                             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_toast("pill pressed", cx))),
                     ),
-            )
-            .child(
-                row("action_pill")
-                    .child(ui::action_pill("kit-fix", "Fix with agent").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.show_toast("action_pill pressed", cx)))),
             )
             .child(row("meter").child(meter(0., false)).child(meter(0.22, false)).child(meter(0.84, true)).child(meter(1., true)))
             .child(
