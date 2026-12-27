@@ -819,22 +819,28 @@ fn grid_tail<T>(term: &Term<T>, max_lines: usize, typed: bool) -> String {
 }
 
 /// Where a program's input box is among `rows` (each row's characters, a cell each): the indexes
-/// of its two rules (the last two rows with a rule of `─` at least 20 long) and the last column the
-/// box takes, where the shorter of its rules ends. Claude Code 2.1.355 draws its companion
-/// (`/buddy`) right of the box on the same rows, in a colour of its own, not dimmed.
+/// of its two rules (the last two rows with at least 20 cells of `─`, as `ci_fix::prompt_box` finds
+/// them) and the last column the box takes, where the rule that goes further ends. A rule is as long
+/// as its longest run: Claude writes a session's name into the upper one. Claude Code 2.1.355 draws
+/// its companion (`/buddy`) right of the box on the same rows, in a colour of its own, not dimmed.
 fn input_box_span(rows: impl Iterator<Item = impl Iterator<Item = char>>) -> Option<(usize, usize, usize)> {
-    // Each rule row and the column its first run of `─` ends at.
+    // Each rule row, and the column its longest run of `─` ends at.
     let rules: Vec<(usize, usize)> = rows
         .enumerate()
         .filter_map(|(i, row)| {
-            let cells: Vec<char> = row.collect();
-            let first = cells.iter().position(|&c| c == '─')?;
-            let run = cells[first..].iter().take_while(|&&c| c == '─').count();
-            (run >= 20).then_some((i, first + run - 1))
+            let (mut cells, mut run, mut longest, mut end) = (0, 0, 0, 0);
+            for (col, c) in row.enumerate() {
+                run = if c == '─' { run + 1 } else { 0 };
+                cells += usize::from(c == '─');
+                if run > longest {
+                    (longest, end) = (run, col);
+                }
+            }
+            (cells >= 20).then_some((i, end))
         })
         .collect();
     let [.., (top, top_end), (bottom, bottom_end)] = rules[..] else { return None };
-    Some((top, bottom, top_end.min(bottom_end)))
+    Some((top, bottom, top_end.max(bottom_end)))
 }
 
 #[cfg(test)]
@@ -886,6 +892,19 @@ mod box_tests {
         // The rows above the box are read whole.
         let above = typed(&format!("\x1b[10;1H{}\x1b[10;110Hthe end of a line{}", "a".repeat(100), screen(37, &["❯ hi"])));
         assert!(above.contains("the end of a line"), "{above}");
+    }
+
+    /// Claude writes a session's name into the box's upper rule: what is typed past the name is
+    /// still in the box, and the companion still is not.
+    #[test]
+    fn a_name_in_the_rule_does_not_cut_the_box() {
+        let words = "a message that is longer than the first part of the rule, which the name of the session ends";
+        for name in [(60, 36), (2, 94), (94, 2)] {
+            let rule = format!("{} my name {}", "─".repeat(name.0), "─".repeat(name.1 + 1));
+            let named = screen(37, &[&format!("❯ {words}")]).replacen(&"─".repeat(106), &rule, 1);
+            let read = typed(&named);
+            assert_eq!(crate::ci_fix::prompt_box(&read).as_deref(), Some(words), "{read}");
+        }
     }
 
     #[test]
