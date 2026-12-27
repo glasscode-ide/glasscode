@@ -595,6 +595,11 @@ pub fn lines_element(id: impl Into<ElementId>, lines: &Lines, marks: bool, scrol
         .into_any_element()
 }
 
+/// The corners of the file's card, and how far inside its edges the lines are. The clip of an element is
+/// a rectangle, so a coloured row at the card's edge would paint over its corner.
+const CARD_RADIUS: f32 = 14.;
+const ROWS_INSET: f32 = 5.;
+
 /// The width of the line numbers: room for the largest one's digits, at least two.
 pub(crate) fn gutter_width(largest: usize) -> Pixels {
     let digits = largest.max(1).ilog10() as f32 + 1.;
@@ -1257,7 +1262,8 @@ impl Workspace {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(lines_element(if show_diff { "file-diff-lines" } else { "file-lines" }, lines, show_diff, scroll))
+                // The rows with a colour are square: they stay this far inside the card's round corners.
+                .child(div().flex_1().min_h_0().px(theme::sz(ROWS_INSET)).pb(theme::sz(ROWS_INSET)).child(lines_element(if show_diff { "file-diff-lines" } else { "file-lines" }, lines, show_diff, scroll)))
                 // Lines do not wrap: the thumb says there is more of them, and moves them.
                 .child(ui::across_bar(scroll.0.borrow().base_handle.clone(), tab.across_grab.clone()))
                 .into_any_element(),
@@ -1270,7 +1276,7 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .rounded(theme::sz(14.))
+            .rounded(theme::sz(CARD_RADIUS))
             .border_1()
             .border_color(theme::border())
             .bg(theme::panel())
@@ -1320,6 +1326,13 @@ mod tests {
 
     fn texts(lines: &Lines) -> Vec<&str> {
         lines.lines.iter().map(|l| l.text.as_ref()).collect()
+    }
+
+    /// The corner of a row is inside the arc of the card's corner.
+    #[test]
+    fn a_coloured_row_stays_inside_the_cards_corners() {
+        let off = CARD_RADIUS - ROWS_INSET;
+        assert!(off.hypot(off) <= CARD_RADIUS - 1.);
     }
 
     #[test]
