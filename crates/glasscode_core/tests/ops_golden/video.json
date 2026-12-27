@@ -16,7 +16,7 @@
  },
  "cases": [
   {
-   "help": "video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open]",
+   "help": "video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length auto|quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open]",
    "words": [
     "video",
     "make",

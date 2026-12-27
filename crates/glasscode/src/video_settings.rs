@@ -23,7 +23,7 @@ pub struct FilmKey {
 }
 
 /// What Show me how is, at the head of its card.
-pub(crate) const ABOUT: &str = "Short narrated films that explain a session, a pull request or a topic. A film can differ from what is chosen here.";
+pub(crate) const ABOUT: &str = "Narrated films that explain a session, a pull request or a topic. A film can differ from what is chosen here.";
 
 impl FilmKey {
     pub fn new(cx: &mut Context<Workspace>) -> FilmKey {

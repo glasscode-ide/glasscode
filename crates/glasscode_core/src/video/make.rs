@@ -93,7 +93,7 @@ pub struct About {
     pub project: Option<String>,
     pub session: Option<String>,
     pub film_session: Option<String>,
-    /// None: read from the storyboard, or from how long the film came out.
+    /// None, or as long as it needs: read from the storyboard, or from how long the film came out.
     pub length: Option<Length>,
     pub chapter: Option<Chapter>,
 }
@@ -279,7 +279,8 @@ pub fn seconds(at: Option<&str>) -> Result<Vec<f64>, String> {
 pub fn lint(root: &Path, env: &HashMap<String, String>, source: &Source, tts: &Tts) -> Result<super::Lint, Unmade> {
     let engine = look(root, env)?;
     let work = Work::begin(root, &source.worktree, &source.storyboard, false)?;
-    Ok(engine.lint(&work.storyboard, source.cwd(&engine), tts).map_err(|failure| work.own_failure(failure))?)
+    let lint = engine.lint(&work.storyboard, source.cwd(&engine), tts).map_err(|failure| work.own_failure(failure))?;
+    Ok(super::Lint { warnings: work.own_warnings(lint.warnings), ..lint })
 }
 
 /// Draw the contact sheet of a storyboard beside it, or the pictures at the seconds `at`.
@@ -289,7 +290,7 @@ pub fn preview(root: &Path, env: &HashMap<String, String>, source: &Source, at: 
     step(job, 2, 2, "drawing the contact sheet".into());
     let take = Take { storyboard: &work.storyboard, scratch: &work.scratch, out: &work.sheet(), cwd: source.cwd(&engine), tts };
     let drawn = engine.preview(&take, at, job).map_err(|failure| work.own_failure(failure))?;
-    Ok(Preview { out: work.hand_out_sheet()?, ..drawn })
+    Ok(Preview { out: work.hand_out_sheet()?, warnings: work.own_warnings(drawn.warnings), ..drawn })
 }
 
 fn step(job: Option<&Job>, step: u32, of: u32, text: String) {
@@ -441,7 +442,7 @@ fn film(order: &Order, engine: &Engine, tts: &Tts, films: &Films, id: &str, work
     if let Some(subtitles) = &made.srt {
         keep(subtitles, &films.subtitles(id))?;
     }
-    let mut notes: Vec<String> = made.notes.into_iter().chain(made.warnings).collect();
+    let mut notes: Vec<String> = made.notes.into_iter().chain(work.own_warnings(made.warnings)).collect();
 
     // The film is good without a picture, and without a small copy: only a stop ends it here.
     let picture = films.dir.join(format!("{id}.part.png"));
@@ -465,7 +466,8 @@ fn film(order: &Order, engine: &Engine, tts: &Tts, films: &Films, id: &str, work
         project: about.project.clone(),
         session: about.session.clone(),
         film_session: about.film_session.clone(),
-        length: about.length.unwrap_or_else(|| Length::of(words.length.unwrap_or(made.seconds))),
+        // One that was to be as long as it needs has a length now.
+        length: about.length.filter(|length| !length.is_auto()).unwrap_or_else(|| Length::of(words.length.unwrap_or(made.seconds))),
         seconds: made.seconds,
         bytes: made.bytes,
         voice: made.backend,
@@ -975,6 +977,26 @@ mod tests {
         assert_eq!((set.kept(), later.kept().len()), (vec![], 1));
         let film = render(&later.order(About::default()), &Job::new()).unwrap().film;
         assert_eq!(later.kept(), [format!("{}.mp4", film.id), format!("{}.png", film.id)]);
+    }
+
+    /// A lesson of three minutes: nothing tells its agent to cut it to a cartoon of one, and the list
+    /// has the length it came to, in a word that an earlier Glasscode knows.
+    #[test]
+    fn a_film_as_long_as_it_needs_is_not_called_too_long() {
+        let set = Set::new();
+        let too_long = "length: 270 spoken words make about 180 seconds; a cartoon that long loses people. Aim for 90-100 words";
+        let heard = |length: u32| {
+            std::fs::write(set.storyboard(), json!({ "title": "Two ways to draw a line", "length": length }).to_string()).unwrap();
+            let line = json!({ "ok": true, "errors": [], "out": "made", "seconds": 180, "bytes": 1, "backend": "silent", "warnings": [too_long, "scenes[1]: 6 beats on one set"] }).to_string();
+            set.stand_in.answers(json!([{ "args": ["video.mjs", "lint"], "stdout": line }, { "args": ["video.mjs"], "made": "a sheet or a film", "stdout": line }]));
+            let linted = lint(&set.root(), &set.stand_in.env, &set.source(), &Tts::System).unwrap().warnings;
+            let drawn = set.preview().unwrap().warnings;
+            let made = render(&set.order(About { length: Some(Length::Auto), ..About::default() }), &Job::new()).unwrap();
+            assert_eq!((&linted, &drawn), (&drawn, &made.notes));
+            (linted.len(), made.film.length)
+        };
+        assert_eq!(heard(180), (1, Length::Long), "only what is wrong with it");
+        assert_eq!(heard(60), (2, Length::Standard), "three times as long as it says itself");
     }
 
     #[test]

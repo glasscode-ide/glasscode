@@ -177,7 +177,7 @@ pub struct Words {
     pub title: String,
     /// `remember`: the one sentence the film teaches.
     pub teaches: String,
-    /// `length`: how many seconds it is meant to take.
+    /// [`Storyboard::length`].
     pub length: Option<f64>,
 }
 
@@ -191,7 +191,12 @@ impl Storyboard {
             if text.chars().count() > most { format!("{}…", text.chars().take(most - 1).collect::<String>().trim_end()) } else { text }
         };
         let title = Some(line("title", TITLE)).filter(|title| !title.is_empty()).ok_or_else(|| format!("{} has no title.", self.path.display()))?;
-        Ok(Words { title, teaches: line("remember", TEACHES), length: self.value["length"].as_f64() })
+        Ok(Words { title, teaches: line("remember", TEACHES), length: self.length() })
+    }
+
+    /// How many seconds it is meant to take.
+    pub fn length(&self) -> Option<f64> {
+        self.value["length"].as_f64()
     }
 
     /// The pictures it may show, relative to it: whatever a `src` in it names that the engine would

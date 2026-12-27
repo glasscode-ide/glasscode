@@ -282,7 +282,7 @@ cards! {
     ShowMeHow in Integrations, "Show me how": "Gemini key", "Free, from Google. Gemini then reads your films aloud. Google gets what the narrator says, and nothing else.";
     FilmVoice in Integrations, "Show me how": "Voice", "Who reads a film; None is text and music. Gemini never reads for a project that stays on this computer.";
     FilmNarrator in Integrations, "Show me how": "Narrator", "How the voice of a film speaks.";
-    FilmLength in Integrations, "Show me how": "Length", "Of a film: 30 seconds, 1 minute, 2 minutes, or up to 5 minutes.";
+    FilmLength in Integrations, "Show me how": "Length", "Of a film: as long as its explanation needs, 30 seconds, 1 minute, 2 minutes, or up to 5 minutes.";
     FilmCaptions in Integrations, "Show me how": "Captions", "What the narrator says is also in the picture. Off: it is in a subtitles file beside the film.";
     FilmMusic in Integrations, "Show me how": "Music", "Quiet, behind the narrator of a film.";
     FilmStoryboard in Integrations, "Show me how": "Storyboard first", "A film waits until you have seen its pictures.";

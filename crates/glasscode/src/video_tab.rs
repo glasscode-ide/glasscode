@@ -1405,13 +1405,13 @@ fn voice_word(reader: Reader) -> &'static str {
     }
 }
 
-/// How long a film of `length` gets.
-fn long(length: Length) -> String {
-    let time = match length.seconds() {
+/// How long a film of `length` gets. Its name says it of the one that has no number.
+fn long(length: Length) -> Option<String> {
+    let time = match length.seconds()? {
         seconds if seconds < 60 => format!("{seconds} s"),
         seconds => format!("{} min", seconds / 60),
     };
-    if length == Length::Walkthrough { format!("up to {time}, or {CHAPTERS} chapters") } else { format!("about {time}") }
+    Some(if length == Length::Walkthrough { format!("up to {time}, or {CHAPTERS} chapters") } else { format!("about {time}") })
 }
 
 // ----- the look ------------------------------------------------------------------------------------
@@ -1636,7 +1636,7 @@ impl Workspace {
         let subject = self.film_field(tab, Field::Subject, Some(mark(glyph)), named(explain).into(), subjects, cx);
 
         let chosen = tab.length.unwrap_or(defaults.length);
-        let lengths = Length::ALL.into_iter().map(|one| Choice { note: Some(long(one).into()), ..Choice::new(one.label(), one == chosen, Act::Length(one)) }).collect();
+        let lengths = Length::ALL.into_iter().map(|one| Choice { note: long(one).map(Into::into), ..Choice::new(one.label(), one == chosen, Act::Length(one)) }).collect();
         let narrator = tab.narrator.unwrap_or(defaults.narrator);
         let narrators = Narrator::ALL.into_iter().map(|one| Choice::new(one.label(), one == narrator, Act::Narrator(one))).collect();
         let (reader, voices) = self.film_voices(tab);
@@ -2577,7 +2577,7 @@ mod tests {
 
     #[test]
     fn a_length_says_how_long_it_is() {
-        assert_eq!(Length::ALL.map(long), ["about 30 s", "about 1 min", "about 2 min", "up to 5 min, or 4 chapters"]);
+        assert_eq!(Length::ALL.map(long), [None, Some("about 30 s".into()), Some("about 1 min".into()), Some("about 2 min".into()), Some("up to 5 min, or 4 chapters".into())]);
     }
 
     /// The engine's sheet has a grey mat, and grey where the last row ends: only pictures come out of it.

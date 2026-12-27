@@ -592,16 +592,18 @@ description: Make a video or film that explains work, with the `glasscode video`
 
 # Show me how: films
 
-Glasscode makes short narrated cartoon films that explain work. A session of its own writes each
-one as a storyboard; Glasscode draws it, reads it aloud and keeps the film.
+Glasscode makes narrated cartoon films that explain work, or any topic. A session of its own writes
+each one as a storyboard; Glasscode draws it, reads it aloud and keeps the film.
 
 - **To make a film,** or when the person asks for a video of something, run
   `glasscode video make`. With nothing more, the film is about this session's work.
   `glasscode video make "how the retry works"` explains a topic, `glasscode video make --pr 42` a
-  pull request, and `glasscode video make --session <session>` another session's work.
-  `--length quick` is 30 seconds, `--length walkthrough` up to five minutes. The first film on a
-  computer fetches the film engine, which takes a few minutes. The command starts another session
-  and answers with its id: tell the person, and carry on. Do not write a storyboard yourself.
+  pull request, and `glasscode video make --session <session>` another session's work. Leave
+  `--length` out unless the person says how long it is to be: a film explains best when it is as
+  long as it needs. `--length quick` is 30 seconds, `--length walkthrough` up to five minutes. The
+  first film on a computer fetches the film engine, which takes a few minutes. The command starts
+  another session and answers with its id: tell the person, and carry on. Do not write a storyboard
+  yourself.
 - **Inside a film session,** follow `glasscode video guide` instead. A session is one when its first
   message says that Glasscode started it for a film. Read the brief that message names first.
 - **A render takes minutes.** If your shell stops long commands, add `--detach` to

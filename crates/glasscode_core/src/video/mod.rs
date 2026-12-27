@@ -232,6 +232,16 @@ fn refusal(line: &Value) -> Failure {
     if errors.is_empty() { Failure::Refused(why) } else { Failure::Storyboard { errors, warnings: list("warnings") } }
 }
 
+/// Whether a warning says that a script is too long, though it fits a film of `length` seconds. The
+/// engine says it of every script over 180 words ("length: 270 spoken words make about 180 seconds; a
+/// cartoon that long loses people. Aim for 90-100 words"), whatever its storyboard aims for, and an
+/// agent that listens cuts the explanation. `preview` compares with the storyboard's own length: a
+/// quarter over it is still right there, and here.
+fn says_too_long(warning: &str, length: f64) -> bool {
+    let after = warning.strip_prefix("length: ").and_then(|rest| rest.split_once(" spoken words make about "));
+    after.and_then(|(_, rest)| rest.split(' ').next()?.parse::<f64>().ok()).is_some_and(|seconds| seconds <= length * 1.25)
+}
+
 /// How far a render is, from a piece of its stderr (`12% `).
 fn percent(piece: &str) -> Option<u8> {
     piece.trim().strip_suffix('%')?.parse().ok().filter(|percent| *percent <= 100)
@@ -531,6 +541,17 @@ mod tests {
         assert_eq!((check.ok, check.ffmpeg.as_str()), (false, "ffmpeg not found."));
         let no_key = r#"{"ok":false,"stderr":"TTS backend \"gemini-api\" is pinned but GEMINI_API_KEY is not set."}"#;
         assert_eq!(verdict::<Check>(&done(0, no_key, "")), Err(Failure::Refused("TTS backend \"gemini-api\" is pinned but GEMINI_API_KEY is not set.".into())));
+    }
+
+    #[test]
+    fn a_script_is_too_long_only_for_the_length_its_storyboard_has() {
+        // Word for word as the engine says it (`storyboard.mjs`, `lintStoryboard`).
+        let says = |words: u32| format!("length: {words} spoken words make about {} seconds; a cartoon that long loses people. Aim for 90-100 words", (f64::from(words) / 15.).round() * 10.);
+        assert!(says_too_long(&says(270), 180.) && says_too_long(&says(450), 300.) && says_too_long(&says(200), 120.));
+        assert!(!says_too_long(&says(270), 60.) && !says_too_long(&says(700), 300.));
+        for other in ["scenes[0]: 40 words in one line; split it", "length: is the length you are aiming for in seconds, 10..300"] {
+            assert!(!says_too_long(other, 300.), "{other}");
+        }
     }
 
     #[test]
