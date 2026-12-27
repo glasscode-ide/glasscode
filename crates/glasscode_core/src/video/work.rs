@@ -115,10 +115,17 @@ impl Work {
         text.replace(&*self.take.to_string_lossy(), &self.beside().to_string_lossy())
     }
 
+    /// The engine's warnings without the one that is not true of this storyboard: that it is too long,
+    /// when it is as long as it says itself.
+    pub fn own_warnings(&self, warnings: Vec<String>) -> Vec<String> {
+        let length = self.read.length();
+        warnings.into_iter().filter(|warning| !length.is_some_and(|length| super::says_too_long(warning, length))).map(|warning| self.own_words(&warning)).collect()
+    }
+
     pub fn own_failure(&self, failure: Failure) -> Failure {
         let list = |texts: Vec<String>| texts.iter().map(|text| self.own_words(text)).collect();
         match failure {
-            Failure::Storyboard { errors, warnings } => Failure::Storyboard { errors: list(errors), warnings: list(warnings) },
+            Failure::Storyboard { errors, warnings } => Failure::Storyboard { errors: list(errors), warnings: self.own_warnings(warnings) },
             Failure::Refused(why) => Failure::Refused(self.own_words(&why)),
             Failure::NoAnswer(why) => Failure::NoAnswer(self.own_words(&why)),
             other => other,
