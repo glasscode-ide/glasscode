@@ -539,18 +539,32 @@ impl Workspace {
 // ----- rendering -------------------------------------------------------------------------------
 
 impl Workspace {
-    /// Title bar pill: the server's name and whether it is reachable.
-    pub fn server_pill(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (color, label) = match (&self.server.config, &self.server.status) {
-            (None, _) => (theme::faint(), "Server…".to_string()),
-            (Some(_), ServerStatus::Connected) => (theme::added(), self.server.name()),
-            (Some(_), ServerStatus::Connecting) => (theme::accent(), format!("{} · connecting", self.server.name())),
-            (Some(_), ServerStatus::Failed(_)) => (theme::removed(), format!("{} · offline", self.server.name())),
-            (Some(_), ServerStatus::Off) => (theme::faint(), self.server.name()),
+    /// What the title bar says of the server: the colour of its dot, its name, and its state in
+    /// words when there is something to say.
+    pub fn server_words(&self) -> (gpui::Hsla, String, Option<&'static str>) {
+        let (color, state) = match (&self.server.config, &self.server.status) {
+            (None, _) => return (theme::faint(), "Server".to_string(), None),
+            (Some(_), ServerStatus::Connected) => (theme::added(), None),
+            (Some(_), ServerStatus::Connecting) => (theme::accent(), Some(" · connecting")),
+            (Some(_), ServerStatus::Failed(_)) => (theme::removed(), Some(" · offline")),
+            (Some(_), ServerStatus::Off) => (theme::faint(), None),
         };
+        (color, self.server.name(), state)
+    }
+
+    /// Title bar pill: the server's name and whether it is reachable. Where there is no room for the
+    /// words of its state (`says`), the dot and the tip have it.
+    pub fn server_pill(&self, says: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (color, name, state) = self.server_words();
+        let tip = match (&self.server.config, state) {
+            (None, _) => "Set up a server for your sessions".to_string(),
+            (_, state) => format!("Server: {name}{}", state.unwrap_or_default()),
+        };
+        let label = if says { format!("{name}{}", state.unwrap_or_default()) } else { name };
         div()
             .id("server-pill")
             .flex()
+            .min_w_0()
             .items_center()
             .gap_1p5()
             .h(theme::sz(30.))
@@ -562,9 +576,12 @@ impl Workspace {
             .text_color(theme::text_soft())
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()))
+            .active(|s| s.bg(theme::selected()))
+            .tooltip(ui::tip(tip))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_server_dialog(window, cx)))
-            .child(div().size(theme::sz(7.)).rounded_full().bg(color))
-            .child(label)
+            .child(ui::dot(color))
+            // A long name ends in an ellipsis; the dot stays.
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
             .into_any_element()
     }
 

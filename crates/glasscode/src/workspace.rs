@@ -133,8 +133,14 @@ pub struct Workspace {
     pub history: crate::shell::History,
     /// The status bar's popover that is open.
     pub popover: Option<crate::shell::Popover>,
-    /// The window's width at the last frame: the sidebars narrow in a narrow window.
+    /// The width of the window at the last frame, less the rail and its frame: what the views and the
+    /// side panels share.
     pub(crate) window_width: f32,
+    /// The side panel that lies over the centre in a small window (`panels.rs`). It is not kept.
+    pub(crate) drawer: Option<Side>,
+    /// It was opened with the pointer, so it fades in.
+    pub(crate) drawer_fades: bool,
+    pub(crate) drawer_focus: FocusHandle,
     /// The rail's button under the pointer (its place in the rail): its name shows beside it.
     pub(crate) rail_tip: Option<usize>,
     /// The focus of each sidebar edge (`Side` order), which the arrow keys move.
@@ -164,7 +170,8 @@ pub struct Workspace {
     pub changes: Vec<FileChange>,
     pub changes_for: Option<PathBuf>,
     pub right_tab: RightTab,
-    /// The right panel shows (kept as `Layout.right_hidden`; `shell::set_hidden` changes both).
+    /// The right panel shows in a wide window (kept as `Layout.right_hidden`; `set_hidden` changes
+    /// both). Whether it is on the screen: `side_shows`.
     pub show_right: bool,
     pub commit_input: Entity<TextInput>,
     pub modal: Option<Modal>,
@@ -345,6 +352,9 @@ impl Workspace {
             history: Default::default(),
             popover: None,
             window_width: f32::from(window.viewport_size().width),
+            drawer: None,
+            drawer_fades: false,
+            drawer_focus: cx.focus_handle(),
             rail_tip: None,
             edge_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             env,

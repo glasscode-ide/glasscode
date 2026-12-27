@@ -455,7 +455,7 @@ impl Workspace {
                 PanelTab::Changes => RightTab::Changes,
                 PanelTab::Files => RightTab::Files,
             };
-            self.show_right = true;
+            self.show_side(crate::workspace::Side::Right, true);
             if tab == PanelTab::Files {
                 self.files_tick(cx);
             }

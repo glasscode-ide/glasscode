@@ -471,7 +471,7 @@ impl Workspace {
                 .pb(theme::sz(12.))
                 .child(self.render_board(&cards, cx))
                 .into_any_element(),
-            Layout::List => div().id("tickets-body").flex_1().min_w_0().h_full().overflow_scroll().px(theme::sz(14.)).py(theme::sz(12.)).child(self.render_list(&cards, cx)).into_any_element(),
+            Layout::List => div().id("tickets-body").flex_1().min_w_0().h_full().overflow_scroll().px(theme::sz(14.)).pt(theme::sz(12.)).pb(self.foot(12.)).child(self.render_list(&cards, cx)).into_any_element(),
         };
         // The keyboard goes into the reader when it opens, and back to the window when it closes.
         // `open_ticket` and `close_reader` have no window: they leave it to this draw. A ticket
@@ -575,8 +575,7 @@ impl Workspace {
 
     /// The width of the Board page on the screen: the window less the left sidebar.
     fn board_width(&self) -> f32 {
-        let left = if self.view_has_left() && !self.state.layout.left_hidden { self.sidebar_width() } else { 0. };
-        (self.window_width - left).max(0.)
+        self.panels().centre * theme::scale()
     }
 
     /// The width the reader shows at, on the screen: as the person left it, at the scale, and
@@ -961,6 +960,7 @@ impl Workspace {
 
     fn render_board(&self, cards: &[Card], cx: &mut Context<Self>) -> AnyElement {
         let columns = self.columns(cards);
+        let foot = self.foot(7.);
         // One scroll handle for each column that shows; a column that is gone loses its own.
         let handles: Vec<gpui::ScrollHandle> = {
             let mut known = self.tickets.column_scrolls.borrow_mut();
@@ -1065,7 +1065,7 @@ impl Workspace {
                                     .min_h_0()
                                     .gap(theme::sz(7.))
                                     .px(theme::sz(7.))
-                                    .pb(theme::sz(7.))
+                                    .pb(foot)
                                     .overflow_y_scroll()
                                     .restrict_scroll_to_axis()
                                     .track_scroll(&handle)

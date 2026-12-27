@@ -880,7 +880,7 @@ impl Workspace {
             Open::Url(url) => crate::center::open_url(url, cx),
             Open::Inbox => {
                 self.today.tab = TodayTab::Inbox;
-                if !self.show_right {
+                if !self.side_shows(Side::Right) {
                     self.set_hidden(Side::Right, false);
                     self.save();
                 }
@@ -1099,7 +1099,7 @@ impl Workspace {
         self.today.start.update(cx, |c, cx| c.set_text("", cx));
         self.mchat.today_asked = true;
         // The conversation is beside the box when the right panel shows: the answer comes there.
-        if self.show_right {
+        if self.side_shows(Side::Right) {
             self.today.tab = TodayTab::Manager;
             self.manager.stage = crate::manager_view::Stage::Chat;
             self.manager.page.chat_scroll.scroll_to_bottom();
@@ -1356,7 +1356,7 @@ impl Workspace {
             div().flex().flex_wrap().gap(theme::sz(6.)).h(theme::sz(26.)).overflow_hidden().px(theme::sz(4.)).children(crate::manager_ui::TRY.iter().enumerate().map(|(i, phrase)| {
                 crate::manager_ui::try_chip(SharedString::from(format!("today-try-{i}")), phrase).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.mchat.today_asked = true;
-                    if this.show_right {
+                    if this.side_shows(Side::Right) {
                         this.today.tab = TodayTab::Manager;
                         this.manager.stage = crate::manager_view::Stage::Chat;
                     }
@@ -1491,15 +1491,7 @@ impl Workspace {
         }
         let view = self.today_view();
         let waiting_sessions = self.today_waiting_sessions();
-        // The width of the centre, as at 100 %: the window less the sidebars that show.
-        let mut centre = self.window_width;
-        if self.view_has_left() && !self.state.layout.left_hidden {
-            centre -= self.shown_width(Side::Left);
-        }
-        if self.view_has_right() && self.show_right {
-            centre -= self.shown_width(Side::Right);
-        }
-        let columns = cards::columns(centre / theme::scale());
+        let columns = cards::columns(self.panels().centre);
         use crate::shell::frames::{Part, part};
         // The start box takes the accent on its edge while the cursor is in it.
         let focused = self.today.start.read(cx).focus_handle_clone().is_focused(window);
@@ -1511,7 +1503,7 @@ impl Workspace {
         let grid = part(Part::Cards, || self.today_grid(&view, columns, &managed, cx));
         let list = part(Part::List, || self.today_list(&view, cx));
         let content = div().w_full().flex().justify_center().child(
-            div().w_full().max_w(theme::sz(1000.)).flex().flex_col().gap(theme::sz(cards::GAP)).px(theme::sz(22.)).pt(theme::sz(28.)).pb(theme::sz(40.)).child(start).children(picture).child(grid).child(list),
+            div().w_full().max_w(theme::sz(1000.)).flex().flex_col().gap(theme::sz(cards::GAP)).px(theme::sz(22.)).pt(theme::sz(28.)).pb(self.foot(40.)).child(start).children(picture).child(grid).child(list),
         );
         let layer = self.backdrop_layer(0.85, window, cx);
         if cfg!(debug_assertions) && self.today.debug_end {
@@ -2055,7 +2047,7 @@ impl Workspace {
             .aria_label("Today's panel")
             .flex()
             .flex_none()
-            .flex_wrap()
+            .overflow_hidden()
             .items_center()
             .gap(theme::sz(2.))
             .px(theme::sz(8.))
@@ -2065,7 +2057,7 @@ impl Workspace {
             .when(manager_tab, |d| d.child(tab_button("today-tab-manager", if manager_on { "Manager".to_string() } else { "Memory".to_string() }, unread, false, TodayTab::Manager, cx)))
             .child(tab_button("today-tab-inbox", "Inbox".into(), inbox_count, true, TodayTab::Inbox, cx))
             .child(tab_button("today-tab-activity", "Activity".into(), 0, false, TodayTab::Activity, cx));
-        let panel = div().flex().flex_col().flex_none().w(px(self.right_width())).h_full().bg(theme::panel()).border_l_1().border_color(theme::border()).child(tabs);
+        let panel = self.side_frame(Side::Right).child(tabs);
         // The manager's tab fills the panel: its conversation scrolls, its box stays at the foot.
         if tab == TodayTab::Manager {
             return panel.child(self.render_assistant(true, window, cx)).into_any_element();

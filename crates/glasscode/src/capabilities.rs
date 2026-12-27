@@ -641,6 +641,8 @@ pub const INVENTORY: &[Capability] = &[
     person("Manager", "Soniox's region", "settings_manager", "Only you choose where Soniox is reached: Settings › Manager › Voice.", Place::Settings(Section::Manager)),
     op("Glasses", "the paired phones and glasses", "door_devices", "device.list"),
     local("Title bar", "glasses icon: open Settings › Glasses", "render_glasses_icon"),
+    local("Title bar", "the Jump field as a button, in a narrow window", "open_palette"),
+    local("Shell", "press beside a panel that lies over the page: close it", "close_drawer"),
     op("Glasses", "show a place on the lens", "door_open", "device.open"),
     op("Manager", "Daily tokens: the manager's daily cap, or off", "manager_budget_set", "manager.budget"),
     op("Command", "glasscode manager budget", "control_handle_as", "manager.budget"),

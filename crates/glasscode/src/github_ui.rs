@@ -286,7 +286,7 @@ impl Workspace {
             }
         }
         self.files_tick(cx);
-        if !self.show_right || !matches!(self.right_tab, RightTab::PullRequest | RightTab::Checks) {
+        if !self.side_shows(crate::workspace::Side::Right) || !matches!(self.right_tab, RightTab::PullRequest | RightTab::Checks) {
             return;
         }
         let Some(target) = self.gh_target() else { return };

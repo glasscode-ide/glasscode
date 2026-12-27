@@ -13,7 +13,7 @@ use crate::shell::CenterTab;
 use crate::sidebar;
 use crate::theme;
 use crate::ui;
-use crate::workspace::{Side, Workspace};
+use crate::workspace::Workspace;
 
 /// Behind a session the backdrop is dimmer than on Today (U04).
 const BACKDROP_STRENGTH: f32 = 0.6;
@@ -132,14 +132,7 @@ fn header_button(id: &'static str, glyph: &'static [u8], label: &'static str, wo
 impl Workspace {
     /// The width of the centre, as at 100 %: the window less the sidebars that show.
     pub(crate) fn centre_width(&self) -> f32 {
-        let mut centre = self.window_width;
-        if self.view_has_left() && !self.state.layout.left_hidden {
-            centre -= self.shown_width(Side::Left);
-        }
-        if self.view_has_right() && self.show_right {
-            centre -= self.shown_width(Side::Right);
-        }
-        centre / theme::scale()
+        self.panels().centre
     }
 
     /// `Workspace.tabs`, made again from the sessions of the worktree on screen (sessions come
@@ -1017,29 +1010,5 @@ mod tests {
         let (tabs, index) = strip(&mut files, &sessions[1]);
         assert_eq!(tabs, vec![tab("a"), tab("b"), CenterTab::File(main_rs)]);
         assert_eq!(index, 1, "the session on screen, not the file of before");
-    }
-
-    /// The centre at the narrowest window (900 px) and at a wide one, at 100 % and 130 %, with
-    /// both sidebars at the widths `shell::fit_panels_at` gives them.
-    #[test]
-    fn the_strip_and_the_header_fit_the_centre() {
-        let centre = |window: f32, scale: f32| {
-            let (left, right) = crate::shell::fit_panels_at(window, scale, Some((300., 220.)), Some((420., 300.)));
-            (window - left.unwrap() - right.unwrap()) / scale
-        };
-        let fit = |view, words| CentreFit { view, words };
-        // 900 px at 130 %: 224 px on the screen. The control goes into the "⋯" menu and the
-        // buttons are icons.
-        assert_eq!(centre_fit(centre(900., 1.3)), fit(ViewControl::Menu, false));
-        assert_eq!(centre_fit(centre(900., 1.)), fit(ViewControl::Header, false));
-        assert_eq!(centre_fit(centre(1280., 1.)), fit(ViewControl::Strip, true));
-        assert_eq!(centre_fit(centre(1440., 1.3)), fit(ViewControl::Strip, false));
-        assert_eq!(centre_fit(centre(1920., 1.)), fit(ViewControl::Strip, true));
-        // A line of the header for the control: an account's name such as "Personal" with its
-        // chevron (about 81), the state's dot and the control (about 128), with the header's
-        // padding and gaps.
-        assert!(HEADER_ROOM - 2. * 10. >= 81. + 10. + 7. + 10. + 128.);
-        // Three tabs at their narrowest, "+" (28), the control (about 128) and the gaps fit.
-        assert!(3. * TAB_MIN + 2. * 4. + 4. + 28. + 8. + 128. + 16. <= STRIP_ROOM);
     }
 }

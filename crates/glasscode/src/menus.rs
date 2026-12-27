@@ -150,17 +150,18 @@ impl Workspace {
     /// own (they give the keyboard back as they close).
     fn open_menu(&self) -> Option<String> {
         // One that is no longer on the screen must not take the Esc of a terminal.
-        let header = self.view == View::Sessions && self.center == Center::Session;
+        let centre = self.view == View::Sessions;
+        let header = centre && self.center == Center::Session;
         if self.menu_open && header {
             return Some(ACCOUNT.into());
         }
-        if self.session_more && header {
+        if self.session_more && centre {
             return Some(MORE.into());
         }
         if let Some(row) = &self.row_menu {
             return Some(row.name());
         }
-        if let Some(path) = self.gh.files.menu.as_ref().filter(|_| self.show_right && self.right_tab == RightTab::Files) {
+        if let Some(path) = self.gh.files.menu.as_ref().filter(|_| self.side_shows(crate::workspace::Side::Right) && self.right_tab == RightTab::Files) {
             return Some(path.clone());
         }
         if let Some(menu) = self.today.menu {
@@ -282,6 +283,11 @@ impl Workspace {
             return true;
         }
         let closed = self.close_menus();
+        if !closed && self.close_drawer() {
+            self.keyboard_back(window, cx);
+            cx.notify();
+            return true;
+        }
         if closed {
             cx.notify();
         }

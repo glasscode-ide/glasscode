@@ -464,8 +464,8 @@ impl Workspace {
             view: Place::View(self.view).name(),
             session,
             center,
-            right_panel: (self.show_right, tab_word(self.right_tab)),
-            left_sidebar: !self.state.layout.left_hidden,
+            right_panel: (self.side_shows(Side::Right), tab_word(self.right_tab)),
+            left_sidebar: self.side_shows(Side::Left),
             popover: self.popover.map(|p| format!("{p:?}").to_lowercase()),
             modal: self.modal.as_ref().map(|m| modal_name(m).to_string()),
             jump: self.palette.as_ref().map(|p| p.input.read(cx).text().chars().count()),
@@ -572,7 +572,7 @@ fn ui_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             Target::Place(Place::Settings(section)) => ws.open_settings(section, window, cx),
             Target::Place(Place::Tab(tab)) => {
                 ws.right_tab = tab;
-                ws.show_right = true;
+                ws.show_side(Side::Right, true);
                 cx.notify();
             }
         }
@@ -616,7 +616,7 @@ fn ui_panel(_: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let (word, verb) = (if side == Side::Left { "left" } else { "right" }, if hide { "hide" } else { "show" });
     plan(Kind::Show, format!("{verb} the {word} panel"), move |ws, r, _, cx| {
         match side {
-            Side::Right => ws.show_right = !hide,
+            Side::Right => ws.show_side(side, !hide),
             _ => ws.set_hidden(side, hide),
         }
         ws.save();

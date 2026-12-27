@@ -689,6 +689,7 @@ impl Workspace {
         }
         let (full, new) = self.gh.files.tabs.open(&session.worktree, &path);
         self.gh.files.tabs.bring_to_front(full.clone(), &session.id);
+        self.close_drawer();
         if new {
             self.file_tab_load(&full, cx);
         } else {
@@ -702,6 +703,7 @@ impl Workspace {
         let Some(session) = self.active_session().map(|s| s.id.clone()) else { return };
         self.gh.files.tabs.bring_to_front(full.clone(), &session);
         self.film_tabs.step_back();
+        self.close_drawer();
         self.file_tab_check(&full, cx);
         cx.notify();
     }

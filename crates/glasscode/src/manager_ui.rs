@@ -502,7 +502,7 @@ impl Workspace {
 
     /// The panel shows as the "Manager" tab of Today's right panel.
     pub(crate) fn assistant_docked(&self) -> bool {
-        self.view == View::Today && self.show_right && self.today.tab == TodayTab::Manager && (self.state.manager.enabled || self.manager.stage == Stage::Memory)
+        self.view == View::Today && self.side_shows(Side::Right) && self.today.tab == TodayTab::Manager && (self.state.manager.enabled || self.manager.stage == Stage::Memory)
     }
 
     /// Show Today with the assistant's tab in its right panel (which comes back when it was
@@ -514,7 +514,7 @@ impl Workspace {
             self.show_today(cx);
         }
         self.today.tab = TodayTab::Manager;
-        if !self.show_right {
+        if !self.side_shows(Side::Right) {
             self.set_hidden(Side::Right, false);
             self.save();
         }
@@ -707,7 +707,7 @@ impl Workspace {
     /// Today while the right panel shows: the manager's tab is there, with its count, and the
     /// bubble would lie on the panel's own rows.
     pub fn render_manager_bubble(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !self.state.manager.enabled || (self.view == View::Today && self.show_right) {
+        if !self.state.manager.enabled || (self.view == View::Today && self.side_shows(Side::Right)) {
             return None;
         }
         // Above the status bar, at any scale.

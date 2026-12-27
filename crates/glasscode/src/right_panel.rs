@@ -2,26 +2,28 @@
 //! request.
 
 
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, SharedString, div, prelude::*};
 
 use crate::theme;
 use crate::ui;
-use crate::workspace::{RightTab, Workspace};
+use crate::workspace::{RightTab, Side, Workspace};
+
+/// The last tab's words in a panel `width` wide (as at 100 %) with the `others` before it: short
+/// where the long ones do not fit, so that the tabs stay in one row.
+fn pull_request_label(width: f32, others: &[&str]) -> &'static str {
+    // Semibold 13 px text, the padding of a tab with the gap after it, and that of the row.
+    let room = |label: &str| label.chars().count() as f32 * 7.6 + 20.;
+    let long = "Pull request";
+    if others.iter().map(|label| room(label)).sum::<f32>() + room(long) + 20. <= width { long } else { "PR" }
+}
 
 impl Workspace {
     pub(crate) fn render_right_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         if let crate::center::Center::Server(id) = &self.center {
             // The files are on the server; this Mac's git view would show the wrong worktree.
             let folder = self.server.session(id).map(|s| s.session.worktree.display().to_string()).unwrap_or_default();
-            return div()
-                .flex()
-                .flex_col()
-                .flex_none()
-                .w(px(self.right_width()))
-                .h_full()
-                .bg(theme::panel())
-                .border_l_1()
-                .border_color(theme::border())
+            return self
+                .side_frame(Side::Right)
                 .child(div().flex().items_center().h(theme::sz(38.)).px_3().border_b_1().border_color(theme::border()).child(ui::caps_label(format!("ON {}", self.server.name().to_uppercase()))))
                 .child(
                     div()
@@ -48,7 +50,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .pb_3()
+                .pb(self.foot(12.))
                 .child(self.render_checks_section(cx).unwrap_or_else(|| {
                     div().p_4().text_size(theme::sz(13.)).text_color(theme::muted()).child("This repository is not on GitHub, so it has no checks here.").into_any_element()
                 }))
@@ -60,7 +62,7 @@ impl Workspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .pb_3()
+                .pb(self.foot(12.))
                 .child(self.render_pr_section(cx).unwrap_or_else(|| {
                     div().p_4().text_size(theme::sz(13.)).text_color(theme::muted()).child("This repository is not on GitHub, so its work has no pull request here.").into_any_element()
                 }))
@@ -83,7 +85,7 @@ impl Workspace {
                 .text_size(theme::sz(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(selected, |d| d.bg(theme::selected()).text_color(theme::text_strong()))
-                .when(!selected, |d| d.text_color(theme::muted()).hover(|s| s.text_color(theme::text_strong())))
+                .when(!selected, |d| d.text_color(theme::muted()).hover(|s| s.bg(theme::hover()).text_color(theme::text_strong())).active(|s| s.bg(theme::selected())))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.right_tab = shown;
                     if shown == RightTab::Files {
@@ -94,22 +96,14 @@ impl Workspace {
                 .child(label)
         };
         let changes = if self.changes.is_empty() { "Changes".to_string() } else { format!("Changes {}", self.changes.len()) };
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(self.right_width()))
-            .h_full()
-            .bg(theme::panel())
-            .border_l_1()
-            .border_color(theme::border())
+        let pull_request = pull_request_label(self.right_width() / theme::scale(), &["Files", &changes, "Checks"]);
+        self.side_frame(Side::Right)
             .child(
                 div()
                     .id("right-tabs")
                     .flex()
                     .flex_none()
-                    // A narrow panel puts the last tabs on a second line rather than cut them.
-                    .flex_wrap()
+                    .overflow_hidden()
                     .items_center()
                     .gap_1()
                     .px_2p5()
@@ -119,8 +113,7 @@ impl Workspace {
                     .child(tab("tab-files", "Files".into(), RightTab::Files))
                     .child(tab("tab-changes", changes, RightTab::Changes))
                     .child(tab("tab-checks", "Checks".into(), RightTab::Checks))
-                    .child(tab("tab-pr", "Pull request".into(), RightTab::PullRequest))
-
+                    .child(tab("tab-pr", pull_request.into(), RightTab::PullRequest)),
             )
             .child(content)
             .into_any_element()
@@ -146,6 +139,8 @@ impl Workspace {
     fn render_changes_tab(&self, cx: &mut Context<Self>) -> AnyElement {
         let branch = self.active_session().map(|s| s.branch.clone()).unwrap_or_default();
         let staged = self.changes.iter().filter(|c| c.staged).count();
+        // The manager's orb is at the right of the commit button, not on it.
+        let beside = self.beside_orb(0.);
         let author = self.active_session().and_then(|s| self.github_account_for(&s.project_id));
         let loaded = self.changes_for.is_some() && self.changes_for.as_ref() == self.active_session().map(|s| &s.worktree);
         let rows: Vec<AnyElement> = self
@@ -199,8 +194,9 @@ impl Workspace {
                                     .gap_1p5()
                                     .overflow_hidden()
                                     .whitespace_nowrap()
-                                    .child(div().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(name))
-                                    .child(div().min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(11.)).text_color(theme::muted()).child(dir)),
+                                    // The folder gives way first, then the end of a long name.
+                                    .child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(name))
+                                    .child(div().flex_shrink(1000.).min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(11.)).text_color(theme::muted()).child(dir)),
                             )
                             .child(div().flex_none().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::added()).child(format!("+{}", change.added)))
                             .child(div().flex_none().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::removed()).child(format!("−{}", change.removed))),
@@ -216,16 +212,16 @@ impl Workspace {
             .px_3()
             .pt_3()
             .pb_1p5()
-            .child(div().text_size(theme::sz(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(if self.changes.is_empty() {
+            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::muted()).child(if self.changes.is_empty() {
                 String::new()
             } else {
                 format!("{} file{} on {branch}", self.changes.len(), if self.changes.len() == 1 { "" } else { "s" })
             }))
-            .child(div().flex_1())
             .when(!self.changes.is_empty(), |d| {
                 d.child(
                     div()
                         .id("stage-all")
+                        .flex_none()
                         .text_size(theme::sz(12.))
                         .text_color(theme::muted())
                         .cursor_pointer()
@@ -276,10 +272,11 @@ impl Workspace {
                                 .flex()
                                 .flex_col()
                                 .gap_1()
+                                .pr(beside)
                                 .child(ui::primary_button("commit", label).w_full().on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.commit(cx))))
                                 .child(div().text_size(theme::sz(11.5)).text_color(theme::muted()).child(format!("{staged} staged file{}", if staged == 1 { " goes in" } else { "s go in" })))
                         } else {
-                            div().child(ui::disabled_button("commit", "Stage files to commit").w_full())
+                            div().pr(beside).child(ui::disabled_button("commit", "Stage files to commit").w_full())
                         }),
                 )
             })

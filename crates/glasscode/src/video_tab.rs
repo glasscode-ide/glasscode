@@ -797,6 +797,7 @@ impl Workspace {
         let over = self.active_session().map(|session| session.id.clone());
         self.film_tabs.bring_to_front(worktree, over.as_deref());
         self.gh.files.tabs.session_to_front();
+        self.close_drawer();
         self.film_ground_look(worktree, cx);
         self.film_tab_look(worktree, cx);
         cx.notify();

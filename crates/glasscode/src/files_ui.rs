@@ -109,7 +109,7 @@ pub(crate) fn status_color(status: char) -> Hsla {
     }
 }
 
-fn status_letter(status: char) -> &'static str {
+pub(crate) fn status_letter(status: char) -> &'static str {
     match status {
         'A' => "A",
         'D' => "D",
@@ -256,7 +256,7 @@ impl Workspace {
         self.file_tabs_tick(cx);
         // Only while the tree shows: the right panel of Today, the Board and the other views is
         // not the sessions' one, whose saved tab can be Files.
-        if !self.show_right || self.right_tab != RightTab::Files || self.view != crate::shell::View::Sessions {
+        if !self.side_shows(crate::workspace::Side::Right) || self.right_tab != RightTab::Files || self.view != crate::shell::View::Sessions {
             return;
         }
         let Some(session) = self.active_session().cloned() else { return };
@@ -770,7 +770,7 @@ impl Workspace {
             .min_h(theme::sz(120.))
             .overflow_y_scroll()
             .px_1p5()
-            .pb_2p5()
+            .pb(self.foot(10.))
             .child(
                 div()
                     .flex()
@@ -783,7 +783,7 @@ impl Workspace {
                     .text_color(theme::text_strong())
                     .child(folder_icon(theme::muted()))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(root_name))
-                    .child(div().flex_none().font_family(theme::MONO_FONT).text_size(theme::sz(11.)).font_weight(FontWeight::NORMAL).text_color(theme::faint()).child(format!("⎇ {}", session.branch))),
+                    .child(div().flex_shrink(1000.).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(11.)).font_weight(FontWeight::NORMAL).text_color(theme::faint()).child(format!("⎇ {}", session.branch))),
             )
             .children(rows.into_iter().map(|row| self.files_row(row, recent, front, cx)))
             .when(empty, |d| d.child(div().px_2p5().py_4().text_size(theme::sz(13.)).text_color(theme::muted()).child("This folder is empty.")));
