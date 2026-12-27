@@ -290,6 +290,7 @@ impl Render for Popup {
                 d.child(main_action("popup-review", "Review").ml(theme::sz(10.)).on_click(cx.listener(Self::review)))
                     .child(action("popup-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(false, window, cx))))
             });
+        let asks = self.approval.is_some();
         let card = div()
             .size_full()
             .flex()
@@ -322,26 +323,30 @@ impl Render for Popup {
                     .child(div().flex_1())
                     .child(actions),
             )
-            .when(self.approval.is_none(), |d| {
-                d.child(
-                    div()
-                        .id("popup-dismiss")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(theme::sz(22.))
-                        .mt(theme::sz(-2.))
-                        .rounded(theme::sz(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
-                        .child(crate::icons::icon(crate::icons::CLOSE, theme::sz(11.), theme::sz(11.), theme::muted()))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+            // Each has it. A request that is closed is not answered: it still waits in Inbox.
+            .child(
+                div()
+                    .id("popup-dismiss")
+                    .role(gpui::Role::Button)
+                    .aria_label(if asks { "Close. The request waits in Inbox." } else { "Close" })
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(theme::sz(22.))
+                    .mt(theme::sz(-2.))
+                    .rounded(theme::sz(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .active(|s| s.bg(theme::selected()))
+                    .child(crate::icons::icon(crate::icons::CLOSE, theme::sz(11.), theme::sz(11.), theme::muted()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, _| {
+                        if !asks {
                             acknowledge(&this.session_id);
-                            window.remove_window();
-                        })),
-                )
-            });
+                        }
+                        window.remove_window();
+                    })),
+            );
         // It comes in once, when it first shows (`motion`: short and once).
         let card = if self.fresh { crate::motion::fade_in("popup", card).into_any_element() } else { card.into_any_element() };
         div().size_full().p(theme::sz(INSET)).font_family(theme::UI_FONT).child(card)
