@@ -173,7 +173,7 @@ fn repo_of(root: &std::path::Path, scanned: &[(PathBuf, Option<String>)]) -> Opt
 
 impl TicketsUi {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
-        let query = cx.new(|cx| TextInput::new("Filter cards", cx));
+        let query = cx.new(|cx| TextInput::new("Search", cx));
         cx.subscribe(&query, |_: &mut Workspace, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed) {
                 cx.notify();
@@ -326,6 +326,10 @@ impl Workspace {
     /// The active ticket provider: a manual override for the selected GitHub repo wins; with no
     /// Linear key, GitHub is the only provider that can work; otherwise the remembered one.
     pub(crate) fn tickets_provider(&self) -> Provider {
+        // Debug builds: the made-up board is of one service, whatever this home chose.
+        if self.tickets.sample {
+            return self.tickets.fetched_from;
+        }
         if let Some(repo) = self.tickets_github_repo() {
             if let Some(p) = self.state.tickets.provider_by_repo.get(&repo) {
                 return *p;
@@ -829,10 +833,7 @@ impl Workspace {
         }
         self.tickets.posting = true;
         let env = self.env.clone();
-        let where_posted = match ticket.provider {
-            Provider::Linear => "Linear",
-            Provider::GitHub => "GitHub",
-        };
+        let where_posted = source_place(ticket.provider);
         let task = cx.background_spawn(async move {
             match ticket.provider {
                 Provider::Linear => linear::Client::saved().map(|c| c.comment(&ticket.id, body.trim())).unwrap_or_else(|| Err(anyhow::anyhow!("Linear is not connected"))),
@@ -850,7 +851,7 @@ impl Workspace {
                     Ok(()) => {
                         this.tickets.comment.update(cx, |c, cx| c.set_text("", cx));
                         this.tickets_load_detail(&identifier, true, cx);
-                        this.show_toast(format!("Commented on {identifier} in {where_posted}."), cx);
+                        this.show_toast(format!("Commented on {identifier} {where_posted}."), cx);
                     }
                     Err(err) => this.show_toast(format!("Could not comment: {err:#}"), cx),
                 }
@@ -967,7 +968,7 @@ impl Workspace {
         let branch_name = ticket.as_ref().map(|t| self.ticket_branch(&project_id, t)).unwrap_or_default();
         let branch = cx.new(|cx| TextInput::new("Branch", cx).mono().with_text(branch_name));
         let instruction = match (&ticket, reviewing) {
-            (Some(t), false) => format!("Work on {} from Linear: “{}”. The ticket is below. Read it and its comments, then tell me your plan before you change anything.", t.identifier, t.title),
+            (Some(t), false) => opening(t),
             _ => String::new(),
         };
         let prompt = cx.new(|cx| {
@@ -1108,7 +1109,7 @@ impl Workspace {
                         format!("Review pull request #{} \"{}\" by {} ({} into {}) in {}. Read its diff (git diff origin/{}...HEAD) and the code around the changes, then explain the PR and what is worth a close look.", r.number, r.title, if r.author.is_empty() { "its author" } else { &r.author }, r.head, if r.base.is_empty() { "main" } else { &r.base }, r.repo, if r.base.is_empty() { "main" } else { &r.base })
                     };
                     let first = match (&review, &ticket) {
-                        (Some(r), Some(t)) => linear::first_message(&format!("{}\n\nThis pull request is for the Linear ticket below. Also say whether it does what the ticket asks.", review_prompt(r)), t, detail.as_ref()),
+                        (Some(r), Some(t)) => linear::first_message(&format!("{}\n\nThis pull request is for the {} below. Also say whether it does what that asks.", review_prompt(r), source_name(t.provider)), t, detail.as_ref()),
                         (Some(r), None) => review_prompt(r),
                         (None, Some(t)) => linear::first_message(&instruction, t, detail.as_ref()),
                         (None, None) => instruction.clone(),
@@ -1173,7 +1174,7 @@ impl Workspace {
         }
         let before = ticket.status.clone();
         let provider = ticket.provider;
-        let where_moved = provider.label();
+        let where_moved = source_place(provider);
         // Optimistic: show the card in the target column at once.
         let optimistic = match provider {
             Provider::Linear => self.tickets.snapshot.as_ref().and_then(|s| s.mine.iter().chain(&s.reviewing).map(|t| &t.status).find(|st| st.name == to).cloned()),
@@ -1212,12 +1213,12 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((id, status)) => {
-                        this.show_toast(format!("{id} is {} in {where_moved}.", status.name), cx);
+                        this.show_toast(format!("{id} is {} {where_moved}.", status.name), cx);
                         this.tickets_set_status(&id, status);
                     }
                     Err(err) => {
                         this.tickets_set_status(&identifier, before);
-                        this.show_toast(format!("Could not move {identifier} in {where_moved}: {err:#}"), cx);
+                        this.show_toast(format!("Could not move {identifier} {where_moved}: {err:#}"), cx);
                     }
                 }
                 this.tickets.last_fetch = None;
@@ -1239,7 +1240,7 @@ impl Workspace {
 
     fn ticket_move_to_started(&mut self, ticket: Ticket, detail: Option<Detail>, cx: &mut Context<Self>) {
         let provider = ticket.provider;
-        let where_moved = provider.label();
+        let where_moved = source_place(provider);
         let env = self.env.clone();
         let task = cx.background_spawn(async move {
             match provider {
@@ -1264,8 +1265,8 @@ impl Workspace {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((id, status)) => this.show_toast(format!("{id} is {status} in {where_moved}."), cx),
-                    Err(err) => this.show_toast(format!("Could not move the ticket in {where_moved}: {err:#}"), cx),
+                    Ok((id, status)) => this.show_toast(format!("{id} is {status} {where_moved}."), cx),
+                    Err(err) => this.show_toast(format!("Could not move the ticket {where_moved}: {err:#}"), cx),
                 }
                 this.tickets.last_fetch = None;
                 this.tickets_refresh(cx);
@@ -1292,6 +1293,43 @@ fn ticket_mentions(ticket: &Ticket, text: &str) -> bool {
 }
 
 // ----- the start dialog -----------------------------------------------------------------------
+
+/// What a ticket of `provider` is called.
+fn source_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Linear => "Linear ticket",
+        Provider::GitHub => "GitHub issue",
+    }
+}
+
+/// Where it is, after a verb: "moved in Linear", "moved on GitHub".
+fn source_place(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Linear => "in Linear",
+        Provider::GitHub => "on GitHub",
+    }
+}
+
+/// The first message a session for `ticket` starts with.
+fn opening(ticket: &Ticket) -> String {
+    let what = if ticket.provider == Provider::GitHub { "issue" } else { "ticket" };
+    format!("Work on {} {}: “{}”. The {what} is below. Read it and its comments, then tell me your plan before you change anything.", source_name(ticket.provider), ticket.identifier, ticket.title)
+}
+
+/// Why the branch is named as it is. Linear reads the ID in it; on GitHub nothing does, and it is
+/// the Board that finds the session by the number (`ticket_mentions`).
+fn branch_words(ticket: &Ticket) -> String {
+    match ticket.provider {
+        Provider::Linear => format!("Linear links the pull request to {} by the ID in the branch's name.", ticket.identifier),
+        Provider::GitHub => "The Board finds the work on this issue by the number in the branch's name.".to_string(),
+    }
+}
+
+/// Where the work goes when there is only one place for it.
+fn only_place(reviewing: bool, project: Option<&str>) -> String {
+    let of = project.map(|project| format!(" of {project}")).unwrap_or_default();
+    if reviewing { format!("A new review worktree{of}") } else { format!("A new worktree{of}, from the latest main") }
+}
 
 pub struct StartForm {
     pub key: Key,
@@ -1360,7 +1398,8 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
                 .into_any_element()
         })
         .collect();
-    // Where: a new worktree, or one that already has the ticket's branch.
+    // Where: a new worktree, or one that already has the ticket's branch. With no other one there is
+    // nothing to choose, and it is said in words.
     let mut places: Vec<AnyElement> = vec![ui::chip("start-where-new", form.existing.is_none(), if form.reviewing { "New review worktree" } else { "New worktree from the latest main" })
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             with_start_form(this, |f| f.existing = None);
@@ -1395,7 +1434,7 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
     let branch_note = match (&form.existing, form.reviewing, &form.ticket) {
         (Some(_), _, _) => "An existing worktree: nothing new is checked out.".to_string(),
         (None, true, _) => "Checked out from the pull request, as Review a pull request does.".to_string(),
-        (None, false, Some(t)) => format!("Linear links the pull request to {} by the ID in the branch's name.", t.identifier),
+        (None, false, Some(t)) => branch_words(t),
         _ => String::new(),
     };
     let ticket_size = form.ticket.as_ref().map(|t| {
@@ -1404,7 +1443,7 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
             Some(Loaded::Loading) => ", comments loading…".into(),
             _ => String::new(),
         };
-        format!("The ticket goes with it: its description{detail}, about {} words.", t.description.split_whitespace().count())
+        format!("The {} goes with it: its description{detail}, about {} words.", if t.provider == Provider::GitHub { "issue" } else { "ticket" }, t.description.split_whitespace().count())
     });
     div()
         .flex()
@@ -1414,7 +1453,13 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
         .when(projects.len() > 1, |d| d.child(section("Project").child(div().flex().flex_wrap().gap_2().children(projects))))
         .child(
             section("Where")
-                .child(div().flex().flex_wrap().gap_2().children(places))
+                .map(|d| {
+                    if places.len() > 1 {
+                        return d.child(div().flex().flex_wrap().gap_2().children(places));
+                    }
+                    let project = ws.state.project(&form.project_id).map(|p| p.name.as_str());
+                    d.child(div().text_size(theme::sz(13.)).text_color(theme::text()).child(only_place(form.reviewing, project)))
+                })
                 .when(form.existing.is_none() && !form.reviewing, |d| {
                     d.child(form.branch.clone())
                 })
@@ -1433,7 +1478,7 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
             ))
         })
         .when(form.can_move, |d| {
-            let id = form.ticket.as_ref().map(|t| t.identifier.clone()).unwrap_or_default();
+            let (id, place) = form.ticket.as_ref().map(|t| (t.identifier.clone(), source_place(t.provider))).unwrap_or_default();
             d.child(
                 div()
                     .id("start-move")
@@ -1446,7 +1491,7 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
                         cx.notify();
                     }))
                     .child(ui::checkbox("start-move-box", form.move_status))
-                    .child(div().flex_1().min_w_0().child(format!("Move {id} to In Progress in Linear"))),
+                    .child(div().flex_1().min_w_0().child(format!("Move {id} to In Progress {place}"))),
             )
         })
         .into_any_element()
@@ -1763,6 +1808,20 @@ mod tests {
     use super::*;
 
     /// The sample board is made up: no real organisation, repository or person, in both kinds.
+    #[test]
+    fn the_start_dialog_names_where_the_ticket_is() {
+        let linear = Ticket { identifier: "ENG-7".into(), title: "The import".into(), ..Default::default() };
+        let issue = Ticket { identifier: "#42".into(), provider: Provider::GitHub, ..linear.clone() };
+        assert!(opening(&linear).starts_with("Work on Linear ticket ENG-7: “The import”. The ticket is below."));
+        assert!(opening(&issue).starts_with("Work on GitHub issue #42: “The import”. The issue is below."));
+        assert!(branch_words(&linear).starts_with("Linear links"));
+        for words in [opening(&issue), branch_words(&issue), source_place(issue.provider).to_string()] {
+            assert!(!words.contains("Linear"), "{words}");
+        }
+        assert_eq!(only_place(false, Some("shop")), "A new worktree of shop, from the latest main");
+        assert_eq!(only_place(true, None), "A new review worktree");
+    }
+
     #[test]
     fn the_sample_board_has_no_real_data() {
         for provider in [Provider::Linear, Provider::GitHub] {
