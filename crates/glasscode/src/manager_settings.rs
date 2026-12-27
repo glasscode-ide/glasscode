@@ -12,8 +12,9 @@ use glasscode_core::remote::Hello;
 use serde_json::json;
 use glasscode_core::model::AgentKind;
 
+use crate::menus::SETTINGS_ACCOUNT;
 use crate::scenes_ui::gold;
-use crate::settings_ui::{card, field, field_of, inset, row, titled_group};
+use crate::settings_ui::{FIELD_WIDTH, card, field, field_of, inset, row, titled_group};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::ui;
@@ -551,7 +552,7 @@ impl Workspace {
             vec![
                 row(
                     "Run the manager",
-                    "One agent above all your sessions. Off: nothing of him runs and nothing of him shows.",
+                    "One agent above all your sessions. Off: he does not run and does not show.",
                     Some(switch("manager-enabled", settings.enabled).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.manager_set(|m| m.enabled = !m.enabled, cx))).into_any_element()),
                 ),
                 self.manager_budget_row(cx),
@@ -672,13 +673,20 @@ impl Workspace {
             .into_any_element();
         let mut accounts: Vec<(Option<String>, String)> = vec![(None, "Default".to_string())];
         accounts.extend(self.state.accounts.iter().filter(|a| a.agent == settings.brain).map(|a| (Some(a.id.clone()), a.display())));
-        let account = ui::segmented()
-            .children(accounts.into_iter().enumerate().map(|(i, (id, label))| {
-                ui::segment(SharedString::from(format!("manager-account-{i}")), settings.account == id, label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let id = id.clone();
-                    this.manager_set(|m| m.account = id, cx)
+        // A list: the names are the person's own, and as long as they like.
+        let shown = accounts.iter().find(|(id, _)| *id == settings.account).map_or_else(|| "Default".to_string(), |(_, label)| label.clone());
+        let button = crate::ui::value_pill("manager-account", None, shown.clone(), self.settings_lists(SETTINGS_ACCOUNT)).max_w(theme::sz(FIELD_WIDTH)).tooltip(crate::ui::tip(shown));
+        let now = settings.account.clone();
+        let account = self
+            .settings_list(SETTINGS_ACCOUNT.into(), button, true, cx, |cx| {
+                crate::ui::menu("manager-account-menu", 280.).aria_label("Account").children(accounts.into_iter().enumerate().map(|(i, (id, label))| {
+                    crate::ui::menu_row(SharedString::from(format!("manager-account-{i}")), label, None, id == now, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings.menu = None;
+                        let id = id.clone();
+                        this.manager_set(|m| m.account = id, cx)
+                    }))
                 }))
-            }))
+            })
             .into_any_element();
         let codex_blocked = self.codex_brain_blocked();
         let about_brain = if codex_blocked {
@@ -872,11 +880,11 @@ impl Workspace {
         let local = settings.voice.local;
         let local_detail = match &self.vserver.status {
             crate::voice_server::Status::Off if local => "Starts in a moment…".to_string(),
-            crate::voice_server::Status::Off => "Off: nothing of it runs. On: Glasscode runs LiveKit and the voice worker on this Mac, and your glasses reach it over Tailscale.".to_string(),
+            crate::voice_server::Status::Off => format!("Off: nothing of it runs. On: Glasscode runs LiveKit and the voice worker on {}, and your glasses reach it over Tailscale.", crate::platform::this_computer()),
             crate::voice_server::Status::Preparing(what) => what.clone(),
             crate::voice_server::Status::Running => match self.vserver.phone_url() {
-                Some(phone) => format!("Running on this Mac ({}); your glasses reach it at {phone}.", self.vserver.url()),
-                None => format!("Running on this Mac ({}). Tailscale is not running, so only this Mac reaches it.", self.vserver.url()),
+                Some(phone) => format!("Running on {} ({}); your glasses reach it at {phone}.", crate::platform::this_computer(), self.vserver.url()),
+                None => format!("Running on {here} ({}). Tailscale is not running, so only {here} reaches it.", self.vserver.url(), here = crate::platform::this_computer()),
             },
             crate::voice_server::Status::Failed(why) => why.clone(),
         };
@@ -896,7 +904,7 @@ impl Workspace {
                 "In Glasscode, on the phone and on the glasses",
                 Some(self.manager_choice("manager-listen", &[(Listen::Wake, "On the wake word"), (Listen::Hold, "While you hold"), (Listen::Never, "Never")], settings.listen, |m, listen| m.listen = listen, cx)),
             ),
-            row("On this Mac", local_detail, Some(local_control)),
+            row(format!("On {}", crate::platform::this_computer()), local_detail, Some(local_control)),
         ];
         if local {
             let secrets_note = form.secrets_note.borrow().clone().map(|note| format!("{note} ")).unwrap_or_default();

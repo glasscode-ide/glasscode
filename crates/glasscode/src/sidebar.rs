@@ -446,8 +446,18 @@ pub fn row_button(id: SharedString, glyph: &'static [u8], on_click: OnClick) -> 
 }
 
 /// The buttons of a row, over its right end while the pointer is on the row (or its menu is
-/// open). They cover the counts under them, which show again when the pointer leaves.
+/// open). They cover the counts under them, which show again when the pointer leaves; the words that
+/// go on under them fade out.
 fn hover_buttons(group: SharedString, keep: bool, buttons: Vec<AnyElement>) -> Div {
+    let (ground, mut clear) = (theme::hover(), theme::hover());
+    clear.a = 0.;
+    let fade = div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .left(theme::sz(-16.))
+        .w(theme::sz(16.))
+        .bg(gpui::linear_gradient(90., gpui::linear_color_stop(clear, 0.), gpui::linear_color_stop(ground, 1.)));
     div()
         .absolute()
         .top_0()
@@ -457,9 +467,10 @@ fn hover_buttons(group: SharedString, keep: bool, buttons: Vec<AnyElement>) -> D
         .items_center()
         .gap(theme::sz(2.))
         .pl(theme::sz(4.))
-        .rounded(theme::sz(5.))
-        .bg(theme::hover())
+        .rounded_r(theme::sz(5.))
+        .bg(ground)
         .when(!keep, |d| d.invisible().group_hover(group, |s| s.visible()))
+        .child(fade)
         .children(buttons)
 }
 
@@ -555,7 +566,7 @@ pub fn project_row(line: ProjectLine, actions: RowActions) -> AnyElement {
             .text_ellipsis()
             .rounded_full()
             .border_1()
-            .border_color(theme::border())
+            .border_color(theme::button_edge())
             .text_size(theme::sz(10.5))
             .text_color(theme::muted())
             .font_weight(FontWeight::NORMAL)
@@ -741,9 +752,9 @@ pub fn removing_row(key: &str, label: String) -> AnyElement {
         .h(theme::sz(row_height(false)))
         .px(theme::sz(ROW_X))
         .pl(theme::sz(ROW_X + CHEVRON + 6.))
-        .opacity(0.55)
+        // Quiet by its colour and its line: paler than this it does not read in every theme.
         .text_size(theme::sz(12.))
-        .text_color(theme::text_soft())
+        .text_color(theme::muted())
         .child(icons::icon(icons::BRANCH, theme::sz(ICON), theme::sz(ICON), theme::faint()))
         .child(fill_text(label).line_through().font_family(theme::MONO_FONT))
         .child(div().flex_none().text_size(theme::sz(11.)).text_color(theme::muted()).child("Removing…"))

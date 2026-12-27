@@ -231,7 +231,7 @@ fn key_steps(ws: &Workspace, cx: &mut Context<Workspace>) -> AnyElement {
     let save = if state.doing == Some(Doing::Checking) {
         ui::disabled_button("film-key-save", "Checking…")
     } else {
-        ui::primary_button("film-key-save", "Save").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.film_key_save(cx)))
+        ui::button("film-key-save", "Save").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.film_key_save(cx)))
     };
     let field = div().flex().flex_1().min_w(theme::sz(220.)).max_w(theme::sz(420.)).gap(theme::sz(8.)).child(div().flex_1().min_w_0().child(ws.film_key.input.clone())).child(save.h(theme::sz(36.)));
     inset()

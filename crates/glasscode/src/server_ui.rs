@@ -13,7 +13,9 @@ use glasscode_core::model::AgentKind;
 use glasscode_core::remote::{self, Attach, Check, CheckLevel, CreateSession, RemoteClient, RemoteSession, ServerConfig, ServerState};
 use serde_json::{Value, json};
 
+use crate::dialog_frame::{hint, section};
 use crate::dialogs::Modal;
+use crate::new_session::{NewSessionForm, Tried, server_problem};
 use crate::center::Center;
 use crate::sidebar::{self, RowActions, RowState, SessionLine, without_number};
 use crate::terminal::{SpawnSpec, TerminalEvent, TerminalView};
@@ -213,7 +215,10 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.server.refreshing = false;
                 match result {
-                    Ok(state) => this.server.state = Some(state),
+                    Ok(state) => {
+                        this.server.state = Some(state);
+                        this.new_session_server_came(cx);
+                    }
                     Err(err) if !alive => {
                         this.server.client = None;
                         this.server.status = ServerStatus::Failed(format!("connection lost: {err}"));
@@ -383,23 +388,33 @@ impl Workspace {
         self.server_call("sessions.stop", json!({ "session_id": id }), window, cx, |_, _, _, _| {});
     }
 
-    pub fn create_server_session(&mut self, create: CreateSession, window: &mut Window, cx: &mut Context<Self>) {
+    /// Start a session on the server. `form`: the New session dialog that asked for it, which is told
+    /// how it went; nothing else that is open is touched.
+    pub fn create_server_session(&mut self, create: CreateSession, form: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.server.name();
+        let tried = match create.start {
+            Some(remote::StartFrom::PullRequest { .. }) => Tried::PullRequest,
+            _ if create.worktree.is_none() => Tried::Worktree,
+            _ => Tried::Session,
+        };
+        // The connection may have gone since the dialog was drawn.
+        if self.server.client.is_none() {
+            self.new_session_failed(form, server_problem(tried, &name, "not connected"), cx);
+            return;
+        }
         self.server_call("sessions.create", serde_json::to_value(&create).unwrap_or_default(), window, cx, move |this, result, window, cx| {
             match result.and_then(|v| serde_json::from_value::<RemoteSession>(v).map_err(Into::into)) {
                 Ok(session) => {
-                    this.modal = None;
+                    let project = this.server.state.as_ref().and_then(|s| s.projects.iter().find(|p| p.id == session.session.project_id)).map(|p| p.name.clone()).unwrap_or_default();
+                    let what = if session.session.branch.is_empty() { session.session.title.clone() } else { session.session.branch.clone() };
                     if let Some(state) = this.server.state.as_mut() {
                         state.sessions.push(session.clone());
                     }
-                    this.open_server_session(&session.session.id, window, cx);
-                }
-                Err(err) => {
-                    if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                        form.busy = false;
-                        form.error = Some(format!("{name}: {err:#}"));
+                    if form.is_none_or(|token| this.new_session_done(token, format!("{project} / {what}"), window, cx)) {
+                        this.open_server_session(&session.session.id, window, cx);
                     }
                 }
+                Err(err) => this.new_session_failed(form, server_problem(tried, &name, &format!("{err:#}")), cx),
             }
         });
     }
@@ -461,26 +476,25 @@ impl Workspace {
 
     pub fn open_server_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let target = cx.new(|cx| {
-            TextInput::new("SSH host, e.g. devbox or you@devbox.your-tailnet.ts.net", cx)
+            TextInput::new("devbox or you@devbox.your-tailnet.ts.net", cx)
                 .mono()
                 .with_text(self.server.config.as_ref().filter(|c| c.relay.is_none()).map(|c| c.ssh_target.clone()).unwrap_or_else(|| "devbox".into()))
         });
         let relay_code = cx.new(|cx| TextInput::new("ABCD-EFGH", cx).mono());
-        let account_label = cx.new(|cx| TextInput::new("Name, e.g. Work", cx));
-        cx.subscribe_in(&target, window, |this: &mut Workspace, _, event, window, cx| match event {
+        let account_label = cx.new(|cx| TextInput::new("Work", cx));
+        cx.subscribe_in(&target, window, |this: &mut Workspace, _, event, _, cx| match event {
             InputEvent::Submit => this.server_connect_from_form(cx),
-            InputEvent::Cancel => this.close_modal(window, cx),
-            InputEvent::Changed => {}
+            // Esc closes the dialog before the field feels it (`Workspace::escape`).
+            InputEvent::Cancel | InputEvent::Changed => {}
         })
         .detach();
         cx.subscribe_in(&account_label, window, |this: &mut Workspace, _, event, window, cx| match event {
             InputEvent::Submit => this.server_add_account_from_form(window, cx),
-            InputEvent::Cancel => this.close_modal(window, cx),
-            InputEvent::Changed => {}
+            InputEvent::Cancel | InputEvent::Changed => {}
         })
         .detach();
         crate::text_input::focus(&target, window, cx);
-        self.modal = Some(Modal::Server(ServerForm { target, relay_code, login: None, new_account: None, account_label }));
+        self.open_modal(Modal::Server(ServerForm { target, relay_code, login: None, new_account: None, account_label }), cx);
         if self.server.connected() {
             self.server_doctor(cx);
         }
@@ -525,32 +539,49 @@ impl Workspace {
 // ----- rendering -------------------------------------------------------------------------------
 
 impl Workspace {
-    /// Title bar pill: the server's name and whether it is reachable.
-    pub fn server_pill(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (color, label) = match (&self.server.config, &self.server.status) {
-            (None, _) => (theme::faint(), "Server…".to_string()),
-            (Some(_), ServerStatus::Connected) => (theme::added(), self.server.name()),
-            (Some(_), ServerStatus::Connecting) => (theme::accent(), format!("{} · connecting", self.server.name())),
-            (Some(_), ServerStatus::Failed(_)) => (theme::removed(), format!("{} · offline", self.server.name())),
-            (Some(_), ServerStatus::Off) => (theme::faint(), self.server.name()),
+    /// What the title bar says of the server: the colour of its dot, its name, and its state in
+    /// words when there is something to say.
+    pub fn server_words(&self) -> (gpui::Hsla, String, Option<&'static str>) {
+        let (color, state) = match (&self.server.config, &self.server.status) {
+            (None, _) => return (theme::faint(), "Server".to_string(), None),
+            (Some(_), ServerStatus::Connected) => (theme::added(), None),
+            (Some(_), ServerStatus::Connecting) => (theme::accent(), Some(" · connecting")),
+            (Some(_), ServerStatus::Failed(_)) => (theme::removed(), Some(" · offline")),
+            (Some(_), ServerStatus::Off) => (theme::faint(), None),
         };
+        (color, self.server.name(), state)
+    }
+
+    /// Title bar pill: the server's name and whether it is reachable. Where there is no room for the
+    /// words of its state (`says`), the dot and the tip have it.
+    pub fn server_pill(&self, says: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (color, name, state) = self.server_words();
+        let tip = match (&self.server.config, state) {
+            (None, _) => "Set up a server for your sessions".to_string(),
+            (_, state) => format!("Server: {name}{}", state.unwrap_or_default()),
+        };
+        let label = if says { format!("{name}{}", state.unwrap_or_default()) } else { name };
         div()
             .id("server-pill")
             .flex()
+            .min_w_0()
             .items_center()
             .gap_1p5()
             .h(theme::sz(30.))
             .px_2p5()
             .rounded_md()
             .border_1()
-            .border_color(theme::border_strong())
+            .border_color(theme::button_edge())
             .text_size(theme::sz(12.))
             .text_color(theme::text_soft())
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()))
+            .active(|s| s.bg(theme::selected()))
+            .tooltip(ui::tip(tip))
             .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_server_dialog(window, cx)))
-            .child(div().size(theme::sz(7.)).rounded_full().bg(color))
-            .child(label)
+            .child(ui::dot(color))
+            // A long name ends in an ellipsis; the dot stays.
+            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
             .into_any_element()
     }
 
@@ -660,7 +691,7 @@ impl Workspace {
                         .h(theme::sz(28.))
                         .px(theme::sz(6.))
                         .child(ui::dot(dot))
-                        .child(ui::caps_label(format!("ON {} · KEEPS RUNNING", name.to_uppercase())).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
+                        .child(crate::heads::label(format!("On {name} · keeps running")).flex_1())
                         .child(sidebar::row_button(
                             SharedString::from("server-new"),
                             crate::icons::PLUS,
@@ -683,19 +714,12 @@ impl Workspace {
             self.open_server_dialog(window, cx);
             return;
         };
-        let account = self.server.state.as_ref().and_then(|s| s.defaults.claude.clone());
-        self.modal = Some(Modal::new_session(self, project.clone(), None, window, cx));
-        if let Some(Modal::NewSession(form)) = self.modal.as_mut() {
-            crate::dialogs::aim_at_server(form, project, account);
-            // A server worktree from the sidebar's "+": that one, there.
-            if let Some(worktree) = worktree {
-                form.existing = Some(worktree);
-                form.choose_worktree = false;
-                form.new_worktree = false;
-            }
-        }
-        self.load_resume_list(cx);
-        cx.notify();
+        // The project here to come back to, should the person pick this computer after all.
+        let here = self.active_session().map(|s| s.project_id.clone()).or_else(|| self.state.visible_projects().next().map(|p| p.id.clone())).unwrap_or_default();
+        let mut form = NewSessionForm::new(self, here, None, window, cx);
+        // A worktree there, from the "+" of its row in the sidebar: that one.
+        form.on_server_in(self, project, worktree);
+        self.show_new_session(form, window, cx);
     }
 
     pub fn render_server_center(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {
@@ -711,22 +735,66 @@ impl Workspace {
             .map(|a| a.display());
         let (status, color) = activity_label(&remote);
         let terminal = self.server.terminals.get(id).cloned();
-        let (stop_id, close_id, open_id) = (id.to_string(), id.to_string(), id.to_string());
+        let open_id = id.to_string();
+        // One row, as a local session's header: in a narrow centre the buttons are in its "…" menu.
+        let centre = self.centre_width();
+        let folded = centre < 700.;
+        let keeps = format!("on {name} · keeps running when {} sleeps", crate::platform::this_computer());
+        let bring = format!("Bring to {}", crate::platform::this_computer());
+        let (move_id, stop_id, close_id) = (id.to_string(), id.to_string(), id.to_string());
+        let bring_home = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.close_menus();
+            this.move_one(crate::switch_ui::Direction::ToLaptop, move_id.clone(), cx)
+        });
+        let stop = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.close_menus();
+            this.stop_server_session(&stop_id, window, cx)
+        });
+        let close = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.close_menus();
+            this.close_server_session(&close_id, window, cx)
+        });
+        let actions = if folded {
+            let menu = self.session_more.then(|| {
+                ui::menu("server-more-menu", 220.)
+                    .on_mouse_down_out(cx.listener(Self::press_beside_menu))
+                    .child(ui::menu_row("server-to-mac", bring, None, false, true).on_click(bring_home))
+                    .when(remote.running, |d| d.child(ui::menu_row("server-stop", "Stop", None, false, true).on_click(stop)))
+                    .child(ui::menu_row("server-close", "Close", None, false, true).on_click(close))
+                    .into_any_element()
+            });
+            let button = crate::session_view::header_button("server-more", crate::icons::MORE, "More", false).when(self.session_more, |d| d.bg(theme::tint())).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                this.session_more = this.menu_opens(crate::menus::MORE, click);
+                cx.notify();
+            }));
+            ui::below(button, menu, ui::MenuPlace { right: true, up: false }).flex_none()
+        } else {
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .child(ui::button("server-to-mac", format!("⇣ {bring}")).flex_none().on_click(bring_home))
+                .when(remote.running, |d| d.child(ui::button("server-stop", "Stop").flex_none().on_click(stop)))
+                .child(ui::button("server-close", "Close").flex_none().on_click(close))
+        };
         let header = div()
             .flex()
             .flex_none()
             .items_center()
-            .gap_3()
+            .gap(theme::sz(10.))
+            .h(theme::sz(46.))
             .px_3p5()
-            .py_2()
+            .whitespace_nowrap()
             .bg(theme::header())
             .border_b_1()
             .border_color(theme::border())
             .child(div().flex().flex_none().items_center().gap_2().font_weight(FontWeight::SEMIBOLD).child(ui::dot(theme::agent_color(remote.session.agent))).child(remote.session.agent.name()))
-            .when_some(account, |d, a| d.child(div().flex_none().text_color(theme::text_soft()).child(a)))
-            .child(div().min_w(theme::sz(60.)).overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(format!("⎇ {}", remote.session.branch)))
+            .when_some(account, |d, a| d.child(div().flex_shrink(1000.).min_w_0().overflow_hidden().text_ellipsis().text_color(theme::text_soft()).child(a)))
+            .child(crate::centre_head::path("server-place", remote.session.branch.clone()))
             .child(
                 div()
+                    .id("server-keeps")
                     .flex_none()
                     .px_2()
                     .py_0p5()
@@ -734,12 +802,12 @@ impl Workspace {
                     .bg(theme::success_bg())
                     .text_size(theme::sz(11.5))
                     .text_color(theme::added())
-                    .child(format!("on {name} · keeps running when {} sleeps", crate::platform::this_computer())),
+                    .map(|d| if centre >= 1000. { d.child(keeps) } else { d.tooltip(ui::tip(keeps)).child(format!("on {name}")) }),
             )
             .child(div().flex_none().text_size(theme::sz(11.5)).text_color(color).child(format!("● {status}")))
             .when(remote.signed_out, |d| {
                 let account = remote.session.account_id.clone();
-                d.child(div().flex_none().text_size(theme::sz(11.5)).text_color(theme::removed()).child(format!("{} is signed out on {name}", remote.session.agent.name())))
+                d.when(!folded, |d| d.child(div().flex_none().text_size(theme::sz(11.5)).text_color(theme::removed()).child(format!("{} is signed out on {name}", remote.session.agent.name()))))
                     .when_some(account, |d, account| {
                         d.child(ui::primary_button("server-relogin", "Sign in again").flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             // The sign-in terminal shows in the Server dialog.
@@ -748,17 +816,9 @@ impl Workspace {
                         })))
                     })
             })
-            .child(div().flex_1())
-            .child({
-                let id = id.to_string();
-                ui::button("server-to-mac", format!("⇣ Bring to {}", crate::platform::this_computer())).flex_none().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.move_one(crate::switch_ui::Direction::ToLaptop, id.clone(), cx)))
-            })
-            .when(remote.running, |d| {
-                d.child(ui::button("server-stop", "Stop").flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.stop_server_session(&stop_id, window, cx))))
-            })
-            .child(ui::button("server-close", "Close").flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_server_session(&close_id, window, cx))));
+            .child(actions.ml_auto());
         let body = match terminal {
-            Some(terminal) => div().flex_1().min_h_0().child(terminal).into_any_element(),
+            Some(terminal) => div().flex_1().min_h_0().overflow_hidden().child(terminal).into_any_element(),
             None => div()
                 .flex()
                 .flex_col()
@@ -781,7 +841,6 @@ impl Workspace {
 
 pub fn render_server_dialog(ws: &Workspace, form: &ServerForm, cx: &mut Context<Workspace>) -> AnyElement {
     let server = &ws.server;
-    let section = |title: &str| div().flex().flex_col().gap_2().child(ui::caps_label(title.to_uppercase()));
     let mut body: Vec<AnyElement> = Vec::new();
 
     // Where the server is.
@@ -797,13 +856,13 @@ pub fn render_server_dialog(ws: &Workspace, form: &ServerForm, cx: &mut Context<
     let failed = matches!(server.status, ServerStatus::Failed(_));
     let through_relay = server.config.as_ref().and_then(|c| c.relay.clone());
     body.push(
-        section("Server")
+        section(if through_relay.is_some() { "Relay" } else { "SSH host" })
             .child(match &through_relay {
                 Some(route) => div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(format!("{} through the relay", route.name)))
+                    .child(div().flex_1().min_w_0().truncate().child(route.name.clone()))
                     .child(ui::primary_button("server-connect", if server.connected() { "Reconnect" } else { "Connect" }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.server.client = None;
                         this.server.status = ServerStatus::Off;
@@ -819,11 +878,7 @@ pub fn render_server_dialog(ws: &Workspace, form: &ServerForm, cx: &mut Context<
                     .child(ui::primary_button("server-connect", if server.connected() { "Reconnect" } else { "Connect" }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.server_connect_from_form(cx))))
                     .into_any_element(),
             })
-            .child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(if through_relay.is_some() {
-                format!("Your own always-on machine (Linux), reached through a self-hosted relay from anywhere. Sessions there keep running when {} is closed.", crate::platform::this_computer())
-            } else {
-                format!("Your own always-on machine (Linux), reached with your SSH setup — a host from ~/.ssh/config or a Tailscale name. Sessions there keep running when {} is closed.", crate::platform::this_computer())
-            }))
+            .child(hint(if through_relay.is_some() { "Your own relay reaches it from anywhere." } else { "A host from ~/.ssh/config, or a Tailscale name." }))
             .when_some(status_line, |d, line| d.child(div().text_size(theme::sz(12.5)).text_color(if failed { theme::removed() } else { theme::text() }).child(line)))
             .when_some(ws.mirror_status().filter(|_| server.connected()), |d, line| d.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(line)))
             .when(failed || server.connected(), |d| {
@@ -895,7 +950,7 @@ pub fn render_server_dialog(ws: &Workspace, form: &ServerForm, cx: &mut Context<
                     .items_center()
                     .gap_2()
                     .child(ui::dot(theme::agent_color(account.agent)))
-                    .child(div().flex_1().child(format!("{} · {}", account.agent.name(), account.display())))
+                    .child(div().flex_1().min_w_0().truncate().child(format!("{} · {}", account.agent.name(), account.display())))
                     .child(div().text_size(theme::sz(12.)).text_color(if signed { theme::added() } else { theme::muted() }).child(if signed { "signed in" } else { "not signed in" }))
                     .child(ui::button(SharedString::from(format!("server-login-{}", account.id)), if signed { "Sign in again" } else { "Sign in" }).on_click(cx.listener(
                         move |this, _: &ClickEvent, window, cx| this.server_login(&id, window, cx),
@@ -916,21 +971,21 @@ pub fn render_server_dialog(ws: &Workspace, form: &ServerForm, cx: &mut Context<
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(div().text_size(theme::sz(12.5)).child(format!("New {} account:", agent.name())))
+                        .child(div().flex_none().text_size(theme::sz(12.5)).child(format!("Name of the {} account", agent.name())))
                         .child(div().flex_1().child(form.account_label.clone()))
-                        .child(ui::primary_button("server-account-add", "Add and sign in").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.server_add_account_from_form(window, cx))))
+                        .child(ui::button("server-account-add", "Add and sign in").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.server_add_account_from_form(window, cx))))
                         .into_any_element(),
                     None => div()
                         .flex()
                         .gap_2()
-                        .child(ui::button("server-add-claude", "+ Claude account").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        .child(ui::button("server-add-claude", "Add Claude account").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             if let Some(Modal::Server(form)) = this.modal.as_mut() {
                                 form.new_account = Some(AgentKind::Claude);
                                 crate::text_input::focus(&form.account_label.clone(), window, cx);
                             }
                             cx.notify();
                         })))
-                        .child(ui::button("server-add-codex", "+ Codex account").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        .child(ui::button("server-add-codex", "Add Codex account").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                             if let Some(Modal::Server(form)) = this.modal.as_mut() {
                                 form.new_account = Some(AgentKind::Codex);
                                 crate::text_input::focus(&form.account_label.clone(), window, cx);
@@ -955,9 +1010,9 @@ pub fn render_server_dialog(ws: &Workspace, form: &ServerForm, cx: &mut Context<
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(p.name.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(p.name.clone()))
                     .child(if on_server {
-                        div().text_size(theme::sz(12.)).text_color(theme::added()).child("on the server ✓").into_any_element()
+                        div().text_size(theme::sz(12.)).text_color(theme::added()).child("on the server").into_any_element()
                     } else {
                         ui::button(SharedString::from(format!("server-copy-{}", p.id)), "Copy to server")
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.server_copy_project(&id, window, cx)))

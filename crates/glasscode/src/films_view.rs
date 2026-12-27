@@ -173,7 +173,6 @@ impl Workspace {
     /// Show the page, and read the list again.
     pub fn show_films(&mut self, cx: &mut Context<Self>) {
         self.enter(View::Films);
-        self.menu_open = false;
         self.films.menu = None;
         self.films_look(cx);
         cx.notify();
@@ -419,7 +418,7 @@ impl Workspace {
                     Some(chapter) => format!("{} ({})", shelved.film.title, chapter.part().words()),
                     None => shelved.film.title,
                 };
-                self.modal = Some(crate::dialogs::Modal::ConfirmDeleteFilm { id: id.into(), title, there: shelved.path.is_some(), storyboard });
+                self.open_modal(crate::dialogs::Modal::ConfirmDeleteFilm { id: id.into(), title, there: shelved.path.is_some(), storyboard }, cx);
             }
         }
     }
@@ -558,7 +557,7 @@ impl Workspace {
     pub(crate) fn film_narrators(&self, cx: &mut Context<Self>) -> Div {
         let chosen = self.state.film_defaults.narrator;
         let open = self.films.menu == Some(Menu::Narrator);
-        let button = ui::value_pill("settings-narrator", None, chosen.label(), open).border_color(theme::border()).h(theme::sz(32.));
+        let button = ui::value_pill("settings-narrator", None, chosen.label(), open).border_color(theme::button_edge()).h(theme::sz(32.));
         let rows = open.then(|| {
             let rows = Narrator::ALL.into_iter().enumerate();
             let rows = rows.map(|(i, one)| does(ui::menu_row(("settings-narrator", i), one.label(), None, one == chosen, true), Act::Narrator(one), cx).into_any_element()).collect();
@@ -621,7 +620,7 @@ impl Workspace {
         };
         let count = shelf::cards(&self.films.list).into_iter().filter(|card| self.film_shows(card[0])).count();
         let header = self.films_header(any, count, room < NARROW, project.as_deref(), window, cx);
-        let page = div().flex().flex_col().gap(theme::sz(GAP)).w_full().max_w(theme::sz(MAX_WIDTH)).px(theme::sz(MARGIN)).pt(theme::sz(16.)).pb(theme::sz(24.)).child(header).child(body);
+        let page = div().flex().flex_col().gap(theme::sz(GAP)).w_full().max_w(theme::sz(MAX_WIDTH)).px(theme::sz(MARGIN)).pt(theme::sz(16.)).pb(self.foot(24.)).child(header).child(body);
         let scroll = window.use_keyed_state("films-scroll", cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let layer = self.backdrop_layer(crate::tickets_view::BACKDROP, window, cx);
         div()
@@ -650,7 +649,7 @@ impl Workspace {
             let focused = query.read(cx).focus_handle_clone().is_focused(window);
             let open = self.films.menu == Some(Menu::Projects);
             let value = project.and_then(name).unwrap_or_else(|| "All projects".into());
-            let projects = ui::opens(bar(ui::value_pill("films-project", None, value, open).max_w(theme::sz(200.)).border_color(theme::border())), open).aria_label("Films of a project");
+            let projects = ui::opens(bar(ui::value_pill("films-project", None, value, open).max_w(theme::sz(200.)).border_color(theme::button_edge())), open).aria_label("Films of a project");
             let projects = ui::below(does(projects, Act::Menu(Menu::Projects), cx), open.then(|| self.films_projects(cx)), ui::MenuPlace { right: true, up: false }).flex_none();
             let search = search_field(query, focused).flex_1().min_w(theme::sz(120.)).when(!narrow, |d| d.max_w(theme::sz(260.)));
             div().flex().flex_1().min_w_0().items_center().justify_end().gap(theme::sz(8.)).child(search).child(projects)

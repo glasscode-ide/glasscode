@@ -28,6 +28,7 @@ use gpui::{
 use glasscode_core::git;
 use glasscode_core::syntax::{self, Language, Starts, State};
 
+use crate::dialog_frame::{Answers, Frame, MainAction, Width};
 use crate::editor::{Editor, EditorEvent};
 use crate::icons;
 use crate::theme;
@@ -594,6 +595,11 @@ pub fn lines_element(id: impl Into<ElementId>, lines: &Lines, marks: bool, scrol
         .into_any_element()
 }
 
+/// The corners of the file's card, and how far inside its edges the lines are. The clip of an element is
+/// a rectangle, so a coloured row at the card's edge would paint over its corner.
+const CARD_RADIUS: f32 = 14.;
+const ROWS_INSET: f32 = 5.;
+
 /// The width of the line numbers: room for the largest one's digits, at least two.
 pub(crate) fn gutter_width(largest: usize) -> Pixels {
     let digits = largest.max(1).ilog10() as f32 + 1.;
@@ -649,11 +655,12 @@ fn head_button(id: &'static str, glyph: Option<&'static [u8]>, label: String) ->
         .px(theme::sz(8.))
         .rounded(theme::sz(6.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.5))
         .text_color(theme::text_soft())
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+        .active(|s| s.bg(theme::selected()))
         .when_some(glyph, |d, glyph| d.child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft())))
         .child(label)
 }
@@ -688,6 +695,7 @@ impl Workspace {
         }
         let (full, new) = self.gh.files.tabs.open(&session.worktree, &path);
         self.gh.files.tabs.bring_to_front(full.clone(), &session.id);
+        self.close_drawer();
         if new {
             self.file_tab_load(&full, cx);
         } else {
@@ -701,6 +709,7 @@ impl Workspace {
         let Some(session) = self.active_session().map(|s| s.id.clone()) else { return };
         self.gh.files.tabs.bring_to_front(full.clone(), &session);
         self.film_tabs.step_back();
+        self.close_drawer();
         self.file_tab_check(&full, cx);
         cx.notify();
     }
@@ -865,12 +874,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Edit and Preview: in the tab strip where it has room, else in the file's head.
-    pub(crate) fn edit_control(&self, full: &Path, cx: &mut Context<Self>) -> AnyElement {
+    /// Edit and Preview, with `pad` beside their words.
+    fn edit_control(&self, full: &Path, pad: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.gh.files.tabs.get(full).is_some_and(|t| t.editing);
         let choice = |id: &'static str, label: &'static str, on: bool, edit: bool| {
             let full = full.to_path_buf();
-            ui::segment(id, on, label).h(theme::sz(24.)).px_2p5().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.file_tab_edit(&full, edit, Some(window), cx)))
+            ui::segment(id, on, label).h(theme::sz(24.)).px(pad).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.file_tab_edit(&full, edit, Some(window), cx)))
         };
         ui::segmented().flex_none().child(choice("file-edit", "Edit", editing, true)).child(choice("file-preview", "Preview", !editing, false)).into_any_element()
     }
@@ -987,7 +996,7 @@ impl Workspace {
                     }
                 }
                 Closing::Session(id) => this.close_session(&id, window, cx),
-                Closing::ConfirmProject(id) => this.confirm_remove_project(id, window, cx),
+                Closing::ConfirmProject(id) => this.confirm_remove_project(id, cx),
                 Closing::Project(id) => this.remove_project(&id, cx),
                 Closing::Quit => {
                     if !this.ask_before_quitting(false, cx) {
@@ -1017,12 +1026,12 @@ impl Workspace {
         }
     }
 
-    /// The question over the window, from any view. While it is open the window holds the
-    /// keyboard, so no letter goes into an editor behind it.
+    /// The question over the window, from any view and over any dialog. While it is open it holds
+    /// the keyboard, so no letter goes into an editor behind it.
     pub(crate) fn render_unsaved_question(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let ask = self.gh.files.tabs.ask.as_ref()?;
-        if !self.focus.is_focused(window) {
-            window.focus(&self.focus, cx);
+        if !self.unsaved_dialog.focus.is_focused(window) {
+            window.focus(&self.unsaved_dialog.focus, cx);
         }
         let names: Vec<String> = ask.files.iter().filter_map(|f| self.gh.files.tabs.get(f)).map(|t| t.path.clone()).collect();
         let one = names.len() == 1;
@@ -1034,63 +1043,48 @@ impl Workspace {
             Closing::Restart => "Save the changes before Glasscode restarts?".to_string(),
         };
         let why = match &ask.closing {
-            Closing::Tab(_) => "If you discard them, they are lost.",
-            Closing::Session(_) => "This is the last session of its worktree, and these files' tabs close with it. If you discard the changes, they are lost.",
-            _ if one => "This file has changes that are not saved. If you discard them, they are lost.",
-            _ => "These files have changes that are not saved. If you discard them, they are lost.",
+            Closing::Session(_) => "It is the last session of its worktree, and the tabs of these files close with it. If you discard the changes, they are lost.",
+            _ => "If you discard them, they are lost.",
         };
-        let saving = ask.saving;
-        let error = ask.error.clone();
-        let cancel = cx.listener(|this, _: &ClickEvent, window, cx| this.answer_unsaved(Answer::Cancel, window, cx));
-        let discard = cx.listener(|this, _: &ClickEvent, window, cx| this.answer_unsaved(Answer::Discard, window, cx));
-        let save = cx.listener(|this, _: &ClickEvent, window, cx| this.answer_unsaved(Answer::Save, window, cx));
-        let save = if saving { ui::disabled_button("unsaved-save", "Saving…") } else { ui::primary_button("unsaved-save", if one { "Save" } else { "Save all" }).on_click(save) };
-        Some(
-            gpui::deferred(
-                div()
-                    .id("unsaved-overlay")
-                    .occlude()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .flex()
-                    .justify_center()
-                    .items_start()
-                    .pt(theme::sz(56.))
-                    .bg(theme::overlay())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(theme::sz(12.))
-                            .w(theme::sz(460.))
-                            .max_w(gpui::relative(0.92))
-                            .p(theme::sz(20.))
-                            .rounded(theme::sz(12.))
-                            .border_1()
-                            .border_color(theme::border_strong())
-                            .bg(theme::dialog())
-                            .shadow_lg()
-                            .child(div().text_size(theme::sz(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(title))
-                            .child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(why))
-                            .child(div().flex().flex_col().gap(theme::sz(2.)).children(names.into_iter().map(|n| div().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(n))))
-                            .children(error.map(|e| div().px(theme::sz(10.)).py(theme::sz(8.)).rounded(theme::sz(6.)).bg(theme::error_bg()).text_color(theme::error_text()).text_size(theme::sz(12.5)).child(e)))
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .justify_end()
-                                    .gap(theme::sz(8.))
-                                    .child(ui::button("unsaved-cancel", "Cancel").on_click(cancel))
-                                    .child(ui::danger_button("unsaved-discard", "Discard").on_click(discard))
-                                    .child(save),
-                            ),
-                    ),
-            )
-            .with_priority(8)
-            .into_any_element(),
-        )
+        // The title of one tab's question names its file: the path only where it says more.
+        let said = matches!(ask.closing, Closing::Tab(_));
+        let names = names.into_iter().filter(|name| !said || name.contains(['/', '\\'])).map(|name| div().truncate().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(name).into_any_element()).collect::<Vec<_>>();
+        let answers = |answer: Answer| cx.listener(move |this, _: &ClickEvent, window, cx| this.answer_unsaved(answer, window, cx));
+        let save = if ask.saving { MainAction::new("Saving…").when(false) } else { MainAction::new(if one { "Save" } else { "Save all" }).key("Enter") };
+        let enters = save.takes_enter();
+        let weak = cx.weak_entity();
+        let press = |answer: Answer| -> crate::dialog_frame::Press {
+            let weak = weak.clone();
+            std::rc::Rc::new(move |window, cx| {
+                let _ = weak.update(cx, |this, cx| this.answer_unsaved(answer, window, cx));
+            })
+        };
+        let nothing: crate::dialog_frame::Press = std::rc::Rc::new(|_, _| {});
+        let frame = Frame {
+            id: "unsaved",
+            title: title.into(),
+            subtitle: why.into(),
+            width: Width::Confirm,
+            body: (!names.is_empty()).then(|| div().flex().flex_col().gap(theme::sz(2.)).children(names).into_any_element()),
+            notice: ask.error.clone().map(|error| ui::notice(ui::Tone::Bad, error, None, Vec::new()).into_any_element()),
+            aside: None,
+            buttons: vec![
+                ui::button("unsaved-cancel", "Cancel").on_click(answers(Answer::Cancel)).into_any_element(),
+                ui::button("unsaved-discard", "Discard").on_click(answers(Answer::Discard)).into_any_element(),
+                save.button("unsaved-save", answers(Answer::Save)).into_any_element(),
+            ],
+            layer: 8,
+        };
+        // A press beside it is no answer: the text is the person's.
+        let answers = Answers { close: press(Answer::Cancel), beside: nothing.clone(), enter: if enters { press(Answer::Save) } else { nothing }, keys: std::rc::Rc::new(|_, _, _| false) };
+        Some(frame.render(&self.unsaved_dialog, Vec::new(), answers, window, cx))
+    }
+
+    /// Esc in the question: as "Cancel", but not while it saves.
+    pub(crate) fn unsaved_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.gh.files.tabs.ask.as_ref().is_some_and(|ask| !ask.saving) {
+            self.answer_unsaved(Answer::Cancel, window, cx);
+        }
     }
 
     /// Every tick: the file tab in front is read again when git's change for it differs from
@@ -1122,9 +1116,9 @@ impl Workspace {
 
     /// The file tab's content: its head (the path, git's status, Diff and File, what can be done
     /// with it), the limits that applied, and the lines on an opaque ground (long text stays sharp
-    /// over the backdrop, as in the terminal). In Edit, the editor takes the lines' place; Edit
-    /// and Preview are in the head unless the tab strip has them (`control_in_strip`).
-    pub(crate) fn render_file_view(&self, full: &Path, control_in_strip: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// over the backdrop, as in the terminal). In Edit, the editor takes the lines' place. The head is
+    /// one row: `centre_head::file_fit` says what of it is in its "…" menu.
+    pub(crate) fn render_file_view(&self, full: &Path, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self.gh.files.tabs.get(full) else {
             return div().into_any_element();
         };
@@ -1138,9 +1132,13 @@ impl Workspace {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let editing = self.gh.files.last_edit.as_ref().is_some_and(|(p, at)| *p == path && now - at < 120);
 
+        let open_label = format!("Open in {editor}");
+        let status = tab.change.map(|(status, _, _)| (status, crate::files_ui::status_name(status)));
+        let fit = crate::centre_head::file_fit(crate::centre_head::column(self.centre_width()), &path, status.map(|(_, name)| name), &open_label);
+        let pad = theme::sz(if fit.tight { 6. } else { 10. });
         let mode = |id: &'static str, label: &'static str, on: bool, pick: Mode| {
             let full = full.to_path_buf();
-            ui::segment(id, on, label).h(theme::sz(24.)).px_2p5().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            ui::segment(id, on, label).h(theme::sz(24.)).px(pad).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(tab) = this.gh.files.tabs.get_mut(&full) {
                     tab.mode = Some(pick);
                 }
@@ -1148,13 +1146,16 @@ impl Workspace {
             }))
         };
         let views = (tab.diff.is_some() && editor_shown.is_none()).then(|| ui::segmented().flex_none().child(mode("file-mode-diff", "Diff", show_diff, Mode::Diff)).child(mode("file-mode-file", "File", !show_diff, Mode::File)));
-        let edit_control = (!control_in_strip).then(|| self.edit_control(full, cx));
+        let edit_control = self.edit_control(full, pad, cx);
         let save = editor_shown.clone().map(|editor| {
-            let label = format!("Save  {}", crate::keymap::label(&crate::editor::Save));
-            head_button("file-save", None, label).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| editor.update(cx, |editor, cx| editor.save(cx).detach())))
+            let key = crate::keymap::label(&crate::editor::Save);
+            let button = if fit.tight { head_button("file-save", None, "Save".into()).tooltip(ui::tip(format!("Save  {key}"))) } else { head_button("file-save", None, format!("Save  {key}")) };
+            button.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| editor.update(cx, |editor, cx| editor.save(cx).detach())))
         });
-        let status = tab.change.map(|(status, _, _)| {
+        // Git's status: its name, or in a narrow head the letter that Changes has for it.
+        let status = status.map(|(status, name)| {
             div()
+                .id("file-status")
                 .flex_none()
                 .px_1p5()
                 .py_0p5()
@@ -1163,47 +1164,62 @@ impl Workspace {
                 .text_color(crate::files_ui::status_color(status))
                 .text_size(theme::sz(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(crate::files_ui::status_name(status))
+                .map(|d| if fit.tight { d.tooltip(ui::tip(name)).child(crate::files_ui::status_letter(status)) } else { d.child(name) })
         });
         let (p_open, p_copy, p_mention) = (path.clone(), path.clone(), path.clone());
+        let actions = div().flex().flex_none().items_center().gap(theme::sz(6.)).children(save);
+        let actions = if fit.folded {
+            let menu = self.file_more.then(|| {
+                ui::menu("file-more-menu", 220.)
+                    .on_mouse_down_out(cx.listener(Self::press_beside_menu))
+                    .child(ui::menu_row("file-more-open", open_label.clone(), None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.file_more = false;
+                        this.open_in_editor(Some(p_open.clone()), cx)
+                    })))
+                    .child(ui::menu_row("file-more-copy", "Copy path", None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.file_more = false;
+                        this.files_copy(&p_copy, true, cx)
+                    })))
+                    .child(ui::menu_row("file-more-mention", "Mention in session", None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.file_more = false;
+                        this.files_mention(p_mention.clone(), window, cx)
+                    })))
+                    .into_any_element()
+            });
+            let button = crate::session_view::header_button("file-more", icons::MORE, "More", false).when(self.file_more, |d| d.bg(theme::tint())).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                this.file_more = this.menu_opens(crate::menus::FILE_MORE, click);
+                cx.notify();
+            }));
+            actions.child(ui::below(button, menu, ui::MenuPlace { right: true, up: false }).flex_none())
+        } else {
+            actions
+                .child(head_button("file-open", Some(icons::OPEN_OUTSIDE), open_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_in_editor(Some(p_open.clone()), cx))))
+                .child(head_button("file-copy", None, "Copy path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p_copy, true, cx))))
+                .child(head_button("file-mention", None, "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p_mention.clone(), window, cx))))
+        };
         let head = div()
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
-            .gap_x(theme::sz(8.))
-            .gap_y(theme::sz(6.))
-            .px(theme::sz(12.))
-            .py(theme::sz(8.))
+            .gap(theme::sz(if fit.tight { 6. } else { 8. }))
+            .h(theme::sz(42.))
+            .px(theme::sz(if fit.tight { 10. } else { 12. }))
             .border_b_1()
             .border_color(theme::border())
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w(theme::sz(140.))
+                    .min_w_0()
                     .items_center()
                     .gap(theme::sz(8.))
-                    .child(icons::icon(icons::FILE, theme::sz(15.), theme::sz(15.), theme::muted()))
-                    // The middle gives way, so the folder's start and the file's name stay.
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(path.clone())),
+                    .when(!fit.tight, |d| d.child(icons::icon(icons::FILE, theme::sz(15.), theme::sz(15.), theme::muted())))
+                    .child(crate::centre_head::path("file-path", path.clone())),
             )
             .children(status)
-            .children(edit_control)
+            .child(edit_control)
             .children(views)
-            // The buttons go onto more lines rather than past the edge of a narrow centre.
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(theme::sz(6.))
-                    .children(save)
-                    .child(head_button("file-open", Some(icons::OPEN_OUTSIDE), format!("Open in {editor}")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_in_editor(Some(p_open.clone()), cx))))
-                    .child(head_button("file-copy", None, "Copy path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p_copy, true, cx))))
-                    .child(head_button("file-mention", None, "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p_mention.clone(), window, cx)))),
-            );
+            .child(actions);
 
         let mut notes: Vec<String> = match content {
             Content::Text(lines) if editor_shown.is_none() => lines.notes.clone(),
@@ -1246,7 +1262,8 @@ impl Workspace {
                 .flex_col()
                 .flex_1()
                 .min_h_0()
-                .child(lines_element(if show_diff { "file-diff-lines" } else { "file-lines" }, lines, show_diff, scroll))
+                // The rows with a colour are square: they stay this far inside the card's round corners.
+                .child(div().flex_1().min_h_0().px(theme::sz(ROWS_INSET)).pb(theme::sz(ROWS_INSET)).child(lines_element(if show_diff { "file-diff-lines" } else { "file-lines" }, lines, show_diff, scroll)))
                 // Lines do not wrap: the thumb says there is more of them, and moves them.
                 .child(ui::across_bar(scroll.0.borrow().base_handle.clone(), tab.across_grab.clone()))
                 .into_any_element(),
@@ -1259,7 +1276,7 @@ impl Workspace {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .rounded(theme::sz(14.))
+            .rounded(theme::sz(CARD_RADIUS))
             .border_1()
             .border_color(theme::border())
             .bg(theme::panel())
@@ -1309,6 +1326,13 @@ mod tests {
 
     fn texts(lines: &Lines) -> Vec<&str> {
         lines.lines.iter().map(|l| l.text.as_ref()).collect()
+    }
+
+    /// The corner of a row is inside the arc of the card's corner.
+    #[test]
+    fn a_coloured_row_stays_inside_the_cards_corners() {
+        let off = CARD_RADIUS - ROWS_INSET;
+        assert!(off.hypot(off) <= CARD_RADIUS - 1.);
     }
 
     #[test]

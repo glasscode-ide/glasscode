@@ -390,7 +390,7 @@ impl Workspace {
         })
         .detach();
         crate::text_input::focus(&input, window, cx);
-        self.menu_open = false;
+        self.close_menus();
         // A folder without git has no Files tab to open a file in.
         let root = self.active_session().filter(|s| self.is_git_project(&s.project_id)).map(|s| s.worktree.clone());
         self.palette = Some(Palette { input, selected: 0, scroll: ScrollHandle::new(), root: root.clone(), files: None, file_hits: Vec::new(), file_total: 0 });
@@ -775,15 +775,25 @@ impl Workspace {
                                     .border_color(theme::border())
                                     .text_size(theme::sz(11.5))
                                     .text_color(theme::card_soft_text())
-                                    .child(keys(vec![keymap::label(&PaletteUp), keymap::label(&PaletteDown)], "move"))
-                                    .child(keys(vec![keymap::label(&text_input::Submit)], "open"))
-                                    .child(keys(vec![keymap::label(&text_input::Cancel)], "close")),
+                                    .child(keys(vec![on_the_key(&PaletteUp), on_the_key(&PaletteDown)], "move"))
+                                    .child(keys(vec![on_the_key(&text_input::Submit)], "open"))
+                                    .child(keys(vec![on_the_key(&text_input::Cancel)], "close")),
                             ),
                     ),
             )
             .with_priority(6)
             .into_any_element(),
         )
+    }
+}
+
+/// A key at the palette's foot as it is on the keyboard: a word for each took half of the foot.
+fn on_the_key(action: &dyn gpui::Action) -> String {
+    match keymap::label(action).as_str() {
+        "Up" => "↑".to_string(),
+        "Down" => "↓".to_string(),
+        "Escape" => "Esc".to_string(),
+        key => key.to_string(),
     }
 }
 
@@ -850,6 +860,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+
+    #[test]
+    fn the_foot_names_its_keys_as_the_keyboard_does() {
+        assert_eq!([on_the_key(&PaletteUp), on_the_key(&PaletteDown), on_the_key(&text_input::Cancel)], ["↑", "↓", "Esc"]);
+    }
 
     fn item(group: Group, label: &str, hint: &str) -> Item {
         Item::new(group, Mark::Icon(icons::FILE), label.to_string(), hint.to_string(), "", Target::Project(label.to_string()))

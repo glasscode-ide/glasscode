@@ -20,6 +20,7 @@ use crate::file_view::FileTabs;
 use crate::icons;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
+use crate::ui;
 use crate::workspace::{RightTab, Workspace};
 
 /// How often the open folders, ignored paths and the agent's last edit are read again.
@@ -45,7 +46,7 @@ pub struct FilesUi {
     query: Option<Entity<TextInput>>,
     changed_only: bool,
     /// The row whose ⋯ menu is open.
-    menu: Option<String>,
+    pub(crate) menu: Option<String>,
     /// The file the session's agent edited last, and when (Unix seconds).
     pub(crate) last_edit: Option<(String, i64)>,
     /// The files open in tabs of the centre, of every worktree (they outlive a start over).
@@ -108,7 +109,7 @@ pub(crate) fn status_color(status: char) -> Hsla {
     }
 }
 
-fn status_letter(status: char) -> &'static str {
+pub(crate) fn status_letter(status: char) -> &'static str {
     match status {
         'A' => "A",
         'D' => "D",
@@ -255,7 +256,7 @@ impl Workspace {
         self.file_tabs_tick(cx);
         // Only while the tree shows: the right panel of Today, the Board and the other views is
         // not the sessions' one, whose saved tab can be Files.
-        if !self.show_right || self.right_tab != RightTab::Files || self.view != crate::shell::View::Sessions {
+        if !self.side_shows(crate::workspace::Side::Right) || self.right_tab != RightTab::Files || self.view != crate::shell::View::Sessions {
             return;
         }
         let Some(session) = self.active_session().cloned() else { return };
@@ -584,6 +585,7 @@ impl Workspace {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                    this.close_menus();
                     this.gh.files.menu = Some(right_path.clone());
                     cx.stop_propagation();
                     cx.notify();
@@ -632,10 +634,9 @@ impl Workspace {
                             .cursor_pointer()
                             .hover(|s| s.bg(theme::hover()))
                             .child(icons::icon(icons::MORE, theme::sz(14.), theme::sz(14.), theme::muted()))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
-                                let open = this.gh.files.menu.as_deref() == Some(menu_path.as_str());
-                                this.gh.files.menu = if open { None } else { Some(menu_path.clone()) };
+                                this.gh.files.menu = this.menu_opens(&menu_path, click).then(|| menu_path.clone());
                                 cx.notify();
                             })),
                     ),
@@ -646,35 +647,10 @@ impl Workspace {
 
     fn files_menu(&self, path: &str, is_dir: bool, cx: &mut Context<Self>) -> AnyElement {
         let editor = self.files_editor_name();
-        let item = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .px_2p5()
-                .py_1p5()
-                .rounded_md()
-                .text_size(theme::sz(13.))
-                .text_color(theme::text())
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .child(label)
-        };
+        let item = |id: &'static str, label: String| ui::menu_row(id, label, None, false, true);
         let (p1, p2, p3, p4, p5) = (path.to_string(), path.to_string(), path.to_string(), path.to_string(), path.to_string());
-        deferred(
-            div()
-                .id("fmenu")
-                .occlude()
-                .absolute()
-                .right(theme::sz(4.))
-                .top(theme::sz(27.))
-                .w(theme::sz(210.))
-                .p_1()
-                .flex()
-                .flex_col()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::dialog())
-                .shadow_lg()
+        let menu = ui::menu("fmenu", 210.)
+            .on_mouse_down_out(cx.listener(Self::press_beside_menu))
                 .child(item("fm-open", format!("Open in {editor}")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.gh.files.menu = None;
                     this.open_in_editor(Some(p1.clone()), cx);
@@ -682,10 +658,9 @@ impl Workspace {
                 .child(item("fm-finder", format!("Reveal in {}", crate::platform::file_manager())).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_reveal_in_finder(&p2, cx))))
                 .child(item("fm-copy", "Copy path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p3, true, cx))))
                 .child(item("fm-copy-rel", "Copy relative path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p4, false, cx))))
-                .when(!is_dir, |d| d.child(item("fm-mention", "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p5.clone(), window, cx))))),
-        )
-        .with_priority(4)
-        .into_any_element()
+                .when(!is_dir, |d| d.child(item("fm-mention", "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p5.clone(), window, cx)))));
+        // From the right end of the row, where its ⋯ is.
+        deferred(crate::menus::hang(menu.into_any_element(), ui::MenuPlace { right: true, up: false }, false).over_the_status_bar()).with_priority(4).into_any_element()
     }
 
     /// The Files tab.
@@ -723,7 +698,7 @@ impl Workspace {
                 .px_1p5()
                 .rounded_lg()
                 .border_1()
-                .border_color(theme::border())
+                .border_color(theme::button_edge())
                 .text_size(theme::sz(12.5))
                 .text_color(theme::text_soft())
                 .cursor_pointer()
@@ -795,7 +770,7 @@ impl Workspace {
             .min_h(theme::sz(120.))
             .overflow_y_scroll()
             .px_1p5()
-            .pb_2p5()
+            .pb(self.foot(10.))
             .child(
                 div()
                     .flex()
@@ -808,7 +783,7 @@ impl Workspace {
                     .text_color(theme::text_strong())
                     .child(folder_icon(theme::muted()))
                     .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(root_name))
-                    .child(div().flex_none().font_family(theme::MONO_FONT).text_size(theme::sz(11.)).font_weight(FontWeight::NORMAL).text_color(theme::faint()).child(format!("⎇ {}", session.branch))),
+                    .child(div().flex_shrink(1000.).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(11.)).font_weight(FontWeight::NORMAL).text_color(theme::faint()).child(format!("⎇ {}", session.branch))),
             )
             .children(rows.into_iter().map(|row| self.files_row(row, recent, front, cx)))
             .when(empty, |d| d.child(div().px_2p5().py_4().text_size(theme::sz(13.)).text_color(theme::muted()).child("This folder is empty.")));

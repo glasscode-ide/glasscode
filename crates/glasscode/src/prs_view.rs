@@ -9,12 +9,13 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, Hsla, SharedString, Window, div, prelude::*};
 use glasscode_core::github::{CheckRun, CheckState, CiStatus, MyPr, PrHit, ReviewRequest};
 use glasscode_core::model::ThemeChoice;
 
 use crate::backdrop;
-use crate::icons::{self, Brand};
+use crate::heads;
+use crate::icons;
 use crate::shell::View;
 use crate::theme;
 use crate::tickets_ui::Key;
@@ -35,6 +36,8 @@ pub const MINE_EMPTY: &str = "You have no open pull requests.";
 pub const ASKED_LOADING: &str = "Looking for pull requests that ask for your review…";
 pub const ASKED_EMPTY: &str = "No pull request asks for your review.";
 pub const ASKED_OFF: &str = "Review requests are off: turn on “Also show pull requests that ask for your review” in Settings › Integrations › Linear.";
+
+const ABOUT: &str = "Yours that are open, and the ones that ask for your review";
 
 /// What the checks of a pull request say.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -246,11 +249,17 @@ fn due(at: Option<Instant>, every: Duration) -> bool {
     at.is_none_or(|at| at.elapsed() >= every)
 }
 
+/// The width of the page's column at 100 %, in the middle of the page, and the room beside it.
+pub const MAX_WIDTH: f32 = 960.;
+pub const MARGIN: f32 = 20.;
+
+/// The width of the page's column in a `centre` this wide, with nothing of its margins.
+fn page_width(centre: f32) -> f32 {
+    centre.min(MAX_WIDTH) - 2. * MARGIN
+}
+
 /// A glass card of the page (the owner, 2026-11-17: the page stands on the backdrop as Today
 /// does). In the light theme its soft shadow gives it the edge the white glass lacks.
-/// The width of the page's column at 100 %, in the middle of the page.
-const MAX_WIDTH: f32 = 960.;
-
 fn glass_panel() -> gpui::Div {
     backdrop::glass(theme::sz(12.)).when(theme::is_light(), |d| d.shadow_md())
 }
@@ -259,7 +268,6 @@ impl Workspace {
     /// Show the page, and ask `gh` for what is old.
     pub fn show_prs(&mut self, cx: &mut Context<Self>) {
         self.enter(View::PullRequests);
-        self.menu_open = false;
         self.prs_fetch(false, cx);
         cx.notify();
     }
@@ -350,47 +358,24 @@ impl Workspace {
         let asked_failed = self.tickets.reviews_error.is_some();
         let notice = page_notice(self.today.prs.as_ref(), asked_failed, asked.len());
         let busy = self.today.prs_loading || self.tickets.loading;
-        // One line on glass: in a narrow centre the sentence is cut short, not the button.
-        let header = glass_panel()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(theme::sz(10.))
-            .px(theme::sz(14.))
-            .py(theme::sz(10.))
-            .child(icons::brand(Brand::Github, 18.))
-            .child(div().flex_none().text_size(theme::sz(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Pull requests"))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .text_ellipsis()
-                    .text_size(theme::sz(12.5))
-                    .text_color(theme::card_soft_text())
-                    .child("Yours that are open, and the ones that ask for your review. Click one to open it on GitHub."),
-            )
-            .child(if busy {
-                // The arc turns only for as long as the lists load.
-                ui::disabled_button("prs-refresh", "Refreshing…").child(crate::motion::spinner("prs-refresh-spinner", 12., theme::text_soft())).into_any_element()
-            } else {
-                ui::button("prs-refresh", "Refresh")
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.prs_fetch(true, cx);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            });
+        let free = page_width(self.panels().centre) - 2. * heads::BAR_PAD - ui::COMPACT - heads::HEAD_GAP;
+        let header = heads::page_bar(
+            heads::page_head(None, "Pull requests", Some((ABOUT.into(), free))).child(ui::read_again("prs-refresh", if busy { "Refreshing…" } else { "Refresh" }, busy).when(!busy, |b| {
+                b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.prs_fetch(true, cx);
+                    cx.notify();
+                }))
+            })),
+        );
         let body = div()
             .flex()
             .flex_col()
             .gap(theme::sz(14.))
             .w_full()
             .max_w(theme::sz(MAX_WIDTH))
-            .px(theme::sz(20.))
-            .pt(theme::sz(16.))
-            .pb(theme::sz(24.))
+            .px(theme::sz(MARGIN))
+            .pt(theme::sz(12.))
+            .pb(self.foot(24.))
             .child(header);
         // The first read of "Mine" has nothing to show yet: rows that stand for what comes.
         let first_load = self.today.prs.is_none() && self.today.prs_loading;
@@ -398,8 +383,8 @@ impl Workspace {
             Some(sentence) => body.child(glass_panel().px(theme::sz(14.)).py(theme::sz(12.)).text_color(theme::text_soft()).child(sentence)),
             None if first_load => body.child(glass_panel().py(theme::sz(6.)).child(crate::motion::skeleton_rows("prs-loading", 5))),
             None => body
-                .child(self.prs_section("prs-mine", "MINE", &mine, mine_empty(self.today.prs.as_ref()), cx))
-                .child(self.prs_section("prs-asked", "ASKED OF ME", &asked, asked_empty(self.state.linear.review_prs_off, self.tickets.fetched_once, asked_failed), cx)),
+                .child(self.prs_section("prs-mine", "Mine", &mine, mine_empty(self.today.prs.as_ref()), cx))
+                .child(self.prs_section("prs-asked", "Asked of me", &asked, asked_empty(self.state.linear.review_prs_off, self.tickets.fetched_once, asked_failed), cx)),
         };
         let scroll = window.use_keyed_state("prs-scroll", cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let layer = self.backdrop_layer(crate::tickets_view::BACKDROP, window, cx);
@@ -421,15 +406,7 @@ impl Workspace {
 
     /// A section as one glass card: its heading, then its rows (or its sentence).
     fn prs_section(&self, id: &'static str, title: &'static str, rows: &[Row], empty: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        let heading = div()
-            .flex()
-            .items_center()
-            .gap(theme::sz(8.))
-            .px(theme::sz(14.))
-            .pt(theme::sz(11.))
-            .pb(theme::sz(8.))
-            .child(ui::caps_label(title).text_color(theme::card_soft_text()))
-            .when(!rows.is_empty(), |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(rows.len().to_string())));
+        let heading = heads::card_head(None, title, (!rows.is_empty()).then(|| rows.len().to_string().into())).px(theme::sz(14.)).pt(theme::sz(11.)).pb(theme::sz(8.));
         let card = crate::motion::fade_in(id, glass_panel().flex().flex_col().child(heading));
         let card = card.map_element(|card| {
             if rows.is_empty() {
@@ -453,16 +430,17 @@ impl Workspace {
         let url = row.url.clone();
         let action = row.action_label().map(|label| {
             let id = SharedString::from(format!("{list}-act-{i}"));
-            let pill = if label == "Fix with agent" { ui::action_pill(id, label) } else { ui::button(id, label) };
             let (action, repo, number) = (row.action.clone(), row.repo.clone(), row.number);
-            pill.flex_none().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            // Quiet, as each row has one: a column of filled buttons names no next step. The mark at
+            // the row's start says which one fails.
+            ui::quiet_button(id, None, label).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 cx.stop_propagation();
                 match &action {
                     Action::Session(id) | Action::OpenReview(id) => {
                         this.center = crate::center::Center::Session;
                         this.open_session(id, window, cx);
                     }
-                    Action::Review => this.open_start_ticket(Key::Pr(repo.clone(), number), None, window, cx),
+                    Action::Review => this.open_start_ticket(Key::Pr(repo.clone(), number), None, cx),
                     Action::Nothing => {}
                 }
             }))

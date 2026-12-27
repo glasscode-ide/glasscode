@@ -1006,7 +1006,7 @@ impl Workspace {
         // A server session the app has no record of may be in any project the server holds a copy
         // of (all of them, while the server's list is not here): the strictest decides (trust-3).
         let on_server: Vec<gate::ProjectKey> =
-            self.state.projects.iter().filter(|p| crate::dialogs::server_counterpart(self, &p.id).is_some()).filter_map(|p| self.control.project_keys.get(&p.id).cloned()).collect();
+            self.state.projects.iter().filter(|p| crate::new_session::server_counterpart(self, &p.id).is_some()).filter_map(|p| self.control.project_keys.get(&p.id).cloned()).collect();
         set.server_projects = if on_server.is_empty() { self.control.project_keys.values().cloned().collect() } else { on_server };
         set.manager_account = self.state.manager.account.clone();
         // What each project's forge enforces (M23, D29): Autopilot's forge writes only where it holds.
@@ -1044,7 +1044,7 @@ impl Workspace {
             let approved = self.control.authority.approved.clone().unwrap_or_default();
             let live = self.control.authority.live.clone().unwrap_or_default();
             let lines = gate::diff(&approved, &live);
-            self.modal = Some(crate::dialogs::Modal::PolicyChanged { lines, live });
+            self.open_modal(crate::dialogs::Modal::PolicyChanged { lines, live }, cx);
         }
         // What a wake may be told follows the policy (its Careful projects, D17's accounts).
         self.lanes_projects_refresh();
@@ -1515,8 +1515,7 @@ impl Workspace {
         let op = pending.op_name().to_string();
         let changed = gate::with_always_allowed(&approved, &key, &op);
         let lines = gate::diff(&approved, &changed);
-        self.modal = Some(crate::dialogs::Modal::AlwaysAllow { approval: id, project: key, op, lines, policy: changed });
-        cx.notify();
+        self.open_modal(crate::dialogs::Modal::AlwaysAllow { approval: id, project: key, op, lines, policy: changed }, cx);
     }
 
     /// The second confirmation: the changed policy is approved, and the card that asked is approved.
@@ -1871,7 +1870,7 @@ impl Workspace {
         let agent = approval.caller.agent.unwrap_or(AgentKind::Claude);
         let title = card_title(&approval.caller);
         let body = match &approval.why {
-            Some(why) => format!("{}? ({})", capitalize(&approval.what), why),
+            Some(why) => format!("{}? ({})", capitalize(&approval.what), crate::platform::said_here(why)),
             None => format!("{}?", capitalize(&approval.what)),
         };
         // What the manager asks is a card in its conversation too, where the person talks to it

@@ -82,6 +82,13 @@ pub struct ManagerUi {
     /// It speaks until then (the bubble pulses), and the caption stays a little longer.
     pub speaking_until: Option<Instant>,
     pub caption_until: Option<Instant>,
+    /// The words of the bubble that the person closed: it stays closed until it has others to say.
+    pub(crate) bubble_shut: Option<String>,
+    /// The person has not read what it said last (`caption`): neither in the chat nor at the orb in the
+    /// status bar, which shows it at a press.
+    pub(crate) words_new: bool,
+    /// They are open there.
+    pub(crate) words_open: bool,
     pub tour: Option<Tour>,
     pub highlight: Option<Highlight>,
     pub scene: Option<ScenePlay>,
@@ -128,6 +135,9 @@ impl ManagerUi {
             caption: String::new(),
             speaking_until: None,
             caption_until: None,
+            bubble_shut: None,
+            words_new: false,
+            words_open: false,
             tour: None,
             highlight: None,
             scene: None,
@@ -332,6 +342,7 @@ impl Workspace {
         let spoken = voice && self.manager_voice_speak(text, cx);
         let until = Instant::now() + say_time(text, spoken);
         self.manager.caption = text.to_string();
+        self.manager.words_new = true;
         self.manager.speaking_until = Some(until);
         self.manager.caption_until = Some(until + CAPTION_STAYS);
         cx.notify();
@@ -391,6 +402,8 @@ impl Workspace {
             manager.caption.clear();
             manager.speaking_until = None;
             manager.caption_until = None;
+            manager.words_new = false;
+            manager.words_open = false;
         }
         cx.notify();
     }
@@ -426,7 +439,7 @@ impl Workspace {
         }
         if let Some(id) = show.session.as_deref() {
             if self.state.session(id).is_some_and(|s| !self.state.session_hidden(s)) {
-                self.menu_open = false;
+                self.close_menus();
                 // Taken there at the person's asking: `open_session` shows Sessions and puts the
                 // place left on the back list once.
                 if self.view != View::Sessions || self.state.active_session.as_deref() != Some(id) || self.center != Center::Session {
@@ -434,7 +447,6 @@ impl Workspace {
                 }
             } else if self.server.session(id).is_some() {
                 self.enter(View::Sessions);
-                self.menu_open = false;
                 self.open_server_session(id, window, cx);
             } else {
                 // The session is gone: there is nothing to show.
@@ -456,7 +468,7 @@ impl Workspace {
                 PanelTab::Changes => RightTab::Changes,
                 PanelTab::Files => RightTab::Files,
             };
-            self.show_right = true;
+            self.show_side(crate::workspace::Side::Right, true);
             if tab == PanelTab::Files {
                 self.files_tick(cx);
             }
@@ -654,7 +666,7 @@ impl Workspace {
         let mut text = format!(
             "{} is on ({state}), running on {}.\nNeeds you: {needs_you} · follow-ups open: {follow_ups} · messages waiting for your OK: {waiting}.",
             settings.name,
-            if on_server { "the server" } else { "this Mac" }
+            if on_server { "the server" } else { crate::platform::this_computer() }
         );
         if !ui.caption.trim().is_empty() {
             text.push_str(&format!("\nLast said: “{}”", crate::ops_run::clip(&ui.caption, 160)));

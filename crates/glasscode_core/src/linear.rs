@@ -718,7 +718,7 @@ pub fn first_message(instruction: &str, ticket: &Ticket, detail: Option<&Detail>
             ticket_text.push_str(&format!("\n\n{} ({}):\n{}", comment.author, short_date(&comment.created_at), comment.body.trim()));
         }
     }
-    let head = format!("{}\n\n--- The ticket, from Linear ---\n", instruction.trim());
+    let head = format!("{}\n\n--- The ticket, from {} ---\n", instruction.trim(), ticket.provider.label());
     let room = MESSAGE_LIMIT.saturating_sub(head.len() + 80);
     if ticket_text.len() > room {
         let mut cut = room;
@@ -810,5 +810,7 @@ mod tests {
         let m = first_message("Work on ENG-826.", &t, None);
         assert!(m.starts_with("Work on ENG-826.\n\n--- The ticket, from Linear ---\nENG-826: Calendar"));
         assert!(m.len() <= MESSAGE_LIMIT + 200 && m.contains("the rest is at https://linear.app/x") && m.ends_with("--- End of the ticket ---"));
+        let issue = Ticket { provider: crate::model::Provider::GitHub, ..t };
+        assert!(first_message("Work on it.", &issue, None).contains("--- The ticket, from GitHub ---"), "an issue does not come from Linear");
     }
 }

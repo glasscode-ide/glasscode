@@ -149,6 +149,82 @@ pub fn branch_exists(root: &Path, branch: &str) -> bool {
     cmd.status().map(|s| s.success()).unwrap_or(false)
 }
 
+/// A branch that work can start from, or be opened in a worktree: on this computer, on `origin`
+/// (as the last fetch left it), or both.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Branch {
+    /// Without `origin/`.
+    pub name: String,
+    pub local: bool,
+    pub remote: bool,
+    /// Unix time of its newest commit, of the newer copy when it has two.
+    pub newest_commit: i64,
+    /// Where it is checked out.
+    pub worktree: Option<PathBuf>,
+}
+
+/// The branches of a repository, the newest work first. It asks nobody: `origin`'s are those of
+/// the last fetch.
+pub fn branches(root: &Path) -> anyhow::Result<Vec<Branch>> {
+    let mut cmd = git(root);
+    cmd.args(["for-each-ref", "--sort=-committerdate", "--format=%(refname)%00%(committerdate:unix)%00%(symref)%00%(worktreepath)", "refs/heads", "refs/remotes/origin"]);
+    Ok(parse_branches(&run(cmd)?))
+}
+
+/// A line for each ref: its full name, its newest commit's time, what it only points to
+/// (`origin/HEAD` does), and where it is checked out.
+fn parse_branches(out: &str) -> Vec<Branch> {
+    let mut list: Vec<Branch> = Vec::new();
+    for line in out.lines() {
+        let mut parts = line.split('\0');
+        let (Some(name), Some(time), Some(points_to), Some(at)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+        let (name, local) = match (name.strip_prefix("refs/heads/"), name.strip_prefix("refs/remotes/origin/")) {
+            (Some(name), _) => (name, true),
+            (_, Some(name)) => (name, false),
+            _ => continue,
+        };
+        if !points_to.is_empty() || name.is_empty() {
+            continue;
+        }
+        let time = time.trim().parse().unwrap_or(0);
+        let at = Some(at.trim()).filter(|at| !at.is_empty()).map(PathBuf::from);
+        match list.iter_mut().find(|b| b.name == name) {
+            Some(known) => {
+                known.local |= local;
+                known.remote |= !local;
+                known.newest_commit = known.newest_commit.max(time);
+                known.worktree = known.worktree.take().or(at);
+            }
+            None => list.push(Branch { name: name.to_string(), local, remote: !local, newest_commit: time, worktree: at }),
+        }
+    }
+    list
+}
+
+/// Open a branch that exists in a new worktree and return its path. One that is only on `origin`
+/// gets a local branch of the same name that follows it.
+pub fn open_branch(root: &Path, project_name: &str, branch: &str) -> anyhow::Result<PathBuf> {
+    let new = !branch_exists(root, branch);
+    let remote = format!("origin/{branch}");
+    if new {
+        // The branch as it is now, when there is a network; else as the last fetch left it.
+        fetch_branch(root, branch);
+        if rev(root, &format!("refs/remotes/{remote}")).is_none() {
+            bail!("there is no branch {branch} any more");
+        }
+    }
+    let dir = add_worktree(root, project_name, branch, &remote)?;
+    if new {
+        let mut cmd = git(&dir);
+        cmd.args(["branch", "--quiet", &format!("--set-upstream-to={remote}"), branch]);
+        // Without it only `git pull` asks which branch is meant.
+        if let Err(err) = run(cmd) {
+            log::warn!("{branch} does not follow {remote}: {err:#}");
+        }
+    }
+    Ok(dir)
+}
+
 /// A folder name that is safe on disk for a branch name.
 pub fn slug(branch: &str) -> String {
     let slug: String = branch
@@ -1584,6 +1660,31 @@ mod from_a_base_tests {
         let mut list = git(dir);
         list.arg("ls-files");
         assert_eq!(run(list).unwrap().trim(), ".npmrc");
+    }
+
+    #[test]
+    fn a_branch_here_and_on_origin_is_one_and_the_name_origin_head_is_none() {
+        let out = "refs/heads/feat/x\0300\0\0/work/feat x\nrefs/remotes/origin/HEAD\0250\0refs/remotes/origin/main\0\nrefs/remotes/origin/main\0250\0\0\nrefs/heads/main\0200\0\0/work/main\nrefs/remotes/origin/fix/y\0100\0\0\nrefs/tags/v1\090\0\0\nnonsense\n";
+        let all = parse_branches(out);
+        assert_eq!(all.iter().map(|b| (b.name.as_str(), b.local, b.remote, b.newest_commit)).collect::<Vec<_>>(), [("feat/x", true, false, 300), ("main", true, true, 250), ("fix/y", false, true, 100)]);
+        assert_eq!(all.iter().map(|b| b.worktree.as_deref()).collect::<Vec<_>>(), [Some(Path::new("/work/feat x")), Some(Path::new("/work/main")), None]);
+        assert_eq!(parse_branches(""), []);
+    }
+
+    #[test]
+    fn the_branches_of_a_real_repository_are_listed() {
+        let repo = repository();
+        let dir = repo.path();
+        let first = commit_of(dir, "HEAD").unwrap();
+        sh(dir, &["branch", "feat/x"]);
+        sh(dir, &["update-ref", "refs/remotes/origin/main", &first]);
+        sh(dir, &["update-ref", "refs/remotes/origin/fix/y", &first]);
+        sh(dir, &["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+        let mut all = branches(dir).unwrap();
+        all.sort_by(|a, b| a.name.cmp(&b.name));
+        assert_eq!(all.iter().map(|b| (b.name.as_str(), b.local, b.remote, b.worktree.is_some())).collect::<Vec<_>>(), [("feat/x", true, false, false), ("fix/y", false, true, false), ("main", true, true, true)]);
+        assert!(all.iter().all(|b| b.newest_commit > 0));
+        assert!(branches(&dir.join("nowhere")).is_err());
     }
 
     #[test]

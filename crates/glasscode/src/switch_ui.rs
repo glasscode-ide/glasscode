@@ -11,9 +11,10 @@ use glasscode_core::model::AgentKind;
 use glasscode_core::remote::RemoteClient;
 use glasscode_core::switch::{self, Problem, Unit};
 use glasscode_core::sync;
-use gpui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, div, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, FontWeight, Hsla, SharedString, Window, div, prelude::*};
 
 use crate::center::Center;
+use crate::dialog_frame::MainAction;
 use crate::dialogs::Modal;
 use crate::theme;
 use crate::ui;
@@ -75,6 +76,11 @@ impl SwitchForm {
             .iter()
             .filter(|i| i.selected)
             .all(|i| matches!(i.state, ItemState::Done | ItemState::Failed(_)))
+    }
+
+    /// Every one that was ticked has moved, or could not.
+    pub fn done(&self) -> bool {
+        self.items.iter().any(|i| i.selected) && self.finished()
     }
 }
 
@@ -206,8 +212,7 @@ impl Workspace {
     pub fn open_switch(&mut self, direction: Direction, cx: &mut Context<Self>) {
         if self.switch.as_ref().is_some_and(|f| f.running) {
             // A switch is under way: show it instead of starting another.
-            self.modal = Some(Modal::Switch);
-            cx.notify();
+            self.open_modal(Modal::Switch, cx);
             return;
         }
         let items = self.switch_items(direction);
@@ -219,7 +224,7 @@ impl Workspace {
             moving: 0,
             parked: None, prepared: false, preparing: false,
         });
-        self.modal = Some(Modal::Switch);
+        self.open_modal(Modal::Switch, cx);
         if direction == Direction::ToServer {
             self.switch_find_idle(cx);
         }
@@ -808,7 +813,7 @@ pub fn render_switch(ws: &Workspace, form: &SwitchForm, cx: &mut Context<Workspa
                 .into_any_element(),
         );
     }
-    let done = form.items.iter().any(|i| i.selected) && form.finished();
+    let done = form.done();
     let failed = form.items.iter().filter(|i| matches!(i.state, ItemState::Failed(_))).count();
     div()
         .flex()
@@ -834,40 +839,35 @@ pub fn render_switch(ws: &Workspace, form: &SwitchForm, cx: &mut Context<Workspa
         .into_any_element()
 }
 
-pub fn switch_footer(ws: &Workspace, form: &SwitchForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let selected = form.items.iter().filter(|i| i.selected && i.state != ItemState::Done).count();
-    let finished = form.items.iter().any(|i| i.selected) && form.finished();
+pub fn switch_action(ws: &Workspace, form: &SwitchForm) -> MainAction {
     let target = match form.direction {
         Direction::ToServer => ws.server.name(),
         Direction::ToLaptop => crate::platform::this_computer().to_string(),
     };
-    let button = if finished {
-        ui::primary_button("switch-done", "Done").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx)))
+    let picked = || form.items.iter().filter(|i| i.selected);
+    let moved = picked().filter(|i| i.state == ItemState::Done).count();
+    if form.done() {
+        MainAction::new("Done")
     } else if form.running {
-        let total = form.items.iter().filter(|i| i.selected).count();
-        let moved = form.items.iter().filter(|i| i.selected && i.state == ItemState::Done).count();
-        ui::disabled_button("switch-busy", format!("Moving… {moved} of {total}"))
-    } else if selected == 0 || !ws.server.connected() {
-        ui::disabled_button("switch-go", format!("Move to {target}"))
+        MainAction::new(format!("Moving… {moved} of {}", picked().count())).when(false)
+    } else if picked().count() == moved {
+        MainAction::new(format!("Move to {target}")).when(false)
     } else {
-        ui::primary_button("switch-go", format!("Move {selected} to {target}")).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            with_switch(this, |form| form.running = true);
-            this.switch_park_unticked(cx);
-            this.switch_tick(cx);
-        }))
-    };
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .child(div().flex_1().text_size(theme::sz(12.)).text_color(theme::muted()).child(if form.running {
-            "You can close this; moving continues in the background."
-        } else {
-            ""
-        }))
-        .when(!finished, |d| d.child(ui::button("switch-cancel", if form.running { "Hide" } else { "Cancel" }).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx)))))
-        .child(button)
-        .into_any_element()
+        MainAction::new(format!("Move {} to {target}", picked().count() - moved)).when(ws.server.connected())
+    }
+}
+
+impl Workspace {
+    /// The main button of the dialog.
+    pub fn switch_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.switch.as_ref().is_some_and(SwitchForm::done) {
+            return self.close_modal(window, cx);
+        }
+        with_switch(self, |form| form.running = true);
+        self.switch_park_unticked(cx);
+        self.switch_tick(cx);
+        cx.notify();
+    }
 }
 
 impl Workspace {
@@ -883,8 +883,7 @@ impl Workspace {
                 ui::button("switch-progress", format!("Moving {moved} of {total}…"))
                     .text_color(theme::muted())
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.modal = Some(Modal::Switch);
-                        cx.notify();
+                        this.open_modal(Modal::Switch, cx);
                     }))
                     .into_any_element(),
             );

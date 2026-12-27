@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 
-use gpui::{AnyElement, AppContext as _, ClickEvent, Context, IntoElement, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div, prelude::FluentBuilder as _};
+use gpui::{AnyElement, AppContext as _, ClickEvent, Context, IntoElement, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, div};
 use glasscode_core::memstore::Memory;
 use glasscode_core::store::Store as _;
 use glasscode_core::movein::{self, Found, ProjectIn};
@@ -73,8 +73,7 @@ impl Workspace {
             && (form.stage == Stage::Study || form.studying)
         {
             form.quiet = false;
-            self.modal = Some(Modal::MoveIn);
-            cx.notify();
+            self.open_modal(Modal::MoveIn, cx);
             return;
         }
         self.load_move_in(false, cx);
@@ -103,7 +102,7 @@ impl Workspace {
     fn load_move_in(&mut self, quiet: bool, cx: &mut Context<Self>) {
         self.movein = Some(MoveIn { stage: Stage::Looking, found: Vec::new(), run: None, waiting: Vec::new(), counts: (0, 0), accepted: 0, busy: true, error: None, projects: Vec::new(), progress: None, answer: None, studying: false, resume: None, quiet, estimates: Vec::new(), estimate_line: None, note: None, org_repos: Vec::new() });
         if !quiet {
-            self.modal = Some(Modal::MoveIn);
+            self.open_modal(Modal::MoveIn, cx);
         }
         cx.notify();
         // The projects used most recently first: their levels are asked, and they are studied first.
@@ -607,7 +606,7 @@ impl Workspace {
         .detach();
         // Back to the questions, when the dialog was where the level was said.
         if self.movein.as_ref().is_some_and(|f| f.stage == Stage::Study && !f.quiet) && self.modal.is_none() {
-            self.modal = Some(Modal::MoveIn);
+            self.open_modal(Modal::MoveIn, cx);
         }
         cx.notify();
     }
@@ -846,7 +845,7 @@ fn render_study(form: &MoveIn, cx: &mut Context<Workspace>) -> AnyElement {
     let open = progress.open();
     match (open.first(), &form.answer) {
         (Some(question), Some(input)) => {
-            rows.push(div().pt_2().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(format!("{} ({})", question.text, question.project_name)).into_any_element());
+            rows.push(div().pt_2().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(crate::platform::said_here(&format!("{} ({})", question.text, question.project_name))).into_any_element());
             let hint = match (&question.said, &question.ask) {
                 (Some(level), _) => format!("You said {level}: it changes once you confirm it in the preview. Answer again to choose another."),
                 (None, movein::Ask::Other) => format!("Your answer is kept as you write it, so make it a whole sentence. If you skip it: {}.", question.default),
@@ -868,33 +867,32 @@ fn render_study(form: &MoveIn, cx: &mut Context<Workspace>) -> AnyElement {
         _ => {}
     }
     for q in progress.questions.iter().filter(|q| q.answer.is_some()) {
-        rows.push(line(format!("{} — {}", q.text, q.answer.clone().unwrap_or_default()), theme::faint()));
+        rows.push(line(format!("{} {}", q.text, q.answer.clone().unwrap_or_default()), theme::faint()));
     }
     div().flex().flex_col().gap_1().children(rows).into_any_element()
 }
 
-/// The dialog's buttons.
-pub fn footer(form: &MoveIn, cx: &mut Context<Workspace>) -> AnyElement {
+/// The dialog's buttons, the main one last.
+pub fn buttons(form: &MoveIn, cx: &mut Context<Workspace>) -> Vec<AnyElement> {
     let ticked = form.found.iter().filter(|f| f.ticked).count();
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .when(matches!(form.stage, Stage::Review | Stage::Study), |d| {
-            d.child(ui::button("movein-undo", "Undo this move-in").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run_op_named("movein.undo", serde_json::json!({}), window, cx))))
-        })
-        .child(ui::button("movein-close", if matches!(form.stage, Stage::Review | Stage::Study) { "Done" } else { "Not now" }).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-        .when(form.stage == Stage::Review && !form.projects.is_empty(), |d| {
-            d.child(ui::primary_button("movein-study", "Study my projects").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run_op_named("movein.study", serde_json::json!({}), window, cx))))
-        })
-        .when(form.stage == Stage::Study && form.progress.as_ref().is_some_and(|p| p.paused.is_some()), |d| {
-            d.child(ui::button("movein-resume", "Try again now").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run_op_named("movein.retry", serde_json::json!({}), window, cx))))
-        })
-        .when(form.stage == Stage::Consent && !form.busy, |d| {
-            d.child(ui::button("movein-export", "From an export…").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.move_in_from_export(cx))))
-        })
-        .when(form.stage == Stage::Consent && ticked > 0, |d| {
-            d.child(ui::primary_button("movein-read", format!("Read {}", plural(ticked, "source", "sources"))).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.run_op_named("movein.read", serde_json::json!({}), window, cx))))
-        })
-        .into_any_element()
+    let late = matches!(form.stage, Stage::Review | Stage::Study);
+    let runs = |button: gpui::Stateful<gpui::Div>, op: &'static str, cx: &mut Context<Workspace>| button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.run_op_named(op, serde_json::json!({}), window, cx))).into_any_element();
+    let mut buttons = Vec::new();
+    if late {
+        buttons.push(runs(ui::button("movein-undo", "Undo this move-in"), "movein.undo", cx));
+    }
+    buttons.push(ui::button("movein-close", if late { "Done" } else { "Not now" }).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))).into_any_element());
+    if form.stage == Stage::Study && form.progress.as_ref().is_some_and(|p| p.paused.is_some()) {
+        buttons.push(runs(ui::button("movein-resume", "Try again now"), "movein.retry", cx));
+    }
+    if form.stage == Stage::Consent && !form.busy {
+        buttons.push(ui::button("movein-export", "From an export…").on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.move_in_from_export(cx))).into_any_element());
+    }
+    if form.stage == Stage::Review && !form.projects.is_empty() {
+        buttons.push(runs(ui::primary_button("movein-study", "Study my projects"), "movein.study", cx));
+    }
+    if form.stage == Stage::Consent && ticked > 0 {
+        buttons.push(runs(ui::primary_button("movein-read", format!("Read {}", plural(ticked, "source", "sources"))), "movein.read", cx));
+    }
+    buttons
 }

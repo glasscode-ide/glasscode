@@ -2327,8 +2327,7 @@ impl Workspace {
             let plan = task.await;
             let _ = this.update(cx, |ws, cx| {
                 let blocked = plan.iter().any(|m| m.blocks.is_some());
-                ws.modal = Some(crate::dialogs::Modal::ConfirmUninstall { lines: uninstall_lines(&plan), blocked });
-                cx.notify();
+                ws.open_modal(crate::dialogs::Modal::ConfirmUninstall { lines: uninstall_lines(&plan), blocked }, cx);
             });
         })
         .detach();
@@ -2451,7 +2450,7 @@ fn data_export(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let local_only = ws.local_only_keys();
     memory_plan(Kind::Settings, format!("export your data to {}", home_relative(&to)), move || match glasscode_core::portability::export(&to, &local_only, &include) {
         Ok(done) => {
-            let left = if done.left_out.is_empty() { String::new() } else { format!(" Left out, as they stay on this Mac: {}.", done.left_out.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")) };
+            let left = if done.left_out.is_empty() { String::new() } else { format!(" Left out, as they stay on {}: {}.", crate::platform::this_computer(), done.left_out.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")) };
             Reply::ok(format!("Exported {} memory files and {} other files to {}.{left}", done.memory_files, done.other_files, done.path.display()), json!({ "path": done.path, "memory_files": done.memory_files, "other_files": done.other_files }))
         }
         Err(err) => failed(format!("Could not export: {err:#}")),
@@ -2617,7 +2616,7 @@ pub(crate) fn uninstall_lines(plan: &[glasscode_core::portability::Made]) -> Vec
         .map(|m| {
             let verb = if m.removed { "removes" } else { "leaves, for you" };
             let block = m.blocks.as_ref().map(|b| format!(" (stops it: {b})")).unwrap_or_default();
-            format!("{verb}: {} — {}{block}", m.path.display(), m.what)
+            format!("{verb}: {}: {}{block}", m.path.display(), m.what)
         })
         .collect()
 }
@@ -3241,7 +3240,7 @@ fn device_list(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
     let data = ws.door_devices();
     let list = data["devices"].as_array().cloned().unwrap_or_default();
     let text = if list.is_empty() {
-        "No phone is paired with this Mac. Settings › Glasses pairs one.".to_string()
+        format!("No phone is paired with {}. Settings › Glasses pairs one.", crate::platform::this_computer())
     } else {
         list.iter()
             .map(|d| format!("{} · {}{}", d["id"].as_str().unwrap_or_default(), if d["connected"] == true { "connected" } else { "not connected" }, if d["glasses"] == true { ", glasses on" } else { "" }))
@@ -3265,7 +3264,7 @@ fn device_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
         _ => return Err(denied("Only you, and the manager answering your glasses, show a place on them.")),
     }
     let _ = ws;
-    plan(Kind::Show, format!("show {word} on the glasses and in the Mac's window"), move |ws, r, window, cx| {
+    plan(Kind::Show, format!("show {word} on the glasses and in the {}'s window", crate::platform::computer()), move |ws, r, window, cx| {
         // One place everywhere (`lens_pages`): the Mac's window goes there too, and every lens
         // follows it.
         let on_mac = match &place {
@@ -3277,9 +3276,9 @@ fn device_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
         };
         let on_mac = on_mac.and_then(|p| ws.lens_open(&p, window, cx).ok());
         let reply = match (ws.door_open(place), on_mac) {
-            (Ok(said), Some(_)) => Reply::ok(format!("{said} It is in the Mac's window too."), json!({ "place": word, "shown": true, "mac": true })),
+            (Ok(said), Some(_)) => Reply::ok(format!("{said} It is in the {}'s window too.", crate::platform::computer()), json!({ "place": word, "shown": true, "mac": true })),
             (Ok(said), None) => Reply::ok(said, json!({ "place": word, "shown": true })),
-            (Err(_), Some(page)) => Reply::ok(format!("Shown in the Mac's window: {}; the glasses show it too while they are connected.", page.title), json!({ "place": word, "shown": true, "mac": true })),
+            (Err(_), Some(page)) => Reply::ok(format!("Shown in the {}'s window: {}; the glasses show it too while they are connected.", crate::platform::computer(), page.title), json!({ "place": word, "shown": true, "mac": true })),
             (Err(why), None) => failed(why),
         };
         ws.reply(r, reply);
@@ -3426,7 +3425,7 @@ fn message_decide(ws: &mut Workspace, caller: &Caller, op: &Op, allow: bool) -> 
                 None => return ws.reply(r, failed(format!("The message to {} is no longer in the outbox: nothing was decided.", message.to))),
             }
         };
-        let text = if allow { format!("Allowed. The message to {} goes out.", after.to) } else { format!("Rejected the message to {}.", after.to) };
+        let text = if allow { format!("Approved. The message to {} goes out.", after.to) } else { format!("Rejected the message to {}.", after.to) };
         ws.reply(r, Reply::ok(text, to_json(&after)));
     })
 }

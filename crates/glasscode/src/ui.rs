@@ -47,7 +47,7 @@ pub fn button_with_icon(id: impl Into<ElementId>, glyph: &'static [u8], label: O
 fn outlined_button(id: impl Into<ElementId>) -> Stateful<Div> {
     base_button(id)
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::button_edge())
         .bg(theme::raised())
         .text_color(theme::text())
         .font_weight(FontWeight::MEDIUM)
@@ -87,32 +87,8 @@ pub fn disabled_button(id: impl Into<ElementId>, label: impl Into<SharedString>)
         .child(label.into())
 }
 
-pub fn icon_button(id: impl Into<ElementId>, glyph: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .justify_center()
-        .size(theme::sz(26.))
-        .rounded(theme::sz(6.))
-        .text_color(theme::muted())
-        .text_size(theme::sz(14.))
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::hover()).text_color(theme::text_strong()))
-        .child(glyph)
-}
-
 pub fn dot(color: Hsla) -> Div {
     div().flex_none().size(theme::sz(7.)).rounded_full().bg(color)
-}
-
-pub fn caps_label(text: impl Into<SharedString>) -> Div {
-    div()
-        .text_size(theme::sz(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::muted())
-        .child(text.into())
 }
 
 /// A selectable card (used for radio-style choices in dialogs).
@@ -133,7 +109,7 @@ pub fn choice_card(
         .py_2p5()
         .rounded(theme::sz(8.))
         .border_1()
-        .border_color(if selected { theme::accent() } else { theme::border() })
+        .border_color(if selected { theme::accent() } else { theme::button_edge() })
         .when(selected, |d| d.bg(theme::selected()))
         .cursor_pointer()
         .when(!selected, |d| d.hover(|s| s.bg(theme::hover())))
@@ -156,14 +132,16 @@ pub fn chip(id: impl Into<ElementId>, selected: bool, label: impl Into<SharedStr
         .px_3()
         .rounded(theme::sz(RADIUS))
         .border_1()
-        .border_color(if selected { theme::accent() } else { theme::border_strong() })
+        .border_color(if selected { theme::accent() } else { theme::button_edge() })
         .bg(if selected { theme::selected() } else { theme::raised() })
         .text_color(if selected { theme::text_strong() } else { theme::text() })
         .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
         .text_size(theme::sz(13.))
         .cursor_pointer()
         .hover(|s| s.border_color(theme::faint()))
-        .child(label.into())
+        // A long name is cut inside the chip.
+        .max_w_full()
+        .child(div().min_w_0().truncate().child(label.into()))
 }
 
 /// A segment of a segmented control (put several in [`segmented`]).
@@ -185,7 +163,7 @@ pub fn segment(id: impl Into<ElementId>, selected: bool, label: impl Into<Shared
 
 /// The frame around [`segment`]s.
 pub fn segmented() -> Div {
-    div().flex().flex_wrap().items_center().gap_0p5().p_0p5().rounded(theme::sz(RADIUS)).border_1().border_color(theme::border()).bg(theme::raised())
+    div().flex().flex_wrap().items_center().gap_0p5().p_0p5().rounded(theme::sz(RADIUS)).border_1().border_color(theme::button_edge()).bg(theme::raised())
 }
 
 pub fn checkbox(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
@@ -198,13 +176,10 @@ pub fn checkbox(id: impl Into<ElementId>, checked: bool) -> Stateful<Div> {
         .size(theme::sz(16.))
         .rounded(theme::sz(4.))
         .border_1()
-        .border_color(if checked { theme::accent() } else { theme::border_strong() })
+        .border_color(if checked { theme::accent() } else { theme::control_edge() })
         .bg(if checked { theme::accent() } else { theme::input() })
-        .text_color(theme::on_accent())
-        .text_size(theme::sz(10.5))
-        .font_weight(FontWeight::BOLD)
         .cursor_pointer()
-        .when(checked, |d| d.child("✓"))
+        .when(checked, |d| d.child(icons::icon(icons::CHECK, theme::sz(11.), theme::sz(11.), theme::on_accent())))
 }
 
 /// An on/off switch, as in Settings. The knob slides when the switch changes: a spring that
@@ -226,7 +201,7 @@ pub fn switch(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
         .rounded_full()
         .bg(if on { theme::accent() } else { theme::selected() })
         .border_1()
-        .border_color(if on { theme::accent() } else { theme::border_strong() })
+        .border_color(if on { theme::accent() } else { theme::control_edge() })
         .cursor_pointer()
         .child(knob.with_spring("knob", spring, move |knob, at: f32| knob.ml(travel * at.clamp(0., 1.))))
 }
@@ -279,32 +254,13 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
         .py(theme::sz(4.))
         .rounded(theme::sz(7.))
         .border_1()
-        .border_color(theme::border())
+        .border_color(theme::button_edge())
         .text_size(theme::sz(12.))
         .text_color(theme::text_soft())
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
-        .child(label.into())
-}
-
-/// The pill of the one thing to do now ("Answer", "Fix with agent").
-pub fn action_pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .px(theme::sz(8.))
-        .py(theme::sz(2.))
-        .rounded(theme::sz(5.))
-        .bg(theme::action())
-        .text_color(theme::on_action())
-        .text_size(theme::sz(11.5))
-        .font_weight(FontWeight::MEDIUM)
-        .whitespace_nowrap()
-        .cursor_pointer()
-        .hover(|s| s.opacity(0.88))
+        .active(|s| s.bg(theme::selected()))
         .child(label.into())
 }
 
@@ -418,7 +374,7 @@ pub fn main_button_off(id: impl Into<ElementId>, label: impl Into<SharedString>)
 
 /// Any other button of the page: a hairline, and a tint under the pointer.
 pub fn quiet_button(id: impl Into<ElementId>, glyph: Option<&'static [u8]>, label: impl Into<SharedString>) -> Stateful<Div> {
-    pressable(compact(id).border_color(theme::border()).text_color(theme::text_soft())).children(glyph.map(|glyph| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft()))).child(label.into())
+    pressable(compact(id).border_color(theme::button_edge()).text_color(theme::text_soft())).children(glyph.map(|glyph| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft()))).child(label.into())
 }
 
 /// A second action as its icon alone. Its name is in the `tip` that it always has.
@@ -427,6 +383,19 @@ pub fn quiet_icon(id: impl Into<ElementId>, glyph: &'static [u8], name: impl Int
     // The ✕ fills its square, and the others leave a margin in theirs.
     let side = if std::ptr::eq(glyph, icons::CLOSE) { 11. } else { 15. };
     pressable(compact(id).px_0().w(theme::sz(COMPACT)).text_color(theme::text_soft())).aria_label(name.clone()).tooltip(tip(name)).child(icons::icon(glyph, theme::sz(side), theme::sz(side), theme::text_soft()))
+}
+
+/// The button that reads a page again, its icon alone. While it reads (`busy`) the icon turns and a
+/// press does nothing; it is as wide then, so that what is beside it stays. `name` is what its `tip`
+/// says then or now.
+pub fn read_again(id: &'static str, name: impl Into<SharedString>, busy: bool) -> Stateful<Div> {
+    let name = name.into();
+    let square = compact(id).px_0().w(theme::sz(COMPACT)).border_color(theme::button_edge()).text_color(theme::text_soft()).aria_label(name.clone()).tooltip(tip(name));
+    // The arc turns only for as long as something is read.
+    if busy {
+        return square.child(crate::motion::spinner(SharedString::from(format!("{id}-spin")), 14., theme::text_soft()));
+    }
+    pressable(square).child(icons::icon(icons::REFRESH, theme::sz(14.), theme::sz(14.), theme::text_soft()))
 }
 
 /// Words that do something, in a line of quiet text.
@@ -470,28 +439,39 @@ pub struct MenuPlace {
     pub up: bool,
 }
 
+/// Where a menu lies among what is over the window: over the page and under a dialog.
+pub const MENU_LAYER: usize = 2;
+/// The layer of a list that a dialog opens: over the dialog.
+pub const DIALOG_LIST_LAYER: usize = 6;
+
 /// `trigger` with its `menu` under it (over it: `place.up`), so that it never covers what opened it.
+/// Where the window has no room there it goes to the other side, or is cut and scrolls (`menus::hangs`).
 pub fn below(trigger: impl IntoElement, menu: Option<AnyElement>, place: MenuPlace) -> Div {
-    let corner = match (place.right, place.up) {
-        (false, false) => gpui::Anchor::TopLeft,
-        (true, false) => gpui::Anchor::TopRight,
-        (false, true) => gpui::Anchor::BottomLeft,
-        (true, true) => gpui::Anchor::BottomRight,
-    };
-    div().relative().flex().min_w_0().child(trigger).children(menu.map(|menu| {
-        let at = div().absolute().map(|d| if place.right { d.right_0() } else { d.left_0() }).map(|d| if place.up { d.bottom(relative(1.)).mb(theme::sz(4.)) } else { d.top(relative(1.)).mt(theme::sz(4.)) });
-        gpui::deferred(at.child(gpui::anchored().anchor(corner).snap_to_window_with_margin(px(8.)).child(menu))).with_priority(2)
-    }))
+    let menu = menu.map(|menu| gpui::deferred(crate::menus::hang(menu, place, false).over_the_status_bar()).with_priority(MENU_LAYER));
+    div().relative().flex().min_w_0().child(trigger).children(menu)
+}
+
+/// [`below`] for a list that opens inside a dialog: over the dialog, and as wide as its field.
+/// `Workspace::toggle_list` opens it, and Esc closes it before the dialog.
+pub fn list_below(field: impl IntoElement, list: Option<AnyElement>) -> Div {
+    let place = MenuPlace { right: false, up: false };
+    let list = list.map(|list| gpui::deferred(crate::menus::hang(list, place, true).under_the_title()).with_priority(DIALOG_LIST_LAYER));
+    div().relative().flex().min_w_0().child(field).children(list)
 }
 
 /// The box of a menu, `width` wide. Its rows are [`menu_row`]s.
 pub fn menu(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
+    menu_box(id).w(theme::sz(width))
+}
+
+/// The box of a menu whose width is its caller's. Where it is higher than its place it scrolls.
+pub fn menu_box(id: impl Into<ElementId>) -> Stateful<Div> {
     div()
         .id(id)
         .occlude()
         .flex()
         .flex_col()
-        .w(theme::sz(width))
+        .overflow_y_scroll()
         .p(theme::sz(4.))
         .rounded(theme::sz(10.))
         .border_1()
@@ -506,7 +486,7 @@ pub fn menu(id: impl Into<ElementId>, width: f32) -> Stateful<Div> {
 
 /// What a menu is of.
 pub fn menu_title(words: impl Into<SharedString>) -> Div {
-    div().px(theme::sz(8.)).pt(theme::sz(4.)).pb(theme::sz(3.)).text_size(theme::sz(11.)).text_color(theme::muted()).child(words.into())
+    div().flex_none().px(theme::sz(8.)).pt(theme::sz(4.)).pb(theme::sz(3.)).text_size(theme::sz(11.)).text_color(theme::muted()).child(words.into())
 }
 
 /// A line of a menu: its name, a `note` in the quiet colour at its end, and a tick when it is the
@@ -515,6 +495,7 @@ pub fn menu_row(id: impl Into<ElementId>, label: impl Into<SharedString>, note: 
     let row = div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .gap(theme::sz(8.))
         .min_h(theme::sz(COMPACT))
@@ -533,7 +514,7 @@ pub fn menu_row(id: impl Into<ElementId>, label: impl Into<SharedString>, note: 
 
 /// Between the lines of a menu: what is under it is of another kind.
 pub fn menu_line() -> Div {
-    div().h(px(1.)).my(theme::sz(4.)).mx(theme::sz(4.)).bg(theme::border())
+    div().flex_none().h(px(1.)).my(theme::sz(4.)).mx(theme::sz(4.)).bg(theme::border())
 }
 
 /// How a [`notice`] is meant.
@@ -676,15 +657,43 @@ pub fn picture_badge(words: impl Into<SharedString>) -> Div {
 
 /// The words that show when the pointer rests on a control: `.tooltip(ui::tip("Board"))`. For a
 /// control that shows an icon without its word, so that the word is one rest of the pointer away.
+///
+/// A press can change the word ("Hide the sidebar"), and the wait for the tip of the last frame can
+/// end just after it: that tip shows nothing, not the old word ([`is_stale`]).
 pub fn tip(words: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
     let words: SharedString = words.into();
-    move |_, cx| cx.new(|_| Tip(words.clone())).into()
+    let made = RELEASES.get().0;
+    move |_, cx| {
+        let (now, at) = RELEASES.get();
+        let words = (!is_stale(made, now, at.map(|at| at.elapsed()))).then(|| words.clone());
+        cx.new(|_| Tip(words)).into()
+    }
 }
 
-struct Tip(SharedString);
+thread_local! {
+    /// How many times a mouse button was let go over the window, and when last.
+    static RELEASES: std::cell::Cell<(u64, Option<Instant>)> = const { std::cell::Cell::new((0, None)) };
+}
+
+/// The longest a tip waits before it shows (GPUI's own delay is half a second).
+const TIP_WAIT: Duration = Duration::from_millis(600);
+
+/// The window's root says when a mouse button was let go.
+pub(crate) fn pointer_released() {
+    RELEASES.set((RELEASES.get().0 + 1, Some(Instant::now())));
+}
+
+/// Whether a tip made after `made` releases is of a frame from before the last one, `ago`. Later than
+/// the wait it is not: nothing drew its control again, so its word still holds.
+fn is_stale(made: u64, now: u64, ago: Option<Duration>) -> bool {
+    made != now && ago.is_some_and(|ago| ago < TIP_WAIT)
+}
+
+struct Tip(Option<SharedString>);
 
 impl gpui::Render for Tip {
     fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+        let Some(words) = self.0.clone() else { return div() };
         div()
             .max_w(theme::sz(360.))
             .px(theme::sz(8.))
@@ -696,7 +705,7 @@ impl gpui::Render for Tip {
             .shadow_md()
             .text_size(theme::sz(12.))
             .text_color(theme::text())
-            .child(self.0.clone())
+            .child(words)
     }
 }
 
@@ -714,7 +723,6 @@ const THUMB_MIN: f32 = 24.;
 /// grows in a flex parent and can shrink below its content); the content is laid out as a
 /// column at the area's width.
 pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl IntoElement) -> AnyElement {
-    let handle = handle.clone();
     div()
         .id(id)
         .relative()
@@ -722,17 +730,53 @@ pub fn scroll_area(id: impl Into<ElementId>, handle: &ScrollHandle, content: imp
         .min_w_0()
         .min_h_0()
         .size_full()
-        .child(div().id("scroll-area-content").size_full().flex().flex_col().overflow_y_scroll().track_scroll(&handle).child(content))
-        .child(
-            canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, cx| {
-                paint_thumb(bounds, hitbox, handle, window, cx)
-            })
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full(),
-        )
+        .child(div().id("scroll-area-content").size_full().flex().flex_col().overflow_y_scroll().track_scroll(handle).child(content))
+        .child(thumb_layer(handle))
         .into_any_element()
+}
+
+/// [`scroll_area`] in a column that is as high as what is in it, up to a limit (a dialog): the area
+/// is as high as its content while there is the room, and scrolls when there is not.
+pub fn scroll_box(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl IntoElement) -> AnyElement {
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(div().id("scroll-area-content").flex().flex_col().min_h_0().overflow_y_scroll().track_scroll(handle).child(content))
+        .child(thumb_layer(handle))
+        .into_any_element()
+}
+
+/// [`scroll_box`] for the rows of a list: each is a child of what scrolls, so that
+/// `ScrollHandle::scroll_to_item` finds it. It is as high as it is told, or less where its box has
+/// not that much. What it is in never asks the rows for their size: some levels of columns that did
+/// took seconds for one frame.
+pub fn scroll_rows(id: impl Into<ElementId>, handle: &ScrollHandle, height: Pixels, rows: Vec<AnyElement>) -> AnyElement {
+    div()
+        .id(id)
+        .relative()
+        .min_h_0()
+        .w_full()
+        .h(height)
+        .child(div().id("scroll-area-content").absolute().top_0().left_0().size_full().flex().flex_col().overflow_y_scroll().track_scroll(handle).p(theme::sz(ROWS_PAD)).children(rows))
+        .child(thumb_layer(handle))
+        .into_any_element()
+}
+
+/// The space around the rows of [`scroll_rows`].
+pub const ROWS_PAD: f32 = 4.;
+
+fn thumb_layer(handle: &ScrollHandle) -> impl IntoElement + use<> {
+    let handle = handle.clone();
+    canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, cx| {
+        paint_thumb(bounds, hitbox, handle, window, cx)
+    })
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// Where the thumb goes, as in the prototype: its top (from the top of the area) and its
@@ -983,6 +1027,15 @@ fn paint_thumb(area: Bounds<Pixels>, hitbox: Hitbox, handle: ScrollHandle, windo
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tip_from_before_a_click_shows_nothing_just_after_it() {
+        let ms = |ms| Some(Duration::from_millis(ms));
+        assert!(is_stale(3, 4, ms(80)), "the control may say another word now");
+        assert!(!is_stale(4, 4, ms(80)), "drawn after the click");
+        assert!(!is_stale(3, 4, ms(2000)), "the click changed nothing here");
+        assert!(!is_stale(0, 0, None));
+    }
 
     #[test]
     fn the_thumb_moves_from_top_to_end() {

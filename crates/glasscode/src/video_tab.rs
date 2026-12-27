@@ -797,6 +797,7 @@ impl Workspace {
         let over = self.active_session().map(|session| session.id.clone());
         self.film_tabs.bring_to_front(worktree, over.as_deref());
         self.gh.files.tabs.session_to_front();
+        self.close_drawer();
         self.film_ground_look(worktree, cx);
         self.film_tab_look(worktree, cx);
         cx.notify();
@@ -1572,7 +1573,7 @@ impl Workspace {
         };
         let button = match sign.filter(|_| self.film_room() < TIGHT) {
             _ if main => ui::main_button(id, glyph, words),
-            Some(sign) => ui::quiet_icon(id, sign, words).border_color(theme::border()),
+            Some(sign) => ui::quiet_icon(id, sign, words).border_color(theme::button_edge()),
             None => ui::quiet_button(id, glyph, words),
         };
         does(button, &tab.worktree, act.clone(), cx).into_any_element()
@@ -1587,7 +1588,7 @@ impl Workspace {
         let mut out = Vec::new();
         let back = (tab.composing && !matches!(tab.film, InHand::None)).then(|| {
             let words = if stage.goes_on() { "Back to the film being made" } else { "Back to the film" };
-            let button = if self.film_room() < TIGHT { ui::quiet_icon("film-back", icons::BACK, words).border_color(theme::border()) } else { ui::quiet_button("film-back", Some(icons::BACK), words) };
+            let button = if self.film_room() < TIGHT { ui::quiet_icon("film-back", icons::BACK, words).border_color(theme::button_edge()) } else { ui::quiet_button("film-back", Some(icons::BACK), words) };
             does(button, &tab.worktree, Act::Back, cx).into_any_element()
         });
         out.push(head("What should the film explain?", None, back));
@@ -1728,9 +1729,9 @@ impl Workspace {
         if gemini && tab.ground.as_ref().is_some_and(|ground| ground.stays_here) {
             out.push(aside(NotGemini::StaysHere.to_string(), Vec::new()));
         } else if self.film_wants_key(tab) {
-            let add = does(ui::word_link("film-add-key", "Add a key"), &tab.worktree, Act::AddKey, cx).into_any_element();
-            let keep = does(ui::word_link("film-skip-key", "Keep this voice"), &tab.worktree, Act::SkipKey, cx).tooltip(ui::tip("This computer's voice reads your films from now on. You can change it in Settings.")).into_any_element();
-            out.push(aside("Narrated by this computer's voice. Gemini sounds better.", vec![add, keep]));
+            let add = does(ui::word_link("film-add-key", "Add a key").whitespace_nowrap(), &tab.worktree, Act::AddKey, cx).into_any_element();
+            let keep = does(ui::word_link("film-skip-key", "Keep this voice").whitespace_nowrap(), &tab.worktree, Act::SkipKey, cx).tooltip(ui::tip("This computer's voice reads your films from now on. You can change it in Settings.")).into_any_element();
+            out.push(aside("Read by this computer's voice. Gemini sounds better.", vec![add, keep]));
         }
         if let Some((short, whole)) = tab.ground.as_ref().and_then(|ground| ground.needs.fetches_in_short().zip(ground.needs.fetches())) {
             let link = does(ui::opens(ui::word_link("film-details", "Details"), tab.list == Some(Field::Details)), &tab.worktree, Act::List(Field::Details), cx);

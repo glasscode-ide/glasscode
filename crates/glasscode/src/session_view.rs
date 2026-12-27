@@ -2,38 +2,26 @@
 //! me how (`video_tab.rs`) and for each file open in it (`file_view.rs`), the Chat and Terminal control, and the session in a column
 //! with a short header, over the backdrop. With no session, the empty state.
 
-use gpui::{AnyElement, ClickEvent, Context, Focusable, FontWeight, ScrollHandle, SharedString, Stateful, Window, deferred, div, prelude::*, px};
+use gpui::{AnyElement, ClickEvent, Context, Focusable, FontWeight, ScrollHandle, SharedString, Stateful, Window, div, prelude::*};
 use glasscode_core::agents::AgentActivity;
 use glasscode_core::model::{AgentKind, Session, SessionView};
 
 use crate::backdrop;
+use crate::centre_head::{self, SessionHead};
 use crate::icons;
+use crate::menus;
 use crate::shell::CenterTab;
 use crate::sidebar;
 use crate::theme;
 use crate::ui;
-use crate::workspace::{Side, Workspace};
+use crate::workspace::Workspace;
 
 /// Behind a session the backdrop is dimmer than on Today (U04).
 const BACKDROP_STRENGTH: f32 = 0.6;
-/// The room around the column, over the backdrop; less in the narrowest centre.
-const MARGIN: f32 = 12.;
-const MARGIN_NARROW: f32 = 6.;
 /// The corners of the column.
 const RADIUS: f32 = 14.;
-/// The narrowest a tab gets: its mark and its state dot.
-const TAB_MIN: f32 = 42.;
-/// The narrowest a file tab gets: its mark, the start of its name and its × (padding 14, mark
-/// 14, gaps 10, × 20, and about six letters). With more tabs than fit, the strip scrolls.
-const FILE_TAB_MIN: f32 = 104.;
 /// The name of a film tab: always the whole name of the feature.
 const FILM_TITLE: &str = "Show me how";
-/// Room in the strip for three tabs at their narrowest, "+" and the Chat and Terminal control.
-const STRIP_ROOM: f32 = 360.;
-/// Room in the header for the Chat and Terminal control on a line of its own.
-const HEADER_ROOM: f32 = 260.;
-/// Room in the header for its buttons' words beside a project and branch that are not cut.
-const WORDS_ROOM: f32 = 460.;
 
 // ----- the tabs ------------------------------------------------------------------------------------
 
@@ -72,43 +60,8 @@ fn shows_a_session(front: Option<&CenterTab>) -> bool {
     !matches!(front, Some(CenterTab::File(_) | CenterTab::Video(_)))
 }
 
-// ----- what fits -----------------------------------------------------------------------------------
-
-/// Where the Chat and Terminal control goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewControl {
-    /// At the right of the tab strip.
-    Strip,
-    /// In the header, which wraps.
-    Header,
-    /// The narrowest centre: one item of the "⋯" menu, so that the column keeps room for the
-    /// conversation.
-    Menu,
-}
-
-/// What fits in a centre `width` wide (logical, as at 100 %). The header wraps, so at no width
-/// is anything in it cut; the strip keeps its room for the tabs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CentreFit {
-    pub view: ViewControl,
-    /// The header's buttons show their words, the account its plan, and the state shows; else
-    /// the icons and the account's name only (the tab above has the state's dot).
-    pub words: bool,
-}
-
-pub fn centre_fit(width: f32) -> CentreFit {
-    let view = if width >= STRIP_ROOM {
-        ViewControl::Strip
-    } else if width >= HEADER_ROOM {
-        ViewControl::Header
-    } else {
-        ViewControl::Menu
-    };
-    CentreFit { view, words: width >= WORDS_ROOM }
-}
-
-/// A button of the header: its icon, and its words when they fit.
-fn header_button(id: &'static str, glyph: &'static [u8], label: &'static str, words: bool) -> Stateful<gpui::Div> {
+/// A button of a header in the centre: its icon, and its words when they fit; else they are its tip.
+pub(crate) fn header_button(id: &'static str, glyph: &'static [u8], label: &'static str, words: bool) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
@@ -124,21 +77,29 @@ fn header_button(id: &'static str, glyph: &'static [u8], label: &'static str, wo
         .text_color(theme::text_soft())
         .cursor_pointer()
         .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
+        .active(|s| s.bg(theme::selected()))
         .child(icons::icon(glyph, theme::sz(15.), theme::sz(15.), theme::text_soft()))
-        .when(words, |d| d.child(label))
+        .map(|d| if words { d.child(label) } else { d.tooltip(ui::tip(label)) })
+}
+
+/// The end of a strip that scrolls: the tabs go on under it.
+fn strip_edge(left: bool) -> gpui::Div {
+    let (ground, mut clear) = (theme::bg(), theme::bg());
+    clear.a = 0.;
+    let (from, to) = if left { (ground, clear) } else { (clear, ground) };
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(theme::sz(18.))
+        .bg(gpui::linear_gradient(90., gpui::linear_color_stop(from, 0.), gpui::linear_color_stop(to, 1.)))
+        .map(|d| if left { d.left_0() } else { d.right_0() })
 }
 
 impl Workspace {
     /// The width of the centre, as at 100 %: the window less the sidebars that show.
     pub(crate) fn centre_width(&self) -> f32 {
-        let mut centre = self.window_width;
-        if self.view_has_left() && !self.state.layout.left_hidden {
-            centre -= self.shown_width(Side::Left);
-        }
-        if self.view_has_right() && self.show_right {
-            centre -= self.shown_width(Side::Right);
-        }
-        centre / theme::scale()
+        self.panels().centre
     }
 
     /// `Workspace.tabs`, made again from the sessions of the worktree on screen (sessions come
@@ -246,7 +207,7 @@ impl Workspace {
 
     pub(crate) fn render_center(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.active_session().cloned();
-        let fit = centre_fit(self.centre_width());
+        let centre = self.centre_width();
         // The backdrop shows behind sessions unless Appearance says otherwise; without it the
         // column's glass lies on the plain ground.
         let layer = self.state.appearance.backdrop_in_sessions.then(|| self.backdrop_layer(BACKDROP_STRENGTH, window, cx));
@@ -260,23 +221,23 @@ impl Workspace {
                 }
                 self.film_tab_keys(&worktree, window, cx);
                 let place = self.film_tabs.get(&worktree).map(|tab| (tab.project().to_string(), worktree.clone()));
-                let strip = place.map(|place| self.render_tab_strip(place, None, fit, window, cx));
+                let strip = place.map(|place| self.render_tab_strip(place, None, window, cx));
                 (strip, self.render_film_tab(&worktree, window, cx))
             }
             (None, Some(session)) => {
                 self.sync_tabs(&session);
-                let strip = self.render_tab_strip((session.project_id.clone(), session.worktree.clone()), Some(&session), fit, window, cx);
+                let strip = self.render_tab_strip((session.project_id.clone(), session.worktree.clone()), Some(&session), window, cx);
                 let body = match self.tabs.get(self.tab).cloned() {
                     Some(CenterTab::File(path)) => {
                         self.keep_keys_on_screen(&session, window, cx);
-                        self.render_file_view(&path, fit.view == ViewControl::Strip, cx)
+                        self.render_file_view(&path, cx)
                     }
                     Some(CenterTab::Video(worktree)) => {
                         self.keep_keys_on_screen(&session, window, cx);
                         self.film_tab_keys(&worktree, window, cx);
                         self.render_film_tab(&worktree, window, cx)
                     }
-                    _ => self.render_session(session, fit, window, cx),
+                    _ => self.render_session(session, window, cx),
                 };
                 (Some(strip), body)
             }
@@ -290,7 +251,7 @@ impl Workspace {
             .h_full()
             .bg(theme::bg())
             .children(strip)
-            .child(div().relative().flex().flex_col().flex_1().min_h_0().p(theme::sz(if fit.view == ViewControl::Menu { MARGIN_NARROW } else { MARGIN })).children(layer).child(body))
+            .child(div().relative().flex().flex_col().flex_1().min_h_0().p(theme::sz(centre_head::margin(centre))).children(layer).child(body))
     }
 
     /// With a file or Show me how in front, the session's terminal or message box is not drawn, and a key sent
@@ -306,27 +267,44 @@ impl Workspace {
     }
 
     /// The tabs of the worktree at `place` (its project and its folder), "+" for one more session
-    /// there, and (where it fits) the Chat and Terminal control of the session on screen.
-    fn render_tab_strip(&mut self, place: (String, std::path::PathBuf), session: Option<&Session>, fit: CentreFit, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        // The tab that comes to the front scrolls into view; otherwise the strip stays where
-        // the person scrolled it.
-        let front = self.tabs.get(self.tab).cloned();
+    /// there, and the Chat and Terminal control of the session on screen, in one row. Tabs that do not
+    /// fit at their narrowest scroll sideways, and a button at their end lists them all.
+    fn render_tab_strip(&mut self, place: (String, std::path::PathBuf), session: Option<&Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        // With a file or Show me how in front, the Chat and Terminal control would change a view
+        // that is not on screen; it shows again with the session.
+        let viewed = session.filter(|session| shows_a_session(self.tabs.get(self.tab)) && session.agent != AgentKind::Shell);
+        let centre = self.centre_width();
+        let overflow = centre_head::tabs_overflow(centre, self.tabs.len(), viewed.is_some());
+        // The tab that comes to the front scrolls into view, and so does the one that is there when
+        // the strip gets another width or number of tabs; otherwise the strip stays where the person
+        // scrolled it.
+        let now = self.tabs.get(self.tab).cloned().map(|front| (front, self.tabs.len(), centre.round() as i32, viewed.is_some()));
         let index = self.tab;
-        let kept = window.use_keyed_state("center-tabs", cx, |_, _| (ScrollHandle::new(), None::<CenterTab>));
-        let scroll = kept.update(cx, |(handle, shown), _| {
-            if *shown != front {
-                *shown = front.clone();
+        let kept = window.use_keyed_state("center-tabs", cx, |_, _| (ScrollHandle::new(), None::<(CenterTab, usize, i32, bool)>));
+        let (scroll, moved) = kept.update(cx, |(handle, shown), _| {
+            let moved = *shown != now;
+            if moved {
+                *shown = now.clone();
                 handle.scroll_to_item(index);
             }
-            handle.clone()
+            (handle.clone(), moved)
         });
+        if moved {
+            // GPUI measures against the width that the strip had in the frame before: a strip that got
+            // narrower needs it once more.
+            let scroll = scroll.clone();
+            window.on_next_frame(move |window, _| {
+                scroll.scroll_to_item(index);
+                window.refresh();
+            });
+        }
         let mut tabs: Vec<AnyElement> = Vec::new();
         for (i, tab) in self.tabs.iter().enumerate() {
             let on = i == self.tab;
             let close = sidebar::row_button(SharedString::from(format!("center-tab-close-{i}")), icons::CLOSE, Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_tab(i, window, cx))));
             // A session tab has its state's dot, which the × covers while the pointer is on the
             // tab; a file tab has no state, and its × shows.
-            let (mark, title, dot, close, min): (AnyElement, String, AnyElement, Option<AnyElement>, f32) = match tab {
+            let (mark, title, dot, close): (AnyElement, String, AnyElement, Option<AnyElement>) = match tab {
                 CenterTab::Session(id) => {
                     let Some(s) = self.state.session(id) else { continue };
                     let dot = match self.row_state(s) {
@@ -335,7 +313,7 @@ impl Workspace {
                         sidebar::RowState::Finished => ui::dot(theme::link()),
                         sidebar::RowState::Idle => ui::dot(theme::border_strong()),
                     };
-                    (sidebar::agent_icon(s.agent, 14., self.terminals.contains_key(id)).into_any_element(), self.session_title(s), dot.into_any_element(), Some(close), TAB_MIN)
+                    (sidebar::agent_icon(s.agent, 14., self.terminals.contains_key(id)).into_any_element(), self.session_title(s), dot.into_any_element(), Some(close))
                 }
                 // A file with unsaved changes has a dot in the place of its ×, which shows on
                 // hover as on a session tab.
@@ -344,14 +322,12 @@ impl Workspace {
                     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                     ui::dot(theme::attention()).into_any_element(),
                     Some(close),
-                    FILE_TAB_MIN,
                 ),
                 CenterTab::File(path) => (
                     icons::icon(icons::FILE, theme::sz(14.), theme::sz(14.), theme::muted()).into_any_element(),
                     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                     close,
                     None,
-                    FILE_TAB_MIN,
                 ),
                 // Its × shows as a file's, and a dot in its place says that a film is being made, or
                 // waits for the person, as on the tab of its session.
@@ -360,8 +336,8 @@ impl Workspace {
                     let stage = self.film_stage(worktree);
                     let waits = matches!(stage, glasscode_core::video::tab::Stage::Asks | glasscode_core::video::tab::Stage::YourTurn);
                     match stage.goes_on() {
-                        true => (mark, FILM_TITLE.into(), ui::dot(if waits { theme::attention() } else { theme::added() }).into_any_element(), Some(close), FILE_TAB_MIN),
-                        false => (mark, FILM_TITLE.into(), close, None, FILE_TAB_MIN),
+                        true => (mark, FILM_TITLE.into(), ui::dot(if waits { theme::attention() } else { theme::added() }).into_any_element(), Some(close)),
+                        false => (mark, FILM_TITLE.into(), close, None),
                     }
                 }
             };
@@ -374,15 +350,17 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap(theme::sz(5.))
-                    .min_w(theme::sz(min))
-                    .max_w(theme::sz(220.))
+                    .min_w(theme::sz(if on { centre_head::TAB_FRONT } else { centre_head::TAB_MIN }))
+                    .max_w(theme::sz(if on { centre_head::front_most(centre, self.tabs.len(), viewed.is_some()) } else { centre_head::TAB_MOST }))
+                    // Only the others narrow.
+                    .when(on, |d| d.flex_none())
                     .h(theme::sz(30.))
                     .px(theme::sz(7.))
                     .rounded(theme::sz(7.))
                     .text_size(theme::sz(12.5))
                     .cursor_pointer()
                     .when(on, |d| d.bg(theme::raised()).text_color(theme::text()).font_weight(FontWeight::MEDIUM))
-                    .when(!on, |d| d.text_color(theme::muted()).hover(|s| s.bg(theme::hover()).text_color(theme::text())))
+                    .when(!on, |d| d.text_color(theme::muted()).hover(|s| s.bg(theme::hover()).text_color(theme::text())).active(|s| s.bg(theme::selected())))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.select_tab(i, window, cx)))
                     .child(mark)
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
@@ -406,14 +384,17 @@ impl Workspace {
                     .into_any_element(),
             );
         }
-        // With a file or Show me how in front, the Chat and Terminal control would change a view
-        // that is not on screen; it shows again with the session. The file's Edit and Preview take
-        // its place.
-        let viewed = session.filter(|_| shows_a_session(self.tabs.get(self.tab)));
-        let edit_control = match self.tabs.get(self.tab) {
-            Some(CenterTab::File(path)) if fit.view == ViewControl::Strip => Some(self.edit_control(path, cx)),
-            _ => None,
-        };
+        // The tabs go on under the ends of the strip while it is not scrolled to them.
+        let (at, most) = (-scroll.offset().x, scroll.max_offset().x);
+        let (before, after) = (overflow && at > gpui::px(1.), overflow && at < most - gpui::px(1.));
+        let list = overflow.then(|| {
+            let menu = self.tab_list_open.then(|| self.render_tab_list(cx));
+            let button = header_button("center-tab-list-button", icons::CHEVRON_DOWN, "All tabs", false).size(theme::sz(28.)).when(self.tab_list_open, |d| d.bg(theme::hover())).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                this.tab_list_open = this.menu_opens(menus::TABS, click);
+                cx.notify();
+            }));
+            ui::below(button, menu, ui::MenuPlace { right: true, up: false }).flex_none()
+        });
         let (project, worktree) = place;
         let add = div()
             .id("center-tab-add")
@@ -425,6 +406,8 @@ impl Workspace {
             .rounded(theme::sz(6.))
             .cursor_pointer()
             .hover(|s| s.bg(theme::hover()))
+            .active(|s| s.bg(theme::selected()))
+            .tooltip(ui::tip("New session in this worktree"))
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_new_session(Some(project.clone()), Some(worktree.clone()), window, cx)))
             .child(icons::icon(icons::PLUS, theme::sz(15.), theme::sz(15.), theme::text_soft()));
         div()
@@ -439,21 +422,60 @@ impl Workspace {
             .border_color(theme::border())
             .child(
                 div()
-                    .id("center-tab-list")
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_w_0()
-                    .items_center()
-                    .gap(theme::sz(4.))
-                    .overflow_x_scroll()
-                    .track_scroll(&scroll)
-                    .children(tabs),
+                    .child(
+                        div()
+                            .id("center-tab-list")
+                            .flex()
+                            .flex_1()
+                            .min_w_0()
+                            .items_center()
+                            .gap(theme::sz(centre_head::TAB_GAP))
+                            .overflow_x_scroll()
+                            .track_scroll(&scroll)
+                            .children(tabs),
+                    )
+                    .when(before, |d| d.child(strip_edge(true)))
+                    .when(after, |d| d.child(strip_edge(false))),
             )
-            // Outside the tabs' scroll, so that it shows however many tabs there are.
+            // Outside the tabs' scroll, so that they show however many tabs there are.
+            .children(list)
             .child(add)
-            .children(viewed.filter(|session| fit.view == ViewControl::Strip && session.agent != AgentKind::Shell).map(|session| self.view_control(session, cx)))
-            .children(edit_control)
+            .children(viewed.map(|session| self.view_control(session, cx)))
             .into_any_element()
+    }
+
+    /// The list of all tabs, with what waits for the person in each.
+    fn render_tab_list(&self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.tabs.iter().enumerate().filter_map(|(i, tab)| {
+            let (name, note) = match tab {
+                CenterTab::Session(id) => {
+                    let session = self.state.session(id)?;
+                    let note = match self.row_state(session) {
+                        sidebar::RowState::NeedsYou => Some("Needs you"),
+                        sidebar::RowState::Working => Some("Working"),
+                        sidebar::RowState::Finished => Some("Finished"),
+                        sidebar::RowState::Idle => None,
+                    };
+                    (self.session_title(session), note)
+                }
+                CenterTab::File(path) => {
+                    let dirty = self.gh.files.tabs.get(path).is_some_and(|tab| tab.dirty);
+                    (path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), dirty.then_some("Not saved"))
+                }
+                CenterTab::Video(_) => (FILM_TITLE.to_string(), None),
+            };
+            Some(ui::menu_row(("tab-list", i), name, note.map(SharedString::from), i == self.tab, true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.tab_list_open = false;
+                this.select_tab(i, window, cx);
+                cx.notify();
+            })))
+        });
+        let rows: Vec<_> = rows.collect();
+        ui::menu("tab-list-menu", 280.).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(rows).into_any_element()
     }
 
     /// Read a Claude or Codex session as a chat, or see its own terminal.
@@ -478,6 +500,7 @@ impl Workspace {
             .flex_1()
             .items_center()
             .justify_center()
+            .px(theme::sz(16.))
             .child(
                 backdrop::glass_strong(theme::sz(RADIUS))
                     .when(theme::is_light(), |d| d.shadow_md())
@@ -485,7 +508,8 @@ impl Workspace {
                     .flex_col()
                     .items_start()
                     .gap_3()
-                    .max_w(theme::sz(420.))
+                    .w_full()
+                    .max_w(theme::sz(460.))
                     .p(theme::sz(24.))
                     .child(
                         div()
@@ -509,8 +533,8 @@ impl Workspace {
     }
 
     /// The session's column: its header, then the chat, the terminal, or the way to resume it.
-    fn render_session(&mut self, session: Session, fit: CentreFit, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let mut top = vec![self.render_session_header(&session, fit, cx)];
+    fn render_session(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let mut top = vec![self.render_session_header(&session, cx)];
         if session.lineage.len() > 1 {
             top.push(
                 div()
@@ -547,10 +571,11 @@ impl Workspace {
                         .justify_center()
                         .gap_3()
                         .p(theme::sz(16.))
+                        .text_center()
                         .child(div().text_size(theme::sz(16.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(session.title.clone()))
                         .child(div().text_color(theme::card_soft_text()).child(match &session.agent_session_id {
                             Some(conversation) => format!(
-                                "Saved {} conversation {} — resume it with the same account.",
+                                "Saved {} conversation {}. Resume it with the same account.",
                                 session.agent.name(),
                                 &conversation[..8.min(conversation.len())]
                             ),
@@ -610,7 +635,7 @@ impl Workspace {
                     .border_1()
                     .border_color(theme::border())
                     .bg(theme::c(theme::term().background))
-                    .child(div().flex_1().min_h_0().when_some(terminal, |d, t| d.child(t))),
+                    .child(div().flex_1().min_w_0().min_h_0().overflow_hidden().when_some(terminal, |d, t| d.child(t))),
             )
             // In the Terminal view, what the agent asks Glasscode to do shows under it, in at most
             // half the column: in a small window the terminal keeps its room.
@@ -621,99 +646,108 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// The column's short header: the agent, the project and branch, the account (its menu),
-    /// the state, the ticket and review tags; then Browser, Hand off and "⋯" at the right end of
-    /// the line they land on. It is one row that wraps, so nothing in it is cut at any width.
-    fn render_session_header(&self, session: &Session, fit: CentreFit, cx: &mut Context<Self>) -> AnyElement {
+    /// The column's short header: the agent, the project and branch, the account (its menu), the
+    /// state, the ticket and review tags; then Browser, Hand off and "⋯" at the right end. It is one
+    /// row: `centre_head::session_fit` says what of it shows, and the path takes what is left.
+    fn render_session_header(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
         let project = self.state.project(&session.project_id).map(|p| p.name.clone()).unwrap_or_default();
-        let account = session.account_id.as_deref().and_then(|id| self.state.account(id)).cloned();
-        let menu = (self.menu_open && account.is_some()).then(|| self.render_account_menu(session, cx));
-        let status = self.activity.get(&session.id).cloned();
-        let other = session.agent.other();
-        // In the narrowest centre the "⋯" menu switches between the chat and the terminal.
-        let switch_to = (fit.view == ViewControl::Menu && session.agent != AgentKind::Shell).then(|| match self.session_view(session) {
-            SessionView::Chat => SessionView::Terminal,
-            SessionView::Terminal => SessionView::Chat,
+        let place = format!("{project} / {}", session.branch);
+        let account = session.account_id.as_deref().and_then(|id| self.state.account(id)).map(|account| (account.label.clone(), account.display()));
+        let status = self.activity.get(&session.id).map(|status| match status {
+            AgentActivity::Working => (theme::added(), "working"),
+            AgentActivity::NeedsInput => (theme::attention(), "needs your input"),
+            AgentActivity::Idle => (theme::border_strong(), "idle"),
         });
-        // The project and branch wrap rather than end in "…" when the line is short.
-        let place = div()
-            .flex()
-            .min_w_0()
-            .items_center()
-            .gap(theme::sz(8.))
-            .child(icons::brand(icons::agent_brand(session.agent), 16.))
-            .child(div().min_w_0().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(format!("{project} / {}", session.branch)));
-        let control = (fit.view == ViewControl::Header && session.agent != AgentKind::Shell).then(|| self.view_control(session, cx));
+        // Messages queued for it (M31), and until when they wait.
+        let waits = self.ci_fix.deliveries.header(&session.id);
+        let ticket = self.ticket_for_session(session).map(|t| (t.identifier.clone(), t.status.name.clone()));
+        // The session's tab in the Glasscode Browser, brought to the front for the person.
+        let browser = self.browser.session_tabs.contains_key(&session.id);
+        let width = centre_head::column(self.centre_width());
+        let fit = centre_head::session_fit(
+            width,
+            &SessionHead {
+                place: &place,
+                account: account.as_ref().map(|(name, plan)| (name.as_str(), plan.as_str())),
+                state: status.map(|(_, word)| word),
+                waits: waits.as_deref(),
+                ticket: ticket.as_ref().map(|(id, status)| (id.as_str(), status.as_str())),
+                review: session.review.is_some(),
+                browser,
+            },
+        );
+        let menu = (self.menu_open && account.is_some()).then(|| self.render_account_menu(session, cx));
+        let more = self.session_more.then(|| self.render_session_more(session, fit.folded, cx));
+        let other = session.agent.other();
+        let (browser_id, folded) = (session.id.clone(), fit.folded);
         let actions = div()
             .flex()
             .flex_none()
             .items_center()
             .gap(theme::sz(if fit.words { 4. } else { 2. }))
-            // The session's tab in the Glasscode Browser, brought to the front for the person.
-            .when(self.browser.session_tabs.contains_key(&session.id), |d| {
-                let id = session.id.clone();
-                d.child(header_button("session-browser", icons::OPEN_OUTSIDE, "Browser", fit.words).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_session_tab(&id, cx))))
-            })
-            .child(header_button("handoff", icons::HANDOFF, "Hand off…", fit.words).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_handoff(Some(other), None, window, cx))))
+            .when(browser && !folded, |d| d.child(header_button("session-browser", icons::OPEN_OUTSIDE, "Browser", fit.words).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show_session_tab(&browser_id, cx)))))
+            .when(!folded, |d| d.child(header_button("handoff", icons::HANDOFF, "Hand off…", fit.words).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_handoff(Some(other), None, window, cx)))))
             .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(header_button("session-more", icons::MORE, "More", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.session_more = !this.session_more;
+                ui::below(
+                    header_button("session-more", icons::MORE, "More", false).when(self.session_more, |d| d.bg(theme::tint())).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                        this.session_more = this.menu_opens(menus::MORE, click);
                         cx.notify();
-                    }))),
+                    })),
+                    more,
+                    ui::MenuPlace { right: true, up: false },
+                )
+                .flex_none(),
             );
-        let more = self.session_more.then(|| self.render_session_more(session, switch_to, fit.words, cx));
         div()
             .relative()
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
-            .gap_x(theme::sz(if fit.words { 10. } else { 6. }))
-            .gap_y(theme::sz(6.))
-            .px(theme::sz(if fit.words { 14. } else { 10. }))
-            .py(theme::sz(8.))
+            .gap(theme::sz(10.))
+            .h(theme::sz(42.))
+            .px(theme::sz(if folded { 12. } else { 14. }))
             .border_b_1()
             .border_color(theme::border())
-            .child(place)
-            .when_some(account, |d, account| {
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .items_center()
+                    .gap(theme::sz(8.))
+                    .child(div().flex_none().child(icons::brand(icons::agent_brand(session.agent), 16.)))
+                    .child(centre_head::path("session-place", place)),
+            )
+            .when_some(account, |d, (name, plan)| {
                 d.child(
-                    div()
-                        .relative()
-                        .flex_none()
-                        .child(
-                            div()
-                                .id("account-menu")
-                                .flex()
-                                .items_center()
-                                .gap(theme::sz(4.))
-                                .max_w(theme::sz(220.))
-                                .h(theme::sz(24.))
-                                .px(theme::sz(if fit.words { 6. } else { 4. }))
-                                .rounded(theme::sz(6.))
-                                .text_size(theme::sz(12.5))
-                                .text_color(theme::text_soft())
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
-                                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                    this.menu_open = !this.menu_open;
-                                    cx.notify();
-                                }))
-                                // The plan only where the buttons have their words too.
-                                .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if fit.words { account.display() } else { account.label.clone() }))
-                                .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(11.), theme::sz(11.), theme::card_soft_text())),
-                        ),
+                    ui::below(
+                        div()
+                            .id("account-menu")
+                            .flex()
+                            .items_center()
+                            .gap(theme::sz(4.))
+                            .max_w(theme::sz(fit.account()))
+                            .h(theme::sz(24.))
+                            .px(theme::sz(6.))
+                            .rounded(theme::sz(6.))
+                            .text_size(theme::sz(12.5))
+                            .text_color(theme::text_soft())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
+                            .active(|s| s.bg(theme::selected()))
+                            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                                this.menu_open = this.menu_opens(menus::ACCOUNT, click);
+                                cx.notify();
+                            }))
+                            .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(if fit.plan { plan } else { name }))
+                            .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(11.), theme::sz(11.), theme::card_soft_text())),
+                        menu,
+                        ui::MenuPlace::default(),
+                    )
+                    .flex_none(),
                 )
             })
-            // A narrow header leaves the state to the dot of the tab right above it.
-            .when_some(status.filter(|_| fit.words), |d, status| {
-                let (color, word) = match status {
-                    AgentActivity::Working => (theme::added(), "working"),
-                    AgentActivity::NeedsInput => (theme::attention(), "needs your input"),
-                    AgentActivity::Idle => (theme::border_strong(), "idle"),
-                };
+            .when_some(status.filter(|_| fit.state), |d, (color, word)| {
                 d.child(
                     div()
                         .flex()
@@ -727,12 +761,11 @@ impl Workspace {
                         .child(word),
                 )
             })
-            // Messages queued for it (M31), and until when they wait.
-            .when_some(self.ci_fix.deliveries.header(&session.id).filter(|_| fit.words), |d, waits| {
+            .when_some(waits.filter(|_| fit.waits), |d, waits| {
                 d.child(div().flex_none().whitespace_nowrap().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(waits))
             })
             // The Linear ticket this session works on: opens it on the Board.
-            .when_some(self.ticket_for_session(session).map(|t| (t.identifier.clone(), t.status.name.clone())), |d, (id, status)| {
+            .when_some(ticket, |d, (id, status)| {
                 let key = crate::tickets_ui::Key::Ticket(id.clone());
                 d.child(
                     div()
@@ -745,13 +778,15 @@ impl Workspace {
                         .px_2()
                         .rounded_md()
                         .border_1()
-                        .border_color(theme::border_strong())
+                        .border_color(theme::button_edge())
+                        .whitespace_nowrap()
                         .text_size(theme::sz(12.))
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::tint()))
+                        .active(|s| s.bg(theme::selected()))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_ticket(key.clone(), cx)))
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(id))
-                        .child(div().text_color(theme::card_soft_text()).child(status)),
+                        .map(|d| if fit.ticket_status { d.child(div().text_color(theme::card_soft_text()).child(status)) } else { d.tooltip(ui::tip(status)) }),
                 )
             })
             .when(session.review.is_some(), |d| {
@@ -768,61 +803,31 @@ impl Workspace {
                         .child("Review"),
                 )
             })
-            .children(control)
             .child(actions.ml_auto())
             // The menus hang from the header and keep inside its width: in a narrow centre one
             // that reached over the left sidebar did not get the clicks on that part.
-            .when_some(menu, |d, menu| d.child(menu))
-            .children(more)
             .into_any_element()
     }
 
-    /// The header's ⋯ menu: what is done with a session less often.
-    fn render_session_more(&self, session: &Session, switch_to: Option<SessionView>, words: bool, cx: &mut Context<Self>) -> AnyElement {
-        // One line each: the menu is no wider than the header, which is narrow in a small window.
-        let item = |id: &'static str, label: String| {
-            div()
-                .id(id)
-                .px_2p5()
-                .py_2()
-                .rounded_md()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(theme::sz(13.))
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .child(label)
-        };
-        let (move_id, close_id, view_id) = (session.id.clone(), session.id.clone(), session.id.clone());
+    /// The header's ⋯ menu: what is done with a session less often, and first the header's buttons
+    /// where they have no room in it (`folded`).
+    fn render_session_more(&self, session: &Session, folded: bool, cx: &mut Context<Self>) -> AnyElement {
+        let item = |id: &'static str, label: String| ui::menu_row(id, label, None, false, true);
+        let (move_id, close_id, browser_id, other) = (session.id.clone(), session.id.clone(), session.id.clone(), session.agent.other());
         let (film_project, film_worktree, film_id) = (session.project_id.clone(), session.worktree.clone(), session.id.clone());
         let conversation = session.agent_session_id.clone();
-        deferred(
-            div()
-                .id("session-more-menu")
-                .occlude()
-                .absolute()
-                .top(gpui::relative(1.))
-                .right_0()
-                .w(theme::sz(240.))
-                .max_w(gpui::relative(1.))
-                .p_1()
-                .flex()
-                .flex_col()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::dialog())
-                .shadow_lg()
-                .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                    this.session_more = false;
-                    cx.notify();
-                }))
-                .when_some(switch_to, |d, view| {
-                    let label = if view == SessionView::Terminal { "Show the terminal" } else { "Show the chat" };
-                    d.child(item("more-view", label.to_string()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+        ui::menu("session-more-menu", 240.)
+                .on_mouse_down_out(cx.listener(Self::press_beside_menu))
+                .when(folded && self.browser.session_tabs.contains_key(&session.id), |d| {
+                    d.child(item("more-browser", "Browser".to_string()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.session_more = false;
-                        this.set_session_view(&view_id, view, window, cx)
+                        this.show_session_tab(&browser_id, cx)
+                    })))
+                })
+                .when(folded, |d| {
+                    d.child(item("more-handoff", "Hand off…".to_string()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.session_more = false;
+                        this.open_handoff(Some(other), None, window, cx)
                     })))
                 })
                 .when(self.server.connected(), |d| {
@@ -840,68 +845,42 @@ impl Workspace {
                     this.open_film_tab(film_project.clone(), film_worktree.clone(), Some(film_id.clone()), window, cx)
                 })))
                 .when_some(conversation, |d, id| {
-                    let label = if words { format!("Copy conversation id ({})", &id[..8.min(id.len())]) } else { "Copy conversation id".to_string() };
+                    let label = format!("Copy conversation id ({})", &id[..8.min(id.len())]);
                     d.child(item("more-copy-id", label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.session_more = false;
                         cx.write_to_clipboard(gpui::ClipboardItem::new_string(id.clone()));
                         this.show_toast("Conversation id copied".to_string(), cx);
                     })))
                 })
-                .child(div().h(px(1.)).my_1().bg(theme::border()))
+                .child(ui::menu_line())
                 .child(item("more-close", "Close session…".to_string()).text_color(theme::removed()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.session_more = false;
                     this.close_session(&close_id, window, cx)
-                }))),
-        )
-        .with_priority(5)
+                })))
         .into_any_element()
     }
 
     fn render_account_menu(&self, session: &Session, cx: &mut Context<Self>) -> AnyElement {
         let mut items: Vec<AnyElement> = Vec::new();
         for agent in [AgentKind::Claude, AgentKind::Codex] {
-            items.push(
-                div()
-                    .px_2()
-                    .pt_2()
-                    .pb_1()
-                    .child(ui::caps_label(format!("{} ACCOUNTS", agent.name().to_uppercase())))
-                    .into_any_element(),
-            );
+            items.push(ui::menu_title(format!("{} accounts", agent.name())).into_any_element());
             let accounts: Vec<_> = self.state.accounts_for(agent).cloned().collect();
             if accounts.is_empty() {
-                items.push(
-                    div()
-                        .px_2()
-                        .py_1()
-                        .text_size(theme::sz(12.))
-                        .text_color(theme::faint())
-                        .child("None yet")
-                        .into_any_element(),
-                );
+                items.push(ui::menu_row(("menu-none", agent as usize), "None yet", None, false, false).into_any_element());
             }
             for account in accounts {
                 let current = session.account_id.as_deref() == Some(account.id.as_str());
                 let same_agent = agent == session.agent;
-                let hint = if current {
-                    "Current"
-                } else if same_agent {
-                    "Switch"
-                } else {
-                    "Hand off →"
+                // The tick says which one it is now.
+                let does = match (current, same_agent) {
+                    (true, _) => None,
+                    (_, true) => Some("Switch".to_string()),
+                    _ => Some("Hand off".to_string()),
                 };
+                let note = account.plan.clone().filter(|plan| !plan.is_empty()).into_iter().chain(does).collect::<Vec<_>>().join(" · ");
                 let account_id = account.id.clone();
                 items.push(
-                    div()
-                        .id(SharedString::from(format!("menu-{}", account.id)))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .h(theme::sz(32.))
-                        .px_2()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
+                    ui::menu_row(SharedString::from(format!("menu-{}", account.id)), account.label.clone(), (!note.is_empty()).then(|| note.into()), current, true)
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                             this.menu_open = false;
                             if current {
@@ -912,60 +891,20 @@ impl Workspace {
                                 this.open_handoff(Some(agent), Some(account_id.clone()), window, cx);
                             }
                         }))
-                        .child(ui::dot(theme::agent_color(agent)))
-                        .child(account.label.clone())
-                        .child(
-                            div()
-                                .text_size(theme::sz(11.))
-                                .text_color(theme::muted())
-                                .child(account.plan.clone().unwrap_or_default()),
-                        )
-                        .child(
-                            div()
-                                .ml_auto()
-                                .text_size(theme::sz(11.))
-                                .text_color(if current { theme::accent() } else { theme::muted() })
-                                .child(hint),
-                        )
                         .into_any_element(),
                 );
             }
         }
-        items.push(div().h(px(1.)).my_1p5().bg(theme::border_strong()).into_any_element());
+        items.push(ui::menu_line().into_any_element());
         items.push(
-            div()
-                .id("menu-manage")
-                .flex()
-                .items_center()
-                .h(theme::sz(32.))
-                .px_2()
-                .rounded_md()
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::hover()))
-                .text_color(theme::text_soft())
-                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_accounts(window, cx)))
-                .child("Manage accounts…")
+            ui::menu_row("menu-manage", "Manage accounts…", None, false, true)
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    this.menu_open = false;
+                    this.open_accounts(window, cx)
+                }))
                 .into_any_element(),
         );
-        deferred(
-            div()
-                .id("account-menu-popover")
-                .occlude()
-                .absolute()
-                .top(gpui::relative(1.))
-                .left_0()
-                .w(theme::sz(320.))
-                .max_w(gpui::relative(1.))
-                .p_1p5()
-                .rounded_lg()
-                .border_1()
-                .border_color(theme::border_strong())
-                .bg(theme::subtle())
-                .shadow_lg()
-                .children(items),
-        )
-        .with_priority(2)
-        .into_any_element()
+        ui::menu("account-menu-popover", 320.).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(items).into_any_element()
     }
 }
 
@@ -1115,29 +1054,5 @@ mod tests {
         let (tabs, index) = strip(&mut files, &sessions[1]);
         assert_eq!(tabs, vec![tab("a"), tab("b"), CenterTab::File(main_rs)]);
         assert_eq!(index, 1, "the session on screen, not the file of before");
-    }
-
-    /// The centre at the narrowest window (900 px) and at a wide one, at 100 % and 130 %, with
-    /// both sidebars at the widths `shell::fit_panels_at` gives them.
-    #[test]
-    fn the_strip_and_the_header_fit_the_centre() {
-        let centre = |window: f32, scale: f32| {
-            let (left, right) = crate::shell::fit_panels_at(window, scale, Some((300., 220.)), Some((420., 300.)));
-            (window - left.unwrap() - right.unwrap()) / scale
-        };
-        let fit = |view, words| CentreFit { view, words };
-        // 900 px at 130 %: 224 px on the screen. The control goes into the "⋯" menu and the
-        // buttons are icons.
-        assert_eq!(centre_fit(centre(900., 1.3)), fit(ViewControl::Menu, false));
-        assert_eq!(centre_fit(centre(900., 1.)), fit(ViewControl::Header, false));
-        assert_eq!(centre_fit(centre(1280., 1.)), fit(ViewControl::Strip, true));
-        assert_eq!(centre_fit(centre(1440., 1.3)), fit(ViewControl::Strip, false));
-        assert_eq!(centre_fit(centre(1920., 1.)), fit(ViewControl::Strip, true));
-        // A line of the header for the control: an account's name such as "Personal" with its
-        // chevron (about 81), the state's dot and the control (about 128), with the header's
-        // padding and gaps.
-        assert!(HEADER_ROOM - 2. * 10. >= 81. + 10. + 7. + 10. + 128.);
-        // Three tabs at their narrowest, "+" (28), the control (about 128) and the gaps fit.
-        assert!(3. * TAB_MIN + 2. * 4. + 4. + 28. + 8. + 128. + 16. <= STRIP_ROOM);
     }
 }

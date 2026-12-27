@@ -354,7 +354,7 @@ impl Workspace {
                     // Forgetting lets go of what the person said: never from a device's words (G06,
                     // tier 2), which a misheard sentence can make.
                     Asked::Forget(what) => match words.as_ref().and_then(glasscode_core::words::find) {
-                        Some(record) if matches!(record.origin, glasscode_core::words::Origin::Device(_)) => "Forgetting needs your own typed words: write it in the Manager chat on your Mac.".to_string(),
+                        Some(record) if matches!(record.origin, glasscode_core::words::Origin::Device(_)) => format!("Forgetting needs your own typed words: write it in the Manager chat on your {}.", crate::platform::computer()),
                         _ => q::forget(&memory, &what),
                     },
                     Asked::Remember(fact) => match words.as_ref().and_then(glasscode_core::words::find) {
@@ -824,6 +824,7 @@ impl Workspace {
     /// The conversation is on screen: what is in it is seen (the count of the bubble and of
     /// Today's tab is of what came after).
     pub(crate) fn chat_seen(&mut self) {
+        self.manager.words_new = false;
         let newest = newest_ms(&self.mchat.conversation);
         if self.mchat.seen_ms != Some(newest) && (self.mchat.seen_ms.is_some() || newest > 0) {
             self.mchat.seen_ms = Some(newest);
@@ -1276,6 +1277,8 @@ impl Workspace {
     pub(crate) fn chat_overlay_set(&mut self, open: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_start(cx);
         self.mchat.seen_ms = Some(newest_ms(&self.mchat.conversation));
+        // What it said last is in the chat too.
+        (self.manager.words_new, self.manager.words_open) = (false, false);
         if self.view == crate::shell::View::Today {
             self.mchat.overlay = false;
             if open {
@@ -1547,7 +1550,7 @@ impl Workspace {
                 .border_1()
                 .text_size(theme::sz(11.5))
                 .when(on, |d| d.border_color(theme::text_soft()).text_color(theme::text_strong()).font_weight(FontWeight::MEDIUM))
-                .when(!on, |d| d.border_color(theme::border()).text_color(theme::muted()).cursor_pointer().hover(|s| s.text_color(theme::text()).bg(theme::hover())))
+                .when(!on, |d| d.border_color(theme::button_edge()).text_color(theme::muted()).cursor_pointer().hover(|s| s.text_color(theme::text()).bg(theme::hover())))
                 .child(label)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     let topic = topic.as_ref().map_or_else(|| "all".to_string(), |t| t.as_str().to_string());
@@ -1622,7 +1625,7 @@ pub(crate) fn message_button(id: SharedString, label: impl Into<SharedString>, s
             if strong {
                 d.bg(theme::accent()).text_color(theme::on_accent()).hover(|s| s.opacity(0.88))
             } else {
-                d.border_1().border_color(theme::border_strong()).text_color(theme::text()).hover(|s| s.bg(theme::hover()))
+                d.border_1().border_color(theme::button_edge()).text_color(theme::text()).hover(|s| s.bg(theme::hover()))
             }
         })
         .child(label.into())
@@ -1733,6 +1736,28 @@ impl Workspace {
         div().id(SharedString::from(format!("{}-log", view.id))).role(Role::Log).aria_label(format!("Conversation with {name}")).flex().flex_col().gap(theme::sz(14.)).children(out)
     }
 
+    /// Over the manager's box while requests wait for an OK, however long ago it said that nothing
+    /// needs you: how many, and the way to them.
+    pub(crate) fn chat_requests_line(&self, docked: bool, cx: &mut Context<Self>) -> Option<Div> {
+        let words = crate::today_cards::requests_wait(self.control.approvals.len())?;
+        let id = if docked { "manager-requests" } else { "chat-overlay-requests" };
+        Some(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(theme::sz(8.))
+                .pl(theme::sz(16.))
+                .pr(theme::sz(10.))
+                .pt(theme::sz(8.))
+                .text_size(theme::sz(12.5))
+                .text_color(theme::text_soft())
+                .child(crate::ui::dot(theme::attention()))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(words))
+                .child(crate::ui::word_link(id, "Open Inbox").role(Role::Link).aria_label("Open Inbox, where the requests are").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_inbox(window, cx)))),
+        )
+    }
+
     /// The manager's orb and name over what it says.
     fn chat_name_line(&self) -> Div {
         div()
@@ -1835,7 +1860,7 @@ impl Workspace {
                     .into_any_element()
             }
             Kind::Error => note().bg(theme::error_bg()).text_color(theme::error_text()).text_size(theme::sz(size - 1.)).child(item.text.clone()).into_any_element(),
-            // An approval card, inline (M21.2): Allow and Deny while it waits (ux-14, M52.2).
+            // An approval card, inline (M21.2): Approve and Deny while it waits (ux-14, M52.2).
             Kind::Card { pending } if self.chat_card_waits(pending) => {
                 let number = self.control.approvals.iter().find(|a| a.pending.as_ref().is_some_and(|p| &p.id == pending)).map(|a| a.id).unwrap_or_default();
                 let decide = |answer: &'static str, label: &'static str, cx: &mut Context<Self>| {
@@ -1851,7 +1876,7 @@ impl Workspace {
                     .text_color(theme::text())
                     .child(div().flex().items_center().gap(theme::sz(6.)).child(crate::ui::dot(theme::attention())).child(small("Waiting for you", theme::text_soft())))
                     .child(item.text.clone())
-                    .child(div().flex().gap(theme::sz(8.)).child(decide("allow", "Allow", cx)).child(decide("deny", "Deny", cx)))
+                    .child(div().flex().gap(theme::sz(8.)).child(decide("allow", "Approve", cx)).child(decide("deny", "Deny", cx)))
                     .into_any_element()
             }
             Kind::Card { .. } => note().border_1().border_color(theme::border()).text_color(theme::text_soft()).child(small("Decided", theme::muted())).child(item.text.clone()).into_any_element(),
@@ -2018,7 +2043,7 @@ impl Workspace {
                         .px(theme::sz(8.))
                         .rounded(theme::sz(7.))
                         .border_1()
-                        .border_color(theme::border())
+                        .border_color(theme::button_edge())
                         .text_size(theme::sz(11.5))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(theme::text_soft())

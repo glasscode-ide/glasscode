@@ -44,7 +44,7 @@ use crate::icons;
 use crate::shell::View;
 use crate::theme::{self, sz};
 use crate::ui;
-use crate::workspace::{Side, Workspace};
+use crate::workspace::Workspace;
 
 // ----- what voice does ---------------------------------------------------------------------------
 
@@ -797,13 +797,7 @@ impl Workspace {
     /// The width and height of the centre, in logical pixels: the window less the sidebars, the
     /// title bar and the status bar.
     fn voice_centre(&self, window: &Window) -> (f32, f32) {
-        let mut width = self.window_width;
-        if self.view_has_left() && !self.state.layout.left_hidden {
-            width -= self.shown_width(Side::Left);
-        }
-        if self.view_has_right() && self.show_right {
-            width -= self.shown_width(Side::Right);
-        }
+        let width = self.panels().centre * theme::scale();
         let height = f32::from(window.viewport_size().height)
             - 2. * f32::from(sz(crate::shell::INSET))
             - f32::from(sz(crate::shell::TITLE_HEIGHT))
@@ -959,7 +953,7 @@ impl Workspace {
                     .text_size(sz(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::card_soft_text())
-                    .child(shown.mode.word().to_uppercase()),
+                    .child(shown.mode.word()),
             )
             .child(
                 div()
@@ -995,7 +989,7 @@ fn mute_button(muted: bool) -> Stateful<Div> {
         .px(sz(12.))
         .rounded(sz(8.))
         .border_1()
-        .border_color(theme::border_strong())
+        .border_color(theme::button_edge())
         .bg(theme::raised())
         .text_size(sz(13.))
         .font_weight(FontWeight::MEDIUM)

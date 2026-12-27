@@ -6,7 +6,7 @@
 //!
 //! The card is one calm surface (the owner, 2026-11-21): the agent's mark, what happened with
 //! its state as a small dot, the session's title on up to two lines, and the actions as a row of
-//! quiet words under it, with Dismiss as a cross in the corner. A request keeps Allow or Review
+//! quiet words under it, with Dismiss as a cross in the corner. A request keeps Approve or Review
 //! and Deny, and has no cross: it is answered, not put away.
 //!
 //! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|long|all`
@@ -19,11 +19,14 @@
 //! but urgent ones for one digest, and opening or dismissing one acknowledges it. What is not a
 //! popup is a line in the journal (Today's Activity).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context, DisplayId, Entity, FontWeight, IntoElement, Pixels, Render, SharedString,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, Context, DisplayId, Div, Element, ElementId, Entity, FontWeight,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Position, Render, SharedString, Size, Style, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 use glasscode_core::model::AgentKind;
 use glasscode_core::sys::Sound;
@@ -59,7 +62,15 @@ const TOAST_WIDTH: f32 = 420.;
 const TOAST_LEAST: f32 = 240.;
 const TOAST_EDGE: f32 = 16.;
 /// The lines it shows at most: enough for what went wrong and why.
-pub(crate) const TOAST_LINES: usize = 4;
+const TOAST_LINES: usize = 4;
+/// Over a dialog: the most room from the window's edge to the message, at 100 %, and the least there
+/// and between it and the dialog's box, at any scale.
+const TOAST_OFF: f32 = 12.;
+const TOAST_NEAR: f32 = 4.;
+/// The height of a message on one line, where a dialog has the height of the window, and the most it is
+/// wide, at 100 %.
+const TOAST_LINE: f32 = 26.;
+const TOAST_LINE_WIDTH: f32 = 640.;
 
 thread_local! {
     /// v2: the matters told, on the main thread (M42), as the last run left them
@@ -147,7 +158,7 @@ pub struct Popup {
     title: SharedString,
     body: SharedString,
     needs_you: bool,
-    /// An agent's request waiting for the person: Allow and Deny instead of Open.
+    /// An agent's request waiting for the person: Approve and Deny instead of Open.
     approval: Option<u64>,
     /// The request leaves the Mac or removes something: Review (on its card, with the full
     /// payload) instead of Allow (M21.2).
@@ -231,13 +242,13 @@ impl Popup {
     }
 }
 
-/// The action the notification is for ("Open", "Allow", "Review"): the strongest word of the
+/// The action the notification is for ("Open", "Approve", "Review"): the strongest word of the
 /// row, on a faint tint, not a filled block.
 fn main_action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     action_base(id, label).bg(theme::selected()).text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(theme::border_strong()))
 }
 
-/// Another action of the row ("Snooze 1 h", "Deny"): a quiet word.
+/// Another action of the row ("Snooze for 1 hour", "Deny"): a quiet word.
 fn action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     action_base(id, label).text_color(theme::text_soft()).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(theme::hover()).text_color(theme::text_strong()))
 }
@@ -277,19 +288,20 @@ impl Render for Popup {
                     return d;
                 }
                 // v2: what it stands for waits an hour as Inbox lines (M42).
-                d.child(action("popup-snooze", "Snooze 1 h").on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+                d.child(action("popup-snooze", "Snooze for 1 hour").on_click(cx.listener(|this, _: &ClickEvent, window, _| {
                     snooze(&this.session_id);
                     window.remove_window();
                 })))
             })
             .when(self.approval.is_some() && !self.review, |d| {
-                d.child(main_action("popup-allow", "Allow").ml(theme::sz(10.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(true, window, cx))))
+                d.child(main_action("popup-allow", "Approve").ml(theme::sz(10.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(true, window, cx))))
                     .child(action("popup-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(false, window, cx))))
             })
             .when(self.approval.is_some() && self.review, |d| {
                 d.child(main_action("popup-review", "Review").ml(theme::sz(10.)).on_click(cx.listener(Self::review)))
                     .child(action("popup-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(false, window, cx))))
             });
+        let asks = self.approval.is_some();
         let card = div()
             .size_full()
             .flex()
@@ -322,26 +334,30 @@ impl Render for Popup {
                     .child(div().flex_1())
                     .child(actions),
             )
-            .when(self.approval.is_none(), |d| {
-                d.child(
-                    div()
-                        .id("popup-dismiss")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(theme::sz(22.))
-                        .mt(theme::sz(-2.))
-                        .rounded(theme::sz(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
-                        .child(crate::icons::icon(crate::icons::CLOSE, theme::sz(11.), theme::sz(11.), theme::muted()))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+            // Each has it. A request that is closed is not answered: it still waits in Inbox.
+            .child(
+                div()
+                    .id("popup-dismiss")
+                    .role(gpui::Role::Button)
+                    .aria_label(if asks { "Close. The request waits in Inbox." } else { "Close" })
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(theme::sz(22.))
+                    .mt(theme::sz(-2.))
+                    .rounded(theme::sz(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .active(|s| s.bg(theme::selected()))
+                    .child(crate::icons::icon(crate::icons::CLOSE, theme::sz(11.), theme::sz(11.), theme::muted()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, _| {
+                        if !asks {
                             acknowledge(&this.session_id);
-                            window.remove_window();
-                        })),
-                )
-            });
+                        }
+                        window.remove_window();
+                    })),
+            );
         // It comes in once, when it first shows (`motion`: short and once).
         let card = if self.fresh { crate::motion::fade_in("popup", card).into_any_element() } else { card.into_any_element() };
         div().size_full().p(theme::sz(INSET)).font_family(theme::UI_FONT).child(card)
@@ -367,7 +383,7 @@ impl Workspace {
         self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, true, cx);
     }
 
-    /// An agent asks to do something: Allow and Deny right in the notification; for what leaves the
+    /// An agent asks to do something: Approve and Deny right in the notification; for what leaves the
     /// Mac or removes something (`review`), Review, which opens its card.
     pub fn notify_approval(&mut self, id: u64, agent: AgentKind, title: String, body: String, review: bool, cx: &mut Context<Self>) {
         self.notify(&format!("approval:{id}"), About::Session, agent, title, body, true, Some((id, review)), false, cx);
@@ -679,6 +695,146 @@ pub(crate) fn toast_place(window: Pixels, beside: Pixels, scale: f32) -> (Pixels
     if beside > px(0.) && left >= px(TOAST_LEAST * scale) { (beside + edge, left.min(most)) } else { (edge, (window - edge * 2.).min(most)) }
 }
 
+/// The message in its box at the foot of the window: as wide as its words, on `TOAST_LINES` lines at most.
+pub(crate) fn toast_box(message: impl Into<SharedString>) -> Div {
+    toast_on(message, TOAST_LINES)
+}
+
+fn toast_on(message: impl Into<SharedString>, lines: usize) -> Div {
+    div()
+        .px_4()
+        .py_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border_strong())
+        .bg(theme::selected())
+        .text_color(theme::text())
+        .shadow_lg()
+        .child(div().overflow_hidden().text_ellipsis().line_clamp(lines).child(message.into()))
+}
+
+/// The left edge of what is `wide` and at the height `y` of a window: in the middle, and beside the
+/// window's own buttons (`caption`, the corner they take) where it would reach under them.
+fn toast_left(wide: Pixels, y: Pixels, window: Size<Pixels>, caption: Size<Pixels>, edge: Pixels) -> Pixels {
+    let right = if y < caption.height { window.width - caption.width } else { window.width };
+    ((window.width - wide) / 2.).min(right - edge - wide).max(edge)
+}
+
+/// Where a message `want` large goes in `window` while a dialog's box is at `card`: over the box, at the
+/// top edge of the window, else under it, at the foot. None where neither has the room: then it has fewer
+/// lines, and at last is a thin one at the top edge ([`toast_line`]). It never lies on the box, whose title and buttons are at its
+/// two ends.
+fn toast_off(card: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, caption: Size<Pixels>, scale: f32) -> Option<Point<Pixels>> {
+    let (over, under) = (card.top(), window.height - card.bottom());
+    let fits = |room: Pixels| want.height + px(TOAST_NEAR * 2.) <= room;
+    // Off the edge as far as the room lets it, and never nearer to the box than to the edge.
+    let off = |room: Pixels| ((room - want.height) / 2.).min(px(TOAST_OFF * scale));
+    let y = if fits(over) {
+        off(over)
+    } else if fits(under) {
+        window.height - off(under) - want.height
+    } else {
+        return None;
+    };
+    Some(point(toast_left(want.width, y, window, caption, px(TOAST_EDGE * scale)), y))
+}
+
+/// The line at the top edge of `window`, all of it over the dialog's box at `card`: what is left there
+/// of a window that the box fills.
+fn toast_line(card: Bounds<Pixels>, window: Size<Pixels>, caption: Size<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let edge = px(TOAST_EDGE * scale);
+    let height = (card.top() - px(2.)).min(px(TOAST_LINE * scale)).max(px(0.));
+    // Clear of the window's own buttons on both sides, so that it is in the middle.
+    let wide = (window.width - (caption.width + edge) * 2.).min(px(TOAST_LINE_WIDTH * scale)).max(px(0.));
+    let y = ((card.top() - height) / 2.).min(px(TOAST_OFF * scale));
+    Bounds { origin: point((window.width - wide) / 2., y), size: size(wide, height) }
+}
+
+/// The message while a dialog is open: beside its box, wherever this frame has laid that out. It is
+/// drawn after the dialog (`Deferred::with_priority`), so the place is this frame's own.
+pub(crate) struct ToastOverDialog {
+    message: SharedString,
+    card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    drawn: Option<AnyElement>,
+}
+
+impl ToastOverDialog {
+    pub fn new(message: impl Into<SharedString>, card: Rc<Cell<Option<Bounds<Pixels>>>>) -> Self {
+        ToastOverDialog { message: message.into(), card, drawn: None }
+    }
+}
+
+impl IntoElement for ToastOverDialog {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for ToastOverDialog {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    /// It takes no room of its own: its place comes from the dialog's.
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (window.request_layout(Style { position: Position::Absolute, ..Style::default() }, None, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let (view, caption, scale) = (window.viewport_size(), crate::dialog_frame::caption(), theme::scale());
+        let edge = px(TOAST_EDGE * scale);
+        // No dialog was drawn yet: as over one that takes no room.
+        let card = self.card.get().unwrap_or(Bounds { origin: point(px(0.), view.height), size: Size::default() });
+        let most = px(TOAST_WIDTH * scale).min(view.width - caption.width - edge * 2.).max(px(0.));
+        // With as many of its lines as there is room for.
+        let boxed = (1..=TOAST_LINES).rev().find_map(|lines| {
+            let mut toast = div().flex().child(toast_on(self.message.clone(), lines).max_w(most)).into_any_element();
+            let want = toast.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+            toast_off(card, want, view, caption, scale).map(|at| (toast, at))
+        });
+        let (mut drawn, at) = match boxed {
+            Some(boxed) => boxed,
+            None => {
+                let line = toast_line(card, view, caption, scale);
+                let words = div()
+                    .min_w_0()
+                    .max_w_full()
+                    .h(line.size.height)
+                    .px(theme::sz(10.))
+                    .rounded(theme::sz(6.))
+                    .bg(theme::selected())
+                    .text_color(theme::text())
+                    .text_size((line.size.height * 0.66).min(theme::sz(13.)))
+                    .line_height(line.size.height)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.message.replace('\n', " "));
+                let mut line_box = div().flex().justify_center().w(line.size.width).h(line.size.height).child(words).into_any_element();
+                line_box.layout_as_root(line.size.map(AvailableSpace::Definite), window, cx);
+                (line_box, line.origin)
+            }
+        };
+        drawn.prepaint_at(point(at.x.round(), at.y.round()), window, cx);
+        self.drawn = Some(drawn);
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some(drawn) = &mut self.drawn {
+            drawn.paint(window, cx);
+        }
+    }
+}
+
 /// A notification in a window of its own, which goes by itself at the notification's time.
 fn open_popup(view: Entity<Popup>, bounds: Bounds<Pixels>, display: DisplayId, cx: &mut App) -> Option<AnyWindowHandle> {
     let left = view.read(cx).until.saturating_duration_since(Instant::now());
@@ -813,5 +969,63 @@ mod tests {
         // Beside the open chat panel in the smallest window; over a panel that leaves no room.
         assert_eq!(toast_place(px(900.), px(412.), 1.), (px(428.), px(420.)));
         assert_eq!(toast_place(px(900.), px(700.), 1.), (px(16.), px(420.)));
+    }
+
+    /// Whatever the dialog, the window and the scale: the message is in the window, off the dialog's
+    /// box and off the window's own buttons.
+    #[test]
+    fn a_message_never_lies_on_a_dialog() {
+        use crate::dialog_frame::{Width, room};
+        let (mut over, mut under, mut line) = (0, 0, 0);
+        for (wide, high) in [(900., 560.), (1024., 700.), (1440., 900.), (1920., 1040.)] {
+            let window = size(px(wide), px(high));
+            for scale in [0.9, 1., 1.15, 1.3] {
+                for caption in [Size::default(), size(px(146. * scale), px(50. * scale))] {
+                    for width in [Width::Confirm, Width::Form, Width::Wide, Width::Large] {
+                        let room = room(window, width, scale, caption);
+                        for part in [0.2, 0.5, 0.8, 1.] {
+                            // In the middle of its place, or at its top: both are where a box can be.
+                            let height = room.size.height * part;
+                            for top in [room.top, room.top + (room.size.height - height) / 2., room.top + room.size.height - height] {
+                                let card = Bounds { origin: point((window.width - room.size.width) / 2., top), size: size(room.size.width, height) };
+                                for lines in 1..=TOAST_LINES {
+                                    let want = size(px(TOAST_WIDTH * scale).min(window.width - caption.width - px(TOAST_EDGE * scale * 2.)), px((26. + 20. * lines as f32) * scale));
+                                    let toast = match toast_off(card, want, window, caption, scale) {
+                                        Some(origin) if origin.y < card.top() => {
+                                            over += 1;
+                                            Bounds { origin, size: want }
+                                        }
+                                        Some(origin) => {
+                                            under += 1;
+                                            Bounds { origin, size: want }
+                                        }
+                                        None => {
+                                            line += 1;
+                                            toast_line(card, window, caption, scale)
+                                        }
+                                    };
+                                    let what = format!("{width:?} at {top:?} of {window:?} at {scale}: {toast:?} and {card:?}");
+                                    assert!(toast.bottom() <= card.top() || toast.top() >= card.bottom(), "on the dialog: {what}");
+                                    assert!(toast.left() >= px(0.) && toast.top() >= px(0.) && toast.right() <= window.width && toast.bottom() <= window.height, "out of the window: {what}");
+                                    assert!(toast.right() <= window.width - caption.width || toast.top() >= caption.height, "under the window's buttons: {what}");
+                                    assert!(toast.size.height >= px(14.) && toast.size.width >= px(300.), "too small to read: {what}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(over > 0 && under > 0 && line > 0, "{over} {under} {line}");
+        // A question in a wide window has it at the top edge, as before; a box at the top has it under it.
+        let window = size(px(1440.), px(900.));
+        let card = |top: f32, height: f32| Bounds { origin: point(px(500.), px(top)), size: size(px(440.), px(height)) };
+        assert_eq!(toast_off(card(350., 200.), size(px(420.), px(46.)), window, Size::default(), 1.), Some(point(px(510.), px(12.))));
+        assert_eq!(toast_off(card(24., 500.), size(px(420.), px(46.)), window, Size::default(), 1.), Some(point(px(510.), px(842.))));
+        assert_eq!(toast_off(card(24., 852.), size(px(420.), px(46.)), window, Size::default(), 1.), None);
+        assert_eq!(toast_line(card(24., 852.), window, Size::default(), 1.), Bounds { origin: point(px(400.), px(1.)), size: size(px(640.), px(22.)) });
+        // A window of no size at all is no reason to panic.
+        let none = toast_line(card(0., 10.), Size::default(), size(px(146.), px(50.)), 1.);
+        assert_eq!(none.size, size(px(0.), px(0.)));
     }
 }

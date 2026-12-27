@@ -7,15 +7,21 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, SharedString, Window, div, prelude::*, px, relative};
+use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, Hsla, Pixels, Role, ScrollHandle, SharedString, Stateful, Window, div, prelude::*, px, relative};
 use glasscode_core::model::AgentKind;
 use glasscode_core::usage::{self, AccountInput, AccountReport, Limit, Report, Scanner, SessionUsage, Tokens};
 
+use crate::backdrop;
+use crate::heads;
+use crate::menus::{USAGE_ACCOUNTS, USAGE_DAYS};
 use crate::theme;
 use crate::ui;
+use crate::usage_fit as fit;
 use crate::workspace::Workspace;
 
 const CHART_HEIGHT: f32 = 200.;
+/// Between two cards of the page.
+const GAP: f32 = 14.;
 /// A meter past this says "Near the limit".
 const NEAR: f64 = 80.;
 
@@ -43,6 +49,12 @@ pub struct UsageUi {
     pub range: u32,
     pub table: bool,
     pub hover: Option<usize>,
+    /// The open menu of the head, in a page too narrow for the segments (`menus::USAGE_ACCOUNTS`).
+    pub menu: Option<&'static str>,
+    scroll: ScrollHandle,
+    /// The table in its card, sideways, and a drag of its thumb.
+    table_scroll: ScrollHandle,
+    table_grab: std::rc::Rc<std::cell::Cell<Option<Pixels>>>,
     debug_done: bool,
     scanner: Arc<Mutex<Option<Scanner>>>,
     /// v2 (M41): the (account, window) over the usage threshold, so `usage.threshold` is said
@@ -61,6 +73,10 @@ impl Default for UsageUi {
             range: 14,
             table: false,
             hover: None,
+            menu: None,
+            scroll: ScrollHandle::new(),
+            table_scroll: ScrollHandle::new(),
+            table_grab: Default::default(),
             debug_done: false,
             scanner: Arc::new(Mutex::new(None)),
             near: Default::default(),
@@ -126,8 +142,27 @@ fn series_color(slot: usize) -> Hsla {
 }
 
 fn card() -> Div {
-    div().flex().flex_col().p_4().rounded(theme::sz(14.)).border_1().border_color(theme::border()).bg(theme::raised())
+    backdrop::glass_strong(theme::sz(ui::CARD_RADIUS)).flex().flex_col().min_w_0().p(theme::sz(fit::CARD_PAD)).when(theme::is_light(), |d| d.shadow_md())
 }
+
+/// The head of a card: what it shows, and in one more line how. A control of the card is its next
+/// child.
+fn card_head(title: &'static str, about: impl Into<SharedString>) -> Div {
+    div().flex().items_start().gap(theme::sz(12.)).child(div().flex().flex_col().flex_1().min_w_0().child(heads::card_head(None, title, None)).child(div().text_size(theme::sz(12.)).line_height(theme::sz(17.)).text_color(theme::card_soft_text()).child(about.into())))
+}
+
+/// An account's name in the room there is: a long one ends in "…", and its tip says all of it.
+fn name(id: impl Into<gpui::ElementId>, label: &str) -> Stateful<Div> {
+    div().id(id).min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().tooltip(ui::tip(label.to_string())).child(label.to_string())
+}
+
+/// The mark of an account's colour.
+fn swatch(slot: usize) -> Div {
+    div().flex_none().size(theme::sz(9.)).rounded(theme::sz(3.)).bg(series_color(slot))
+}
+
+const AGENTS: [(AgentFilter, &str); 3] = [(AgentFilter::All, "All accounts"), (AgentFilter::Claude, "Claude"), (AgentFilter::Codex, "Codex")];
+const RANGES: [(u32, &str); 3] = [(7, "7 days"), (14, "14 days"), (30, "30 days")];
 
 /// One account as the page shows it.
 struct Shown<'a> {
@@ -272,7 +307,7 @@ impl Workspace {
         if folder.is_empty() { format!("Session {}", s.id.chars().take(8).collect::<String>()) } else { format!("In {folder}") }
     }
 
-    pub fn render_usage(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_usage(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let now = now();
         let days = usage::last_days(self.usage.range, now);
         let range_label = format!("last {} days", self.usage.range);
@@ -299,101 +334,112 @@ impl Workspace {
         let header = self.usage_header(cx);
         let body: AnyElement = if self.usage.report.is_none() {
             card()
-                .gap_2()
-                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(format!("Reading {}'s transcripts…", crate::platform::this_computer())))
-                .child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child("The first time takes a few seconds; after that only what is new is read."))
+                .gap(theme::sz(4.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(format!("Reading {}'s transcripts…", crate::platform::this_computer())))
+                .child(div().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child("The first time takes a few seconds; after that only what is new is read."))
                 .into_any_element()
         } else {
-            let cards = div().flex().flex_wrap().gap_3().children(shown.iter().map(|s| self.usage_account_card(s, &days, &range_label, now)));
+            let cards = div().flex().flex_wrap().gap(theme::sz(GAP)).children(shown.iter().map(|s| self.usage_account_card(s, &days, &range_label, now)));
             div()
                 .flex()
                 .flex_col()
-                .gap_4()
+                .gap(theme::sz(GAP))
                 .child(cards)
                 .child(self.usage_chart(&shown, &days, cx))
-                .child(div().flex().flex_wrap().gap_3().child(self.usage_by_project(&shown, &days, &range_label)).child(self.usage_top_sessions(&shown, &days, &range_label)))
-                .child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child(format!(
+                .child(div().flex().flex_wrap().gap(theme::sz(GAP)).child(self.usage_by_project(&shown, &days, &range_label)).child(self.usage_top_sessions(&shown, &days, &range_label)))
+                .child(card().text_size(theme::sz(12.)).line_height(theme::sz(18.)).text_color(theme::card_soft_text()).child(format!(
                     "Limits come from each CLI: the rate limits Codex writes into its session logs, and the ones Claude Code gives a session's status line. Tokens are counted from the transcripts on {} (input, output and cache). Glasscode never reads login tokens.",
                     crate::platform::this_computer()
                 )))
                 .into_any_element()
         };
+        let layer = self.backdrop_layer(crate::tickets_view::BACKDROP, window, cx);
+        let column = div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .max_w(theme::sz(fit::MAX_WIDTH))
+            .gap(theme::sz(GAP))
+            .px(theme::sz(fit::MARGIN))
+            .pt(theme::sz(12.))
+            .pb(self.foot(24.))
+            .child(header)
+            .child(body);
         div()
-            .id("usage-page")
+            .relative()
+            .flex()
+            .flex_col()
             .flex_1()
             .min_w_0()
             .h_full()
-            .overflow_y_scroll()
             .bg(theme::bg())
-            .child(div().max_w(theme::sz(1200.)).mx_auto().px_7().py_6().flex().flex_col().gap_5().child(header).child(body))
+            .text_color(theme::text())
+            .child(layer)
+            .child(ui::scroll_area("usage-page", &self.usage.scroll, div().flex().justify_center().w_full().child(column)))
             .into_any_element()
     }
 
+    /// The head: the page's name and a line about it, then which accounts, how many days, when the
+    /// numbers were read, and the button that reads them again. One row at any width
+    /// (`usage_fit::head`): the time goes into the button's tip, and the segments fold into menus.
     fn usage_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let segment = |items: Vec<(SharedString, bool, Box<dyn Fn(&mut Workspace)>)>, cx: &mut Context<Self>| {
-            div().flex().items_center().gap_0p5().p_0p5().rounded_lg().border_1().border_color(theme::border()).bg(theme::raised()).children(items.into_iter().enumerate().map(|(i, (label, on, pick))| {
-                div()
-                    .id(SharedString::from(format!("usage-seg-{label}-{i}")))
-                    .flex()
-                    .items_center()
-                    .h(theme::sz(28.))
-                    .px_3()
-                    .rounded_md()
-                    .cursor_pointer()
-                    .text_size(theme::sz(13.))
-                    .when(on, |d| d.bg(theme::selected()).text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD))
-                    .when(!on, |d| d.text_color(theme::muted()).hover(|s| s.text_color(theme::text_strong())))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        pick(this);
-                        this.usage.hover = None;
-                        cx.notify();
-                    }))
-                    .child(label)
-            }))
-        };
-        let agent = self.usage.agent;
-        let agents = segment(
-            [(AgentFilter::All, "All accounts"), (AgentFilter::Claude, "Claude"), (AgentFilter::Codex, "Codex")]
-                .into_iter()
-                .map(|(f, label)| (SharedString::from(label), agent == f, Box::new(move |this: &mut Workspace| this.usage.agent = f) as Box<dyn Fn(&mut Workspace)>))
-                .collect(),
-            cx,
-        );
-        let range = self.usage.range;
-        let ranges = segment(
-            [7u32, 14, 30]
-                .into_iter()
-                .map(|n| (SharedString::from(format!("{n} days")), range == n, Box::new(move |this: &mut Workspace| this.usage.range = n) as Box<dyn Fn(&mut Workspace)>))
-                .collect(),
-            cx,
-        );
-        let status = match (&self.usage.report, self.usage.loading) {
+        let (fit, free) = fit::head(self.panels().centre);
+        let updated = match (&self.usage.report, self.usage.loading) {
             (_, true) => "Reading…".to_string(),
-            (Some(r), false) => {
-                let ago = (now() - r.scanned_at).max(0);
-                if ago < 60 { "Updated just now".into() } else { format!("Updated {}", crate::session_start::ago_secs(ago)) }
-            }
+            (Some(r), false) => format!("Updated {}", crate::session_start::ago_secs(now() - r.scanned_at)),
             (None, false) => String::new(),
         };
-        div()
-            .flex()
-            .flex_wrap()
-            .items_end()
-            .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .min_w(theme::sz(320.))
-                    .gap_1()
-                    .child(div().text_size(theme::sz(24.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child("Usage"))
-                    .child(div().text_size(theme::sz(13.5)).text_color(theme::muted()).child(format!("Every Claude and Codex account on {}: how close each is to its limits, and where the tokens go.", crate::platform::this_computer()))),
-            )
-            .child(agents)
-            .child(ranges)
-            .child(ui::button("usage-refresh", if status.is_empty() { "Refresh".to_string() } else { status }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.usage_refresh(cx))))
-            .into_any_element()
+        let again = if self.usage.loading {
+            updated.clone()
+        } else if updated.is_empty() {
+            "Read the usage".into()
+        } else {
+            format!("{updated}. Read it again")
+        };
+        let agents = self.usage_choice(fit, USAGE_ACCOUNTS, "Accounts", AGENTS, self.usage.agent, |usage, agent| usage.agent = agent, cx);
+        let ranges = self.usage_choice(fit, USAGE_DAYS, "Days", RANGES, self.usage.range, |usage, range| usage.range = range, cx);
+        let refresh = ui::read_again("usage-refresh", again, self.usage.loading);
+        heads::page_bar(
+            heads::page_head(None, "Usage", Some(("How close each account is to its limits, and where the tokens go".into(), free)))
+                .when(fit.updated && !updated.is_empty(), |d| d.child(div().flex_none().whitespace_nowrap().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(updated)))
+                .child(agents)
+                .child(ranges)
+                .child(refresh.when(!self.usage.loading, |b| b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.usage_refresh(cx))))),
+        )
+        .into_any_element()
+    }
+
+    /// One choice of the head, as segments, or as a button with a menu where they have no room.
+    #[allow(clippy::too_many_arguments)]
+    fn usage_choice<T: PartialEq + Copy + 'static>(&self, fit: fit::HeadFit, id: &'static str, name: &'static str, choices: [(T, &'static str); 3], now: T, set: fn(&mut UsageUi, T), cx: &mut Context<Self>) -> AnyElement {
+        let pick = move |value: T| {
+            move |this: &mut Workspace, _: &ClickEvent, _: &mut Window, cx: &mut Context<Workspace>| {
+                set(&mut this.usage, value);
+                this.usage.hover = None;
+                this.usage.menu = None;
+                cx.notify();
+            }
+        };
+        if !fit.menus {
+            return ui::segmented().flex_none().children(choices.map(|(value, label)| ui::segment(SharedString::from(format!("{id}-{label}")), value == now, label).whitespace_nowrap().on_click(cx.listener(pick(value))))).into_any_element();
+        }
+        let open = self.usage.menu == Some(id);
+        let shown = choices.iter().find(|(value, _)| *value == now).map_or("", |(_, label)| label);
+        let button = ui::value_pill(id, None, shown, open).border_color(theme::button_edge()).role(Role::Button).aria_expanded(open).tooltip(ui::tip(name)).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+            let opens = this.menu_opens(id, click);
+            this.usage.menu = opens.then_some(id);
+            cx.notify();
+        }));
+        let menu = open.then(|| {
+            ui::menu(SharedString::from(format!("{id}-menu")), 168.)
+                .role(Role::Menu)
+                .aria_label(name)
+                .on_mouse_down_out(cx.listener(Workspace::press_beside_menu))
+                .child(ui::menu_title(name))
+                .children(choices.map(|(value, label)| ui::menu_row(SharedString::from(format!("{id}-{label}")), label, None, value == now, true).on_click(cx.listener(pick(value)))))
+                .into_any_element()
+        });
+        ui::below(button, menu, ui::MenuPlace { right: true, up: false }).flex_none().into_any_element()
     }
 
     fn usage_account_card(&self, s: &Shown, days: &[String], range_label: &str, now: i64) -> AnyElement {
@@ -417,7 +463,7 @@ impl Workspace {
                             .flex()
                             .gap_2()
                             .text_size(theme::sz(12.))
-                            .text_color(theme::muted())
+                            .text_color(theme::card_soft_text())
                             .child(l.resets_at.map(|r| format!("Resets {}", reset_text(r, now))).unwrap_or_default())
                             .when(pct >= NEAR, |d| d.child(div().ml_auto().flex().items_center().gap_1().text_color(theme::text()).child(div().text_color(theme::modified()).child("▲")).child("Near the limit"))),
                     )
@@ -428,7 +474,7 @@ impl Workspace {
             AgentKind::Claude => "Claude gives its 5-hour and weekly limits only to a session's status line. They show here once a Claude session started from Glasscode has run on this account.",
             _ => "No limits read yet: Codex writes them into its session log with each reply.",
         };
-        let stat = |value: String, label: String| div().flex().flex_col().child(div().text_size(theme::sz(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(value)).child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(label));
+        let stat = |value: String, label: String| div().flex().flex_col().child(div().text_size(theme::sz(17.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(value)).child(div().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child(label));
         card()
             .flex_1()
             .min_w(theme::sz(300.))
@@ -438,16 +484,15 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().size(theme::sz(10.)).rounded(theme::sz(3.)).bg(color))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(s.label.clone()))
-                    .child(div().flex_1())
-                    .when_some(s.plan.clone(), |d, plan| d.child(div().px_2().rounded_full().border_1().border_color(theme::border()).text_size(theme::sz(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_soft()).child(plan))),
+                    .child(swatch(s.slot))
+                    .child(name(("usage-account", s.slot), &s.label).flex_1().text_size(theme::sz(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()))
+                    .when_some(s.plan.clone(), |d, plan| d.child(div().flex_none().px_2().rounded_full().border_1().border_color(theme::border()).text_size(theme::sz(11.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text_soft()).child(plan))),
             )
-            .when(meters.is_empty(), |d| d.child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child(no_limits)))
+            .when(meters.is_empty(), |d| d.child(div().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(no_limits)))
             .children(meters)
             .when_some(seen.filter(|_| !limits.is_empty()), |d, at| {
                 let (_, _, _, h, m, _) = usage::local_parts(at);
-                d.child(div().text_size(theme::sz(11.5)).text_color(theme::faint()).child(if usage::local_day(at) == usage::local_day(now) { format!("As of {h:02}:{m:02}") } else { format!("As of {}", day_label(&usage::local_day(at))) }))
+                d.child(div().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(if usage::local_day(at) == usage::local_day(now) { format!("As of {h:02}:{m:02}") } else { format!("As of {}", day_label(&usage::local_day(at))) }))
             })
             .child(
                 div()
@@ -468,47 +513,44 @@ impl Workspace {
         let max = per_day.iter().map(|v| v.iter().sum::<u64>()).max().unwrap_or(0);
         let top = nice_ceiling(max);
         let n = days.len();
-        let legend = div().flex().flex_wrap().gap_3().text_size(theme::sz(12.5)).text_color(theme::text_soft()).children(shown.iter().map(|s| div().flex().items_center().gap_1p5().child(div().size(theme::sz(10.)).rounded(theme::sz(3.)).bg(series_color(s.slot))).child(s.label.clone())));
-        let head = div()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_3()
-            .child(div().flex().flex_col().flex_1().min_w(theme::sz(220.)).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child("Tokens per day")).child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child("Input, output and cache, from each account's local transcripts")))
-            .child(legend)
-            .child(ui::button("usage-table", if self.usage.table { "Show chart" } else { "Show as table" }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let legend = div().flex().flex_wrap().gap_x(theme::sz(14.)).gap_y(theme::sz(4.)).text_size(theme::sz(12.)).text_color(theme::card_soft_text()).children(shown.iter().map(|s| div().flex().items_center().min_w_0().max_w(theme::sz(220.)).gap(theme::sz(6.)).child(swatch(s.slot)).child(name(("usage-legend", s.slot), &s.label))));
+        let head = card_head("Tokens per day", "Input, output and cache, from each account's transcripts here")
+            .child(ui::quiet_button("usage-table", None, if self.usage.table { "Show chart" } else { "Show as table" }).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.usage.table = !this.usage.table;
                 cx.notify();
             })));
         if self.usage.table {
-            let row = |cells: Vec<(String, bool)>, header: bool| {
-                div().flex().py_1p5().border_b_1().border_color(theme::border()).text_size(theme::sz(13.)).children(cells.into_iter().enumerate().map(move |(i, (text, strong))| {
+            let row = || div().flex().py(theme::sz(6.)).border_b_1().border_color(theme::border()).text_size(theme::sz(12.5)).whitespace_nowrap();
+            let day = |text: String| div().flex_none().w(theme::sz(fit::DAY)).text_color(theme::card_soft_text()).child(text);
+            let account = || div().flex_1().min_w(theme::sz(fit::ACCOUNT_MIN)).pl(theme::sz(12.)).flex().justify_end();
+            let total = |text: String| div().flex_none().w(theme::sz(fit::TOTAL)).text_right().font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(text);
+            let header = row()
+                .text_color(theme::card_soft_text())
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(day("Day".into()))
+                .children(shown.iter().map(|s| account().child(name(("usage-column", s.slot), &s.label))))
+                .child(total("Total".into()).text_color(theme::card_soft_text()));
+            let rows = days.iter().zip(per_day.iter()).rev().map(|(d, values)| row().child(day(day_label(d))).children(values.iter().map(|v| account().text_color(theme::text_soft()).child(fmt(*v)))).child(total(fmt(values.iter().sum()))));
+            // As wide as the card, and never narrower than its columns: then it scrolls in the card.
+            let table = div().flex().flex_col().flex_none().w_full().min_w(theme::sz(fit::table(shown.len()))).pb(theme::sz(8.)).child(header).children(rows);
+            return card()
+                .gap(theme::sz(10.))
+                .child(head)
+                .child(
                     div()
-                        .when(i == 0, |d| d.w(theme::sz(110.)).flex_none())
-                        .when(i > 0, |d| d.flex_1().min_w(theme::sz(90.)).text_right())
-                        .text_color(if header { theme::muted() } else if strong { theme::text_strong() } else { theme::text_soft() })
-                        .when(header || strong, |d| d.font_weight(FontWeight::SEMIBOLD))
-                        .child(text)
-                }))
-            };
-            let mut header: Vec<(String, bool)> = vec![("Day".into(), false)];
-            header.extend(shown.iter().map(|s| (s.label.clone(), false)));
-            header.push(("Total".into(), false));
-            let rows = days.iter().zip(per_day.iter()).rev().map(|(d, values)| {
-                let mut cells: Vec<(String, bool)> = vec![(day_label(d), false)];
-                cells.extend(values.iter().map(|v| (fmt(*v), false)));
-                cells.push((fmt(values.iter().sum()), true));
-                row(cells, false)
-            });
-            return card().gap_3().child(head).child(div().flex().flex_col().child(row(header, true)).children(rows)).into_any_element();
+                        .relative()
+                        .child(div().id("usage-table-scroll").flex().overflow_x_scroll().restrict_scroll_to_axis().track_scroll(&self.usage.table_scroll).child(table))
+                        .child(ui::across_bar(self.usage.table_scroll.clone(), self.usage.table_grab.clone())),
+                )
+                .into_any_element();
         }
         let ticks: Vec<u64> = (0..=4).map(|i| top / 4 * i).collect();
         let axis = div()
             .relative()
             .flex_none()
-            .w(theme::sz(44.))
+            .w(theme::sz(fit::AXIS))
             .h(theme::sz(CHART_HEIGHT))
-            .children(ticks.iter().map(|t| div().absolute().right_0().bottom(theme::sz(*t as f32 / top as f32 * CHART_HEIGHT - 7.)).text_size(theme::sz(11.5)).text_color(theme::muted()).child(fmt(*t))));
+            .children(ticks.iter().map(|t| div().absolute().right_0().bottom(theme::sz(*t as f32 / top as f32 * CHART_HEIGHT - 7.)).text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(fmt(*t))));
         let grid = ticks.iter().map(|t| div().absolute().left_0().right_0().bottom(theme::sz(*t as f32 / top as f32 * CHART_HEIGHT)).h(px(1.)).bg(theme::border()));
         let hover = self.usage.hover;
         let bars = div().absolute().top_0().left_0().right_0().bottom_0().flex().items_end().children(per_day.iter().enumerate().map(|(i, values)| {
@@ -546,7 +588,7 @@ impl Workspace {
         let tip = hover.filter(|i| *i < n).map(|i| {
             let values = &per_day[i];
             let side = if i < n / 2 { div().absolute().top(theme::sz(4.)).left(relative((i as f32 + 1.) / n as f32)) } else { div().absolute().top(theme::sz(4.)).right(relative((n - i) as f32 / n as f32)) };
-            side.min_w(theme::sz(210.))
+            side.w(theme::sz(230.))
                 .p_3()
                 .rounded_lg()
                 .border_1()
@@ -558,17 +600,20 @@ impl Workspace {
                 .gap_1()
                 .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(day_label(&days[i])))
                 .children(shown.iter().zip(values.iter()).map(|(s, v)| {
-                    div().flex().items_center().gap_2().text_size(theme::sz(12.5)).text_color(theme::text_soft()).child(div().size(theme::sz(9.)).rounded(theme::sz(3.)).bg(series_color(s.slot))).child(div().flex_1().child(s.label.clone())).child(div().text_color(theme::text_strong()).child(fmt(*v)))
+                    div().flex().items_center().gap_2().text_size(theme::sz(12.5)).text_color(theme::text_soft()).child(swatch(s.slot)).child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(s.label.clone())).child(div().flex_none().text_color(theme::text_strong()).child(fmt(*v)))
                 }))
-                .child(div().mt_1().pt_1().border_t_1().border_color(theme::border()).flex().text_size(theme::sz(12.5)).text_color(theme::muted()).child(div().flex_1().child("Total")).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(fmt(values.iter().sum()))))
+                .child(div().mt_1().pt_1().border_t_1().border_color(theme::border()).flex().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(div().flex_1().child("Total")).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(fmt(values.iter().sum()))))
         });
-        let every = if n > 20 { 5 } else if n > 10 { 2 } else { 1 };
+        let every = fit::label_every(self.panels().centre, n);
         let labels = div().flex().mt_1p5().children(days.iter().enumerate().map(|(i, d)| {
-            div().flex_1().min_w_0().text_center().text_size(theme::sz(11.5)).text_color(theme::muted()).overflow_hidden().whitespace_nowrap().child(if (n - 1 - i) % every == 0 { day_label(d) } else { String::new() })
+            // A day is narrower than its name, which goes out over the days beside it.
+            let label = ((n - 1 - i) % every == 0).then(|| div().flex_none().child(day_label(d)));
+            div().flex_1().min_w_0().h(theme::sz(18.)).flex().justify_center().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).whitespace_nowrap().children(label)
         }));
         card()
-            .gap_4()
+            .gap(theme::sz(12.))
             .child(head)
+            .child(legend)
             .child(
                 div()
                     .flex()
@@ -605,11 +650,9 @@ impl Workspace {
         let one = series_color(0);
         card()
             .flex_1()
-            .min_w(theme::sz(340.))
-            .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child("By project"))
-            .child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child(format!("Share of the tokens · {range_label}")))
-            .when(totals.is_empty(), |d| d.child(div().pt_2().text_size(theme::sz(13.)).text_color(theme::muted()).child("No tokens in this range.")))
+            .min_w(theme::sz(300.))
+            .child(card_head("By project", format!("Share of the tokens · {range_label}")))
+            .when(totals.is_empty(), |d| d.child(div().pt_2().text_size(theme::sz(13.)).text_color(theme::card_soft_text()).child("No tokens in this range.")))
             .children(totals.into_iter().map(|(name, v)| {
                 div()
                     .pt_3()
@@ -622,7 +665,7 @@ impl Workspace {
                             .text_size(theme::sz(13.))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text()).child(name))
                             .child(div().text_color(theme::text_strong()).child(fmt(v)))
-                            .child(div().w(theme::sz(48.)).text_right().text_color(theme::muted()).child(format!("{:.0}%", v as f64 / all.max(1) as f64 * 100.))),
+                            .child(div().w(theme::sz(48.)).text_right().text_color(theme::card_soft_text()).child(format!("{:.0}%", v as f64 / all.max(1) as f64 * 100.))),
                     )
                     .child(div().h(theme::sz(10.)).rounded_r(theme::sz(4.)).bg(theme::hover()).child(div().h_full().w(relative(v as f32 / max as f32)).rounded_r(theme::sz(4.)).bg(one)))
             }))
@@ -630,12 +673,12 @@ impl Workspace {
     }
 
     fn usage_top_sessions(&self, shown: &[Shown], days: &[String], range_label: &str) -> AnyElement {
-        let mut rows: Vec<(String, String, Hsla, u64)> = Vec::new();
+        let mut rows: Vec<(String, String, usize, u64)> = Vec::new();
         for s in shown {
             for session in s.report.map(|r| r.sessions.as_slice()).unwrap_or_default() {
                 let t: u64 = days.iter().filter_map(|d| session.days.get(d)).map(Tokens::total).sum();
                 if t > 0 && !self.usage_hidden(&session.cwd) {
-                    rows.push((self.usage_session_title(session), s.label.clone(), series_color(s.slot), t));
+                    rows.push((self.usage_session_title(session), s.label.clone(), s.slot, t));
                 }
             }
         }
@@ -643,23 +686,21 @@ impl Workspace {
         rows.truncate(6);
         card()
             .flex_1()
-            .min_w(theme::sz(340.))
-            .gap_1()
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child("Sessions that used the most"))
-            .child(div().text_size(theme::sz(12.5)).text_color(theme::muted()).child(capitalize(range_label)))
-            .when(rows.is_empty(), |d| d.child(div().pt_2().text_size(theme::sz(13.)).text_color(theme::muted()).child("No sessions in this range.")))
-            .child(div().pt_1().flex().flex_col().children(rows.into_iter().map(|(title, account, color, t)| {
+            .min_w(theme::sz(300.))
+            .child(card_head("Sessions that used the most", capitalize(range_label)))
+            .when(rows.is_empty(), |d| d.child(div().pt_2().text_size(theme::sz(13.)).text_color(theme::card_soft_text()).child("No sessions in this range.")))
+            .child(div().pt_1().flex().flex_col().children(rows.into_iter().enumerate().map(|(i, (title, account, slot, t))| {
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .py_2()
-                    .border_b_1()
-                    .border_color(theme::border())
+                    .when(i > 0, |d| d.border_t_1().border_color(theme::border()))
                     .text_size(theme::sz(13.))
-                    .child(div().flex_none().size(theme::sz(8.)).rounded(theme::sz(3.)).bg(color))
+                    .child(swatch(slot))
                     .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text()).child(title))
-                    .child(div().flex_none().text_color(theme::muted()).child(account))
+                    // The session's title keeps the room: a long name of an account gives way.
+                    .child(name(("usage-top", i), &account).flex_none().max_w(relative(0.36)).text_size(theme::sz(12.)).text_color(theme::card_soft_text()))
                     .child(div().flex_none().w(theme::sz(64.)).text_right().text_color(theme::text_strong()).child(fmt(t)))
             })))
             .into_any_element()
