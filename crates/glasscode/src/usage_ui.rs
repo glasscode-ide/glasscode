@@ -548,7 +548,7 @@ impl Workspace {
         let axis = div()
             .relative()
             .flex_none()
-            .w(theme::sz(44.))
+            .w(theme::sz(fit::AXIS))
             .h(theme::sz(CHART_HEIGHT))
             .children(ticks.iter().map(|t| div().absolute().right_0().bottom(theme::sz(*t as f32 / top as f32 * CHART_HEIGHT - 7.)).text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).child(fmt(*t))));
         let grid = ticks.iter().map(|t| div().absolute().left_0().right_0().bottom(theme::sz(*t as f32 / top as f32 * CHART_HEIGHT)).h(px(1.)).bg(theme::border()));
@@ -604,9 +604,11 @@ impl Workspace {
                 }))
                 .child(div().mt_1().pt_1().border_t_1().border_color(theme::border()).flex().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(div().flex_1().child("Total")).child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme::text_strong()).child(fmt(values.iter().sum()))))
         });
-        let every = if n > 20 { 5 } else if n > 10 { 2 } else { 1 };
+        let every = fit::label_every(self.panels().centre, n);
         let labels = div().flex().mt_1p5().children(days.iter().enumerate().map(|(i, d)| {
-            div().flex_1().min_w_0().text_center().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).overflow_hidden().whitespace_nowrap().child(if (n - 1 - i) % every == 0 { day_label(d) } else { String::new() })
+            // A day is narrower than its name, which goes out over the days beside it.
+            let label = ((n - 1 - i) % every == 0).then(|| div().flex_none().child(day_label(d)));
+            div().flex_1().min_w_0().h(theme::sz(18.)).flex().justify_center().text_size(theme::sz(11.5)).text_color(theme::card_soft_text()).whitespace_nowrap().children(label)
         }));
         card()
             .gap(theme::sz(12.))

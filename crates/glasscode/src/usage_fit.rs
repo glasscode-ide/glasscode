@@ -53,6 +53,19 @@ pub fn head(centre: f32) -> (HeadFit, f32) {
     (fit, room - fit.controls() - heads::HEAD_GAP)
 }
 
+/// What stands before the days of the chart: its numbers, and the gap after them.
+pub const AXIS: f32 = 44.;
+const AXIS_GAP: f32 = 10.;
+/// "Dec 15" under the chart, with the space to the next one.
+const DAY_NAME: f32 = 46.;
+
+/// Under each how many of the chart's `days` one has its name, in a `centre` this wide.
+pub fn label_every(centre: f32, days: usize) -> usize {
+    let day = (column(centre) - 2. * CARD_PAD - AXIS - AXIS_GAP) / days.max(1) as f32;
+    let least = if days > 20 { 5 } else if days > 10 { 2 } else { 1 };
+    [1, 2, 3, 5, 7, 10].into_iter().find(|every| *every >= least && *every as f32 * day >= DAY_NAME).unwrap_or(10)
+}
+
 /// The columns of the table: the day, an account at its narrowest, and the total.
 pub const DAY: f32 = 70.;
 pub const ACCOUNT_MIN: f32 = 112.;
@@ -81,6 +94,19 @@ mod tests {
             last = fit;
         }
         assert_eq!(last, HeadFit { menus: true, updated: false });
+    }
+
+    #[test]
+    fn the_names_of_the_days_have_their_room_under_the_chart() {
+        for days in [7, 14, 30] {
+            for centre in 360..=1400 {
+                let every = label_every(centre as f32, days);
+                let day = (column(centre as f32) - 2. * CARD_PAD - AXIS - AXIS_GAP) / days as f32;
+                assert!(every as f32 * day >= DAY_NAME, "{days} days at {centre}");
+            }
+        }
+        assert_eq!((label_every(1200., 7), label_every(1200., 14), label_every(1200., 30)), (1, 2, 5));
+        assert_eq!(label_every(556., 14), 2);
     }
 
     #[test]
