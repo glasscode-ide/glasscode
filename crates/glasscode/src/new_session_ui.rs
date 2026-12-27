@@ -178,8 +178,15 @@ fn project_rows(ws: &Workspace, form: &NewSessionForm, cx: &App) -> Vec<Row> {
         Some(Row { under: repo.map(SharedString::from), ..row })
     };
     let (recent, others) = form::recent_first(&projects, &sessions);
-    let mut rows = grouped("Recent", recent.iter().filter_map(row).collect());
-    rows.extend(grouped("Projects", others.iter().filter_map(row).collect()));
+    let mut rows = if query.trim().is_empty() {
+        let mut rows = grouped("Recent", recent.iter().filter_map(row).collect());
+        rows.extend(grouped("Projects", others.iter().filter_map(row).collect()));
+        rows
+    } else {
+        let mut found: Vec<&Project> = recent.into_iter().chain(others).collect();
+        found.sort_by_key(|project| form::name_rank(&project.name, &query));
+        grouped("Found", found.iter().filter_map(row).collect())
+    };
     rows.truncate(MOST);
     if form.on_server {
         rows.push(Row::fixed(Do::ManageServers, Mark::Icon(icons::GEAR), "Manage servers…"));
@@ -587,7 +594,7 @@ fn hanging(ws: &Workspace, form: &NewSessionForm, name: &'static str, search: Op
 }
 
 /// How high a list that hangs can be, and the search at its top.
-const HANGS: f32 = 300.;
+const HANGS: f32 = 312.;
 const SEARCH: f32 = 36.;
 
 /// The box of what hangs from a field. What is in it scrolls, not the box.
@@ -697,7 +704,9 @@ fn where_it_runs(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Workspa
         Some(project) => cut(project.name.clone()),
         None => cut("Pick a project").text_color(theme::muted()),
     };
-    let list = hanging(ws, form, form::PROJECTS, Some(&form.project_query), nothing("No project has this name."), cx);
+    let reached = ws.new_session_reach(form) == Reach::Ready;
+    let no_project = if reached { "No project has this name.".to_string() } else { format!("The projects on {} show once it is connected.", ws.server.name()) };
+    let list = hanging(ws, form, form::PROJECTS, Some(&form.project_query), nothing(no_project), cx);
     let folder = glyph(icons::FOLDER, 14., theme::muted()).into_any_element();
     let projects = ui::list_below(field(ws, form::PROJECTS, Some(folder), value, None, cx), list.map(|list| list.w_full().into_any_element()));
 
@@ -967,6 +976,8 @@ fn agent_field(ws: &Workspace, form: &NewSessionForm, window: &mut Window, cx: &
         .child(div().flex_none().child(agent.name()))
         .when(agent.uses_accounts(), |d| match &account {
             Some(account) => d.child(more(account.display(), theme::muted())),
+            // What a server has is not known before it answers.
+            None if ws.new_session_reach(form) != Reach::Ready => d,
             None => d.child(more("no account".into(), theme::modified())),
         })
         .children(model.filter(|_| agent.uses_accounts()).map(|model| more(model, theme::muted()).flex_none().max_w(gpui::relative(0.4))));
@@ -1014,7 +1025,10 @@ fn agent_panel(ws: &Workspace, form: &NewSessionForm, window: &Window, cx: &mut 
     let (scrolled, fixed) = drawn_rows(form::AGENT, &rows, form.lit, cx);
     let (add, models): (Vec<_>, Vec<_>) = fixed.into_iter().partition(|(does, _)| matches!(does, Do::AddAccount));
     let of = |rows: Vec<(Do, AnyElement)>| rows.into_iter().map(|(_, row)| row);
-    let none = scrolled.is_empty().then(|| nothing(format!("No {} account yet.", agent.name())));
+    let none = scrolled.is_empty().then(|| match ws.new_session_reach(form) {
+        Reach::Ready => nothing(format!("No {} account yet.", agent.name())),
+        _ => nothing(format!("The accounts on {} show once it is connected.", ws.server.name())),
+    });
     let accounts = column()
         .flex_1()
         .child(title("Account"))

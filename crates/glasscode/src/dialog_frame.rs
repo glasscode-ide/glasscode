@@ -71,7 +71,9 @@ pub fn room(window: Size<Pixels>, width: Width, scale: f32, caption: Size<Pixels
     let margin = px(width.margin());
     let wide = px(width.at_100() * scale).min(window.width - margin * 2.).max(px(0.));
     let reaches = caption.width > px(0.) && (window.width + wide) / 2. > window.width - caption.width;
-    let top = if reaches { margin.max(caption.height + px(4.)) } else { margin };
+    // One that hangs starts under the title bar in every window: it has no middle to keep.
+    let under = caption.height > px(0.) && (reaches || width.hangs());
+    let top = if under { margin.max(caption.height + px(4.)) } else { margin };
     let top = if width.hangs() { top.max((window.height * HANGS_AT).min(window.height - margin - px(HANGS_WITH * scale))) } else { top };
     Room { size: size(wide, px(HEIGHT * scale).min(window.height - top - margin).max(px(0.))), top }
 }
@@ -535,6 +537,8 @@ mod tests {
         let hangs = room(size(px(1440.), px(900.)), Width::Large, 1., Size::default());
         assert_eq!((hangs.top, hangs.size.height), (px(144.), px(740.)));
         assert_eq!(room(window, Width::Large, 1., Size::default()).top, px(16.));
+        // Large text takes that room: it still starts under the title bar.
+        assert_eq!(room(size(px(1440.), px(900.)), Width::Large, 1.3, size(px(187.), px(65.))).top, px(69.));
         // A narrow one has the height of the window.
         assert_eq!(room(window, Width::Confirm, 1., size(px(144.), px(50.))), Room { size: size(px(440.), px(512.)), top: px(24.) });
     }

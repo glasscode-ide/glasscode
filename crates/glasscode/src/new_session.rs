@@ -345,6 +345,18 @@ pub fn recent_first<'a>(projects: &[&'a Project], sessions: &[Session]) -> (Vec<
     (recent, others)
 }
 
+/// How well a project's name fits what was typed, the best first: Enter takes the first row, which
+/// must not be a project that has the words only in its repository.
+pub fn name_rank(name: &str, typed: &str) -> u8 {
+    let (name, typed) = (name.to_lowercase(), typed.trim().to_lowercase());
+    match name.find(&typed) {
+        _ if name == typed => 0,
+        Some(0) => 1,
+        Some(_) => 2,
+        None => 3,
+    }
+}
+
 // ----- what went wrong, in words -----------------------------------------------------------
 
 /// What was tried when something went wrong.
@@ -1033,6 +1045,15 @@ impl Workspace {
         pull_request_in(&form.branch.read(cx).text())
     }
 
+    /// The session is for `hit`. The field for the name of a fork's branch shows the one it has if
+    /// nothing is typed there.
+    pub(crate) fn new_session_pick(&mut self, hit: PrHit, cx: &mut Context<Self>) {
+        let Some(form) = self.new_session() else { return };
+        let own = format!("pr/{}", hit.number);
+        form.fork_branch.clone().update(cx, |input, cx| input.set_placeholder(&own, cx));
+        self.with_new_session(|form| form.choice.pull_request = Some(hit));
+    }
+
     /// `#123` or a link was typed: that pull request, searched in its tab.
     fn new_session_link(&mut self, link: PrLink, window: &mut Window, cx: &mut Context<Self>) {
         let Some(form) = self.new_session() else { return };
@@ -1170,7 +1191,7 @@ impl Workspace {
                 self.new_session_home(window, cx);
             }
             Do::PullRequest(hit) => {
-                self.with_new_session(|form| form.choice.pull_request = Some(hit));
+                self.new_session_pick(hit, cx);
                 window.focus(&self.dialog.focus, cx);
             }
             Do::SearchAgain => {
@@ -1600,6 +1621,7 @@ mod tests {
         // By the newest session of each, four at most; the others by name.
         assert_eq!(names(recent), ["shop", "app", "notes", "api"]);
         assert_eq!(names(others), ["Docs", "tides", "zebra"]);
+        assert_eq!(["app", "app-shell", "web-app", "api"].map(|name| name_rank(name, " App ")), [0, 1, 2, 3]);
         let (recent, others) = recent_first(&all, &[]);
         assert_eq!((recent.len(), others.len()), (0, 7));
     }

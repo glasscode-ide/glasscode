@@ -150,6 +150,7 @@ impl Workspace {
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
+                let mut named = None;
                 this.with_new_session(|form| {
                     if form.pr_searched.as_deref() != Some(key.as_str()) {
                         return;
@@ -157,15 +158,16 @@ impl Workspace {
                     match result {
                         Ok((hits, asked)) => {
                             // A link named one: that is the pick.
-                            if let Some(hit) = form.pr_wanted.take().and_then(|number| hits.iter().find(|hit| hit.number == number)) {
-                                form.choice.pull_request = Some(hit.clone());
-                            }
+                            named = form.pr_wanted.take().and_then(|number| hits.iter().find(|hit| hit.number == number).cloned());
                             form.pr_hits = Some(hits);
                             form.pr_asked = asked;
                         }
                         Err(err) => form.pr_problem = Some(problem(Tried::Search, &format!("{err:#}"))),
                     }
                 });
+                if let Some(hit) = named {
+                    this.new_session_pick(hit, cx);
+                }
                 cx.notify();
             });
         })
