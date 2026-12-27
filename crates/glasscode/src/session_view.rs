@@ -353,8 +353,10 @@ impl Workspace {
                     .min_w(theme::sz(if on { centre_head::TAB_FRONT } else { centre_head::TAB_MIN }))
                     .max_w(theme::sz(220.))
                     // The one in front is the last to lose the end of its name; in a strip that scrolls
-                    // it keeps it, as far as there is room.
-                    .when(on, |d| d.flex_shrink(0.05))
+                    // it keeps it, as far as there is room. Neither number is under 1: once the other
+                    // tabs are at their narrowest, the one in front would take only that part of what
+                    // is too much, and the last tab would be cut.
+                    .flex_shrink(if on { 1. } else { 20. })
                     .when(on && overflow, |d| d.flex_none().max_w(theme::sz(centre_head::tab_room(centre, viewed.is_some(), true).min(220.))))
                     .h(theme::sz(30.))
                     .px(theme::sz(7.))

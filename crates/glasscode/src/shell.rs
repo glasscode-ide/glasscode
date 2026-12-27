@@ -842,10 +842,10 @@ impl Workspace {
                         .overflow_hidden()
                         .whitespace_nowrap()
                         // The branch gives way first: the start of it is enough.
-                        .child(div().flex_shrink(0.2).min_w_0().overflow_hidden().text_ellipsis().child(project))
+                        .child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().child(project))
                         .when(!worktree.is_empty(), |d| {
                             d.child(div().flex_none().text_color(theme::faint()).child("/"))
-                                .child(div().min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(worktree))
+                                .child(div().flex_shrink(5.).min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(worktree))
                         }),
                 )
             }))
