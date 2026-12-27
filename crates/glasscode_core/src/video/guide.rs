@@ -63,7 +63,7 @@ The length follows from the story. A minute of film holds 90 to 100 spoken words
 
 - **Your first message leaves the length to you:** take what the story needs, and no more. Drop no idea and no step of the example to save time, and add nothing to fill it. One film holds at most 300 seconds, about 450 words. When nothing is said twice and the story still has more, make chapters, as said above. Do not drop an idea to fit it into one film.
 - **Your first message gives a length:** the story has to fit it. Teach fewer ideas and tell each one whole, instead of all of them in a hurry. Say in your last message what had no room.
-- **The lint or the preview says that the script is too long or too short for `\"length\"`:** if you chose the length, correct it, up to 300. Past that, cut what is said twice, or make chapters. If the length was given, change the script.
+- **The lint or the preview says that the script is too long or too short for `\"length\"`:** if you chose the length, correct it, up to 300. Past that, cut what is said twice, or make chapters. If the length was given, change the script. That warning may tell you to aim for 90 to 100 words. That is right for a film of one minute, and only for that.
 ";
 
 /// The engine's own references, in the order they are read, and what is to be known before one.
