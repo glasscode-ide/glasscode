@@ -191,6 +191,12 @@ fn crumb_width(project: &str, worktree: &str) -> f32 {
     (project.chars().count() as f32 * 7.5 + branch + BAR_GAP).min(BREADCRUMB)
 }
 
+/// Whether the project's name keeps its width in the breadcrumb: it is at most the half of what
+/// the breadcrumb is sure to have.
+fn name_stays(project: &str) -> bool {
+    project.chars().count() as f32 * 7.5 <= BREADCRUMB / 2.
+}
+
 /// What the title bar takes of the window's width whatever the width: the rail and the frame
 /// beside the card, its padding (on macOS the part of the traffic lights that is not over the
 /// rail), the four buttons, the pills that show, the window buttons of Windows, and the gaps. At
@@ -848,8 +854,9 @@ impl Workspace {
                         .text_color(theme::muted())
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        // The branch gives way first: the start of it is enough.
-                        .child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().child(project))
+                        // The branch gives way first: the start of it is enough. A short name of a
+                        // project never does: "sh…" says nothing.
+                        .child(if name_stays(&project) { div().flex_none().child(project) } else { div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().child(project) })
                         .when(!worktree.is_empty(), |d| {
                             d.child(div().flex_none().text_color(theme::faint()).child("/"))
                                 // A branch is in the code font; the service of a page is a name.
@@ -1482,6 +1489,14 @@ mod tests {
         assert_eq!(small(&[long], OFFLINE), TitleFit { breadcrumb: false, jump_field: false, server_state: true }, "it says that the server is offline");
         assert_eq!(small(&[long, update], OFFLINE), TitleFit { breadcrumb: false, jump_field: false, server_state: false }, "the dot says it");
         assert!(title_fit_at(1600., 1.3, true, &[server], 0.).breadcrumb);
+    }
+
+    #[test]
+    fn a_short_project_name_is_never_cut_in_the_breadcrumb() {
+        assert!(name_stays("shop") && name_stays("glasscode"));
+        assert!(!name_stays("customer-notifications-and-billing-platform"));
+        // Beside a long branch the breadcrumb asks for all it can have, and the name has its part.
+        assert!(crumb_width("shop", &"b".repeat(80)) - 4. * 7.5 > BREADCRUMB / 2.);
     }
 
     #[test]
