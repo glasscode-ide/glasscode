@@ -745,8 +745,16 @@ impl NewSessionForm {
         self.look_for_git(ws);
     }
 
+    /// The rows are others now: the first one has the light, and is in view.
+    fn light_first(&mut self) {
+        self.lit = 0;
+        self.list_scroll.set_offset(Default::default());
+        self.tab_scroll.set_offset(Default::default());
+    }
+
     /// What was read of the project before is not this one's.
     fn forget_project(&mut self) {
+        self.light_first();
         self.fresh = None;
         self.fresh_for = None;
         self.branches = None;
@@ -1001,7 +1009,7 @@ impl Workspace {
                 }
                 let number = link.map(|link| link.number);
                 self.with_new_session(|form| {
-                    form.lit = 0;
+                    form.light_first();
                     form.pr_elsewhere = form.pr_elsewhere.take().filter(|elsewhere| Some(elsewhere.number) == number);
                     form.pr_wanted = form.pr_wanted.filter(|wanted| Some(*wanted) == number);
                 });
@@ -1013,9 +1021,7 @@ impl Workspace {
                 }
             }
             Typed::Search => self.with_new_session(|form| {
-                form.lit = 0;
-                form.list_scroll.set_offset(Default::default());
-                form.tab_scroll.set_offset(Default::default());
+                form.light_first();
             }),
             Typed::Nothing => {}
         }
@@ -1067,7 +1073,7 @@ impl Workspace {
         self.with_new_session(|form| {
             form.choice.from = From::PullRequest;
             form.choice.pull_request = None;
-            form.lit = 0;
+            form.light_first();
             form.pr_wanted = link.repo.is_some().then_some(link.number);
             form.pr_elsewhere = elsewhere.then(|| link.clone());
         });
@@ -1158,7 +1164,7 @@ impl Workspace {
                     form.choice.from = from;
                     form.choice.conversation = None;
                     form.problem = None;
-                    form.lit = 0;
+                    form.light_first();
                 });
                 self.new_session_home(window, cx);
                 self.new_session_look(cx);
@@ -1228,7 +1234,7 @@ impl Workspace {
                         From::Worktree => form.choice.worktree = None,
                     }
                     form.choice.conversation = None;
-                    form.lit = 0;
+                    form.light_first();
                 });
                 self.new_session_home(window, cx);
                 self.new_session_look(cx);
@@ -1250,7 +1256,7 @@ impl Workspace {
                 if form_is(self.new_session(), |form| form.choice.agent != agent) {
                     self.with_new_session(|form| {
                         form.choice.set_agent(agent, account);
-                        form.lit = 0;
+                        form.light_first();
                     });
                     self.clear_new_session_model(cx);
                     window.focus(&self.dialog.focus, cx);
@@ -1488,7 +1494,7 @@ impl Workspace {
             form.started = Some(what);
             form.branches_for = None;
             form.history_key = None;
-            form.lit = 0;
+            form.light_first();
         });
         branch.update(cx, |input, cx| {
             input.set_placeholder(&branch_hint(&generated), cx);

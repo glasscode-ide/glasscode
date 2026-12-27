@@ -912,13 +912,24 @@ fn picked(mark: Mark, name: String, mono: bool, note: Option<String>, state: Opt
         .when(!plain, |d| d.child(does(ui::quiet_icon("ns-unpick", icons::CLOSE, "Pick another"), Do::Unpick, cx)))
 }
 
-/// The list under the field of a tab. It has less of a low window, so that the agent stays in view.
+/// How high the list of a tab can be in a window of this height, both without the size of the text.
+/// A low window has the agent in view under it. In one lower still the dialog scrolls, and the row
+/// that the keys come to must not be under its buttons.
+fn tab_room(window: f32) -> f32 {
+    match window {
+        ..480. => 78.,
+        480. ..640. => 112.,
+        _ => 180.,
+    }
+}
+
+/// The list under the field of a tab.
 fn tab_list(ws: &Workspace, form: &NewSessionForm, name: &'static str, instead: AnyElement, window: &Window, cx: &mut Context<Workspace>) -> AnyElement {
     let rows = tab_rows(ws, form, cx);
     // While another list is open the keys are for that one.
     let lit = if ws.dialog.list().is_none() { form.lit } else { usize::MAX };
     let (scrolled, _) = drawn_rows(name, &rows, lit, cx);
-    let most = if window.viewport_size().height < theme::sz(640.) { 112. } else { 180. };
+    let most = tab_room(f32::from(window.viewport_size().height) / theme::scale());
     div()
         .flex()
         .flex_col()
@@ -1255,6 +1266,11 @@ mod tests {
         // Or at the end of the room, when that would leave much of it.
         let long: Vec<Row> = (0..3).map(|n| row(Some("Many").filter(|_| n == 2), false)).collect();
         assert_eq!(shown_height(&long, 90.), 90.);
+    }
+
+    #[test]
+    fn a_low_window_has_shorter_lists_in_the_tabs() {
+        assert_eq!([900., 900. / 1.3, 560., 560. / 1.3].map(tab_room), [180., 180., 112., 78.]);
     }
 
     #[test]
