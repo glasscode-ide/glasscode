@@ -1729,8 +1729,8 @@ impl Workspace {
         if gemini && tab.ground.as_ref().is_some_and(|ground| ground.stays_here) {
             out.push(aside(NotGemini::StaysHere.to_string(), Vec::new()));
         } else if self.film_wants_key(tab) {
-            let add = does(ui::word_link("film-add-key", "Add a key"), &tab.worktree, Act::AddKey, cx).into_any_element();
-            let keep = does(ui::word_link("film-skip-key", "Keep this voice"), &tab.worktree, Act::SkipKey, cx).tooltip(ui::tip("This computer's voice reads your films from now on. You can change it in Settings.")).into_any_element();
+            let add = does(ui::word_link("film-add-key", "Add a key").whitespace_nowrap(), &tab.worktree, Act::AddKey, cx).into_any_element();
+            let keep = does(ui::word_link("film-skip-key", "Keep this voice").whitespace_nowrap(), &tab.worktree, Act::SkipKey, cx).tooltip(ui::tip("This computer's voice reads your films from now on. You can change it in Settings.")).into_any_element();
             out.push(aside("Read by this computer's voice. Gemini sounds better.", vec![add, keep]));
         }
         if let Some((short, whole)) = tab.ground.as_ref().and_then(|ground| ground.needs.fetches_in_short().zip(ground.needs.fetches())) {

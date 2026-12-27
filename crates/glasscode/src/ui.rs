@@ -404,7 +404,6 @@ pub fn word_link(id: impl Into<ElementId>, label: impl Into<SharedString>) -> St
         div()
             .id(id)
             .flex_none()
-            .whitespace_nowrap()
             .px(theme::sz(3.))
             .rounded(theme::sz(4.))
             .border_1()
