@@ -458,8 +458,11 @@ impl Workspace {
             Outcome::NeedsYou => !self.state.notify.needs_input_off,
             _ => !self.state.notify.finished_off,
         };
+        // "Film ready" told the turn that made it.
+        let told = self.films.told.remove(id) && finish.outcome != Outcome::NeedsYou;
         if wanted
             && !watching
+            && !told
             && let Some((heading, body, needs)) = popup_of(session.agent.name(), &title, &finish, pending.by_prompt)
         {
             self.notify_session(id, session.agent, heading, body, needs, cx);

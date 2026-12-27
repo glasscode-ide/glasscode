@@ -445,7 +445,7 @@ impl Workspace {
                 addrs.push(SocketAddr::from(([127, 0, 0, 1], device_link::port())));
             }
             if addrs.is_empty() {
-                self.door.error = Some("Tailscale is not running on this Mac, so your glasses cannot reach it.".into());
+                self.door.error = Some(format!("Tailscale is not running on {}, so your glasses cannot reach it.", crate::platform::this_computer()));
             } else {
                 let stop = Arc::new(AtomicBool::new(false));
                 match listen(&addrs, loopback, info, self.door.paired.clone(), tx, stop.clone()) {
@@ -620,7 +620,7 @@ impl Workspace {
                 let Some(device) = self.door.conns.get(&conn).map(|c| c.device.clone()) else { return };
                 // A phone unpaired since it connected is refused from now on.
                 if !self.control.authority.devices.contains(&device) {
-                    self.door_reply(conn, request.id, Err("this phone is not paired with this Mac any more".into()));
+                    self.door_reply(conn, request.id, Err(format!("this phone is not paired with {} any more", crate::platform::this_computer())));
                     self.door.conns.remove(&conn);
                     cx.notify();
                     return;
@@ -642,11 +642,11 @@ impl Workspace {
                 let lines = params.get("lines").and_then(Value::as_u64).unwrap_or(40).clamp(5, 200) as usize;
                 match self.terminals.get(&session) {
                     Some(terminal) => Ok(json!({ "text": terminal.read(cx).text_tail(lines) })),
-                    None => Err(format!("no session {session} runs on this Mac")),
+                    None => Err(format!("no session {session} runs on {}", crate::platform::this_computer())),
                 }
             }
             "sessions.transcript" => return self.door_transcript(conn, id, &params, cx),
-            "sessions.attach" => Err("on this Mac, the phone watches a terminal with sessions.peek (view only)".into()),
+            "sessions.attach" => Err(format!("on {}, the phone watches a terminal with sessions.peek (view only)", crate::platform::this_computer())),
             "sessions.send" | "sessions.keys" | "sessions.answer" => {
                 let session = text_param(&params, "session_id");
                 let signed = signed_param(&params);
@@ -691,7 +691,7 @@ impl Workspace {
                 let arguments = params.get("arguments").cloned().unwrap_or_default();
                 match name.as_str() {
                     "list_sessions" | "open_place" => Ok(json!({ "text": self.manager_voice_tool(&name, &arguments, cx) })),
-                    other => Err(format!("this Mac runs only list_sessions and open_place for a phone's voice, not {other}")),
+                    other => Err(format!("{} runs only list_sessions and open_place for a phone's voice, not {other}", crate::platform::this_computer())),
                 }
             }
             "manager.conversation" => {
@@ -727,7 +727,7 @@ impl Workspace {
                 }
                 Err(err) => Err(format!("not a presence: {err}")),
             },
-            other => Err(format!("this Mac does not answer {other}")),
+            other => Err(format!("{} does not answer {other}", crate::platform::this_computer())),
         };
         self.door_reply(conn, id, result);
     }
@@ -853,7 +853,7 @@ impl Workspace {
         let after = params.get("after").and_then(Value::as_u64);
         let limit = params.get("limit").and_then(Value::as_u64).unwrap_or(200).clamp(1, 2000) as usize;
         let Some((agent, path)) = self.state.session(&session).map(|s| (s.agent, s.transcript_path.clone())) else {
-            self.door_reply(conn, id, Err(format!("no session {session} on this Mac")));
+            self.door_reply(conn, id, Err(format!("no session {session} on {}", crate::platform::this_computer())));
             return;
         };
         let task = cx.background_spawn(async move {
@@ -875,19 +875,19 @@ impl Workspace {
     fn door_voice(&mut self, conn: u64, device: String, id: u64, cx: &mut Context<Self>) {
         let settings = self.state.manager.clone();
         if !settings.enabled {
-            return self.door_reply(conn, id, Err("The manager is off. Switch it on in Settings › Manager on your Mac.".into()));
+            return self.door_reply(conn, id, Err(format!("The manager is off. Switch it on in Settings › Manager on your {}.", crate::platform::computer())));
         }
         let url = if settings.voice.local {
             match (&self.vserver.status, self.vserver.phone_url()) {
                 (crate::voice_server::Status::Running, Some(url)) => url,
-                (crate::voice_server::Status::Running, None) => return self.door_reply(conn, id, Err("The voice runs on your Mac, but Tailscale does not, so your phone cannot reach it.".into())),
+                (crate::voice_server::Status::Running, None) => return self.door_reply(conn, id, Err(format!("The voice runs on your {}, but Tailscale does not, so your phone cannot reach it.", crate::platform::computer()))),
                 (crate::voice_server::Status::Failed(why), _) => return self.door_reply(conn, id, Err(why.clone())),
-                _ => return self.door_reply(conn, id, Err("The voice on your Mac is not running yet.".into())),
+                _ => return self.door_reply(conn, id, Err(format!("The voice on your {} is not running yet.", crate::platform::computer()))),
             }
         } else {
             let url = settings.voice.livekit_url.trim().to_string();
             if url.is_empty() {
-                return self.door_reply(conn, id, Err("Voice is not set up: switch on Settings › Manager › Voice › On this Mac.".into()));
+                return self.door_reply(conn, id, Err(format!("Voice is not set up: switch on Settings › Manager › Voice › On {}.", crate::platform::this_computer())));
             }
             url
         };
@@ -897,7 +897,7 @@ impl Workspace {
         let (name, talker) = (settings.name.clone(), !settings.voice.talker.trim().is_empty() && settings.voice.local);
         // The Keychain may take a moment: not on the main thread.
         let task = cx.background_spawn(async move {
-            let (key, secret) = glasscode_core::manager::voice::keys().ok_or_else(|| "The voice's key is missing on your Mac.".to_string())?;
+            let (key, secret) = glasscode_core::manager::voice::keys().ok_or_else(|| format!("The voice's key is missing on your {}.", crate::platform::computer()))?;
             glasscode_core::manager::voice::token(&key, &secret, &identity, &room, 60 * 60).map(|token| json!({ "url": url, "token": token, "room": room, "identity": identity, "name": name, "talker": talker })).map_err(|e| format!("Could not make a voice pass: {e:#}"))
         });
         cx.spawn(async move |this, cx| {
@@ -936,7 +936,7 @@ impl Workspace {
             return self.door_reply(conn, id, Err("There is nothing to ask.".into()));
         }
         if !self.state.manager.enabled {
-            return self.door_reply(conn, id, Err("The manager is off. Switch it on in Settings › Manager on your Mac.".into()));
+            return self.door_reply(conn, id, Err(format!("The manager is off. Switch it on in Settings › Manager on your {}.", crate::platform::computer())));
         }
         if self.server.config.is_some() && !self.home_here() {
             return self.door_reply(conn, id, Ok(json!({ "elsewhere": "server", "home": self.door_home() })));

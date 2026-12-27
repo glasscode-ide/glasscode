@@ -247,6 +247,15 @@ pub fn unreadable_question(screen: &str) -> bool {
     yes_no || has_live_menu(screen)
 }
 
+/// Codex waits for a key on a question of its own: one [`parse`] reads, or a menu over the line of
+/// keys that Codex 0.172 ends its questions with ("enter continue · esc back"), which `parse` does
+/// not know. A message that starts with "1." stands under the same `›`, but never over that line.
+pub fn codex_asks(screen: &str) -> bool {
+    let keys = |line: &str| line.starts_with("enter ") && line.contains(" · esc ");
+    let mut below = screen.lines().rev().map(strip_frame).filter(|line| !line.is_empty());
+    parse(screen).is_some() || (below.next().is_some_and(keys) && below.take(12).any(|line| matches!(option_line(line), Some((true, _, _)))))
+}
+
 /// Why keys from a caller other than the person may not go into a session showing `screen`
 /// (ops-5): on a question there, only Esc goes. One Glasscode reads is answered by its prompt id
 /// (`session answer`), so keys alone never pick an option that allows something for good; one it
@@ -365,6 +374,22 @@ mod tests {
         // A numbered list in the agent's own reply is no question.
         let reply = "Steps:\n1. Build\n2. Test\n";
         assert_eq!(keys_refused(reply, &["down"]), None);
+    }
+
+    /// Codex 0.172 asks before it starts, and its line of keys is not the one `parse` knows.
+    #[test]
+    fn codex_asks_before_it_starts() {
+        let trust = "  Folder access\n  C:\\repos\\tides\n\n  Trust this folder? Codex can read, edit, and run files here,\n  subject to your permission settings.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back\n\n";
+        let hooks = "  Hooks need review\n  16 hooks are new or changed.\n\n  1. Review hooks\n  2. Trust all and continue\n› 3. Continue without trusting (hooks won't run)\n\n  enter confirm · esc skip\n";
+        for screen in [trust, hooks] {
+            assert!(parse(screen).is_none() && codex_asks(screen), "{screen}");
+        }
+        // At work, with a message that is a list above its box.
+        let works = "› 1. Fix the test\n  2. Run it\n\n• Working (3s · esc to interrupt)\n\n› Ask Codex to do anything\n\n  ← for agents · ? for shortcuts\n";
+        let typed = "› 1. Fix the test\n\n  gpt · ~/repos/tides\n  ← for agents · ? for shortcuts\n";
+        for screen in [works, typed, ""] {
+            assert!(!codex_asks(screen), "{screen}");
+        }
     }
 
     const CLAUDE: &str = "\

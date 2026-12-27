@@ -218,7 +218,7 @@ fn plain(word: &str) -> bool {
     !word.is_empty() && !word.starts_with('.') && word.len() <= 200 && word.chars().all(|c| c.is_ascii_alphanumeric() || "._-+".contains(c))
 }
 
-fn agent() -> ureq::Agent {
+pub(crate) fn agent() -> ureq::Agent {
     let seconds = std::time::Duration::from_secs;
     ureq::AgentBuilder::new().timeout_connect(seconds(15)).timeout_read(seconds(60)).user_agent(concat!("glasscode/", env!("CARGO_PKG_VERSION"))).build()
 }
@@ -632,7 +632,7 @@ pub mod windows_app {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -678,7 +678,7 @@ mod tests {
 
     /// A web server on this computer that serves the files of `folder`, as GitHub serves the files
     /// of a release; gives its URL. It answers until the test process ends.
-    fn serve(folder: &Path) -> String {
+    pub(crate) fn serve(folder: &Path) -> String {
         use std::io::Write as _;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());

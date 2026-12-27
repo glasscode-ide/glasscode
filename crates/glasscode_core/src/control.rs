@@ -200,7 +200,7 @@ pub struct Args {
 /// pull request in `session new`; `ticket list --review` works because nothing follows it.
 pub const SWITCHES: &[&str] = &[
     "all", "open", "force", "delete-branch", "keep-branch", "dry-run", "merged", "no-session", "new-tab", "on-server", "to-server", "to-mac", "to-pc", "urgent", "not-urgent", "done", "needs-you",
-    "server", "help", "plain", "quiet", "here", "yes",
+    "server", "help", "plain", "quiet", "here", "yes", "draft", "folder", "detach", "storyboard-first",
 ];
 
 /// `--name` alone, not a value: an option's name (lower case, digits, dashes).

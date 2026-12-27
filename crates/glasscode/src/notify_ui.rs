@@ -1,15 +1,17 @@
 //! Telling the person a session is done or needs them, the way Zed does: a small window at
-//! the top right of the screen (the bottom right on Windows; it takes no focus and stays above
-//! other apps), with Open and Dismiss, and a short sound. Only when they are not looking at
-//! that session already. It goes by itself after a while, or when the session is opened.
+//! the top right of the screen (the bottom right on Windows, of the screen Glasscode's window is on;
+//! it takes no focus and stays above other apps), with Open and Dismiss, and a short sound. Only
+//! when they are not looking at that session already. It goes by itself after a while, or when the
+//! session is opened.
 //!
 //! The card is one calm surface (the owner, 2026-11-21): the agent's mark, what happened with
 //! its state as a small dot, the session's title on up to two lines, and the actions as a row of
-//! quiet words under it, with Dismiss as a cross in the corner. A request keeps Allow or Review
+//! quiet words under it, with Dismiss as a cross in the corner. A request keeps Approve or Review
 //! and Deny, and has no cross: it is answered, not put away.
 //!
-//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|all` shows
-//! made-up ones at launch, past the delivery rules and with no sound, to look at the card.
+//! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|long|all`
+//! shows made-up ones at launch, past the delivery rules and with no sound, to look at the card;
+//! `toast` keeps a very long message at the foot of the window.
 //!
 //! In a Manager v2 home every notice goes through `glasscode_core::delivery` first (M42): by
 //! matter, the same words are never said twice, new evidence on a matter just told updates its
@@ -17,11 +19,14 @@
 //! but urgent ones for one digest, and opening or dismissing one acknowledges it. What is not a
 //! popup is a line in the journal (Today's Activity).
 
+use std::cell::Cell;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Bounds, ClickEvent, Context, DisplayId, Entity, FontWeight, IntoElement, Pixels, Render, SharedString,
-    WeakEntity, Window, WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
+    AnyElement, AnyWindowHandle, App, AppContext as _, AvailableSpace, Bounds, ClickEvent, Context, DisplayId, Div, Element, ElementId, Entity, FontWeight,
+    GlobalElementId, InspectorElementId, IntoElement, LayoutId, Pixels, Point, Position, Render, SharedString, Size, Style, WeakEntity, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowKind, WindowOptions, div, point, prelude::*, px, size,
 };
 use glasscode_core::model::AgentKind;
 use glasscode_core::sys::Sound;
@@ -48,6 +53,24 @@ const MARGIN: f32 = 20. - INSET;
 const GAP: f32 = if cfg!(windows) { 12. } else { 0. };
 const SHOWN_FOR: Duration = Duration::from_secs(45);
 const MAX_SHOWN: usize = 4;
+/// More characters than a card or a message shows, and few enough that a very long text costs
+/// nothing to lay out.
+const WORDS_MAX: usize = 300;
+/// The message at the foot of the window, at 100 %: how wide it may be, how narrow it may get
+/// beside a panel before it goes over it, and its room to the window's edge.
+const TOAST_WIDTH: f32 = 420.;
+const TOAST_LEAST: f32 = 240.;
+const TOAST_EDGE: f32 = 16.;
+/// The lines it shows at most: enough for what went wrong and why.
+const TOAST_LINES: usize = 4;
+/// Over a dialog: the most room from the window's edge to the message, at 100 %, and the least there
+/// and between it and the dialog's box, at any scale.
+const TOAST_OFF: f32 = 12.;
+const TOAST_NEAR: f32 = 4.;
+/// The height of a message on one line, where a dialog has the height of the window, and the most it is
+/// wide, at 100 %.
+const TOAST_LINE: f32 = 26.;
+const TOAST_LINE_WIDTH: f32 = 640.;
 
 thread_local! {
     /// v2: the matters told, on the main thread (M42), as the last run left them
@@ -113,17 +136,29 @@ pub(crate) fn still_waiting(now_ms: u64) -> Vec<(String, u64)> {
     DELIVERY.with(|d| d.borrow().waiting(now_ms).into_iter().map(|(m, age)| (m.title.clone(), age)).collect())
 }
 
+/// What a notification is about, and so where its Open leads.
+#[derive(Clone)]
+enum About {
+    /// The session its id names.
+    Session,
+    /// A ticket or a review request: on the Board.
+    Ticket(crate::tickets_ui::Key),
+    /// From the manager about no session: its page. Its initials, for the icon.
+    Manager(SharedString),
+    /// A film that is ready, by its id: Play plays it. `on_screen`: the window shows it already.
+    Film { id: String, on_screen: bool },
+    /// A storyboard that waits for the person, by its film session: Open shows it in the tab.
+    Storyboard { session: String, on_screen: bool },
+}
+
 pub struct Popup {
     session_id: String,
-    /// A ticket or a review request (Open goes to Tickets); else a session.
-    ticket: Option<crate::tickets_ui::Key>,
-    /// From the manager about no session (Open goes to its page): its initials, for the icon.
-    manager: Option<SharedString>,
+    about: About,
     agent: AgentKind,
     title: SharedString,
     body: SharedString,
     needs_you: bool,
-    /// An agent's request waiting for the person: Allow and Deny instead of Open.
+    /// An agent's request waiting for the person: Approve and Deny instead of Open.
     approval: Option<u64>,
     /// The request leaves the Mac or removes something: Review (on its card, with the full
     /// payload) instead of Allow (M21.2).
@@ -137,20 +172,46 @@ pub struct Popup {
     /// Not shown yet: it fades in. One that only moves up a place (Windows opens it again in a
     /// new window) is there at once.
     fresh: bool,
+    /// The picture of the film it is about, once it is read.
+    picture: Option<std::sync::Arc<gpui::RenderImage>>,
 }
 
 impl Popup {
+    /// Read the picture of the film it is about, in the background.
+    fn look(&mut self, cx: &mut Context<Self>) {
+        let About::Film { id, .. } = &self.about else { return };
+        let id = id.clone();
+        // Twice as large as it shows, so that it is sharp on a dense screen and its lines stay whole.
+        let read = cx.background_spawn(async move { crate::films_view::read_picture(&id, 240) });
+        cx.spawn(async move |this, cx| {
+            let picture = read.await.map(|(_, picture)| picture);
+            let _ = this.update(cx, |popup, cx| {
+                popup.picture = picture;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn open_session(&mut self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let (workspace, id, ticket, to_manager) = (self.workspace.clone(), self.session_id.clone(), self.ticket.clone(), self.manager.is_some());
+        let (workspace, id, about) = (self.workspace.clone(), self.session_id.clone(), self.about.clone());
         acknowledge(&id);
-        cx.activate(true);
+        // A film plays in the system's player: Glasscode's window does not come in front of it.
+        let comes = !matches!(about, About::Film { .. });
+        if comes {
+            cx.activate(true);
+        }
         if let Some(main) = self.main {
             let _ = main.update(cx, |_, main_window, cx| {
-                main_window.activate_window();
-                let _ = workspace.update(cx, |ws, cx| match ticket {
-                    _ if to_manager => ws.show_manager(main_window, cx),
-                    Some(key) => ws.open_ticket(key, cx),
-                    None => ws.open_session(&id, main_window, cx),
+                if comes {
+                    main_window.activate_window();
+                }
+                let _ = workspace.update(cx, |ws, cx| match about {
+                    About::Manager(_) => ws.show_manager(main_window, cx),
+                    About::Ticket(key) => ws.open_ticket(key, cx),
+                    About::Film { id, .. } => ws.film_play(&id, main_window, cx),
+                    About::Storyboard { session, .. } => ws.film_tab_of(&session, main_window, cx),
+                    About::Session => ws.open_session(&id, main_window, cx),
                 });
             });
         }
@@ -181,13 +242,13 @@ impl Popup {
     }
 }
 
-/// The action the notification is for ("Open", "Allow", "Review"): the strongest word of the
+/// The action the notification is for ("Open", "Approve", "Review"): the strongest word of the
 /// row, on a faint tint, not a filled block.
 fn main_action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     action_base(id, label).bg(theme::selected()).text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(theme::border_strong()))
 }
 
-/// Another action of the row ("Snooze 1 h", "Deny"): a quiet word.
+/// Another action of the row ("Snooze for 1 hour", "Deny"): a quiet word.
 fn action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     action_base(id, label).text_color(theme::text_soft()).font_weight(FontWeight::MEDIUM).hover(|s| s.bg(theme::hover()).text_color(theme::text_strong()))
 }
@@ -202,13 +263,19 @@ impl Render for Popup {
         // forms grow with the `sz` sizes and the window (`popup_bounds`).
         window.set_rem_size(theme::rem_size());
         let state = if self.needs_you { crate::sidebar::attention() } else { theme::added() };
-        let mark = if let Some(initials) = self.manager.clone() {
-            div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials)
-        } else if self.ticket.is_some() {
-            div().size(theme::sz(28.)).flex_none().rounded(theme::sz(8.)).flex().items_center().justify_center().bg(theme::selected()).child(crate::icons::icon(crate::icons::TICKETS, theme::sz(15.), theme::sz(15.), theme::text_soft()))
-        } else {
-            crate::sidebar::agent_icon(self.agent, 28., true)
+        let square = |glyph| div().size(theme::sz(28.)).flex_none().rounded(theme::sz(8.)).flex().items_center().justify_center().bg(theme::selected()).child(crate::icons::icon(glyph, theme::sz(15.), theme::sz(15.), theme::text_soft()));
+        let mark = match &self.about {
+            About::Manager(initials) => div().size(theme::sz(28.)).flex_none().rounded_full().flex().items_center().justify_center().bg(crate::scenes_ui::gold_bg()).text_color(crate::scenes_ui::gold()).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).child(initials.clone()),
+            About::Ticket(_) => square(crate::icons::TICKETS),
+            About::Film { .. } => div().flex_none().w(theme::sz(112.)).child(match &self.picture {
+                Some(picture) => ui::picture_box(Some(picture.clone()), gpui::ObjectFit::Cover, 6.),
+                None => ui::picture_blank(6.),
+            }),
+            About::Storyboard { .. } => square(crate::icons::FILM),
+            About::Session => crate::sidebar::agent_icon(self.agent, 28., true),
         };
+        // A film plays right away: the other notifications lead somewhere.
+        let main = if matches!(self.about, About::Film { .. }) { "Play" } else { "Open" };
         let actions = div()
             .flex()
             .items_center()
@@ -216,24 +283,25 @@ impl Render for Popup {
             // The first action's words stand in line with the text over it.
             .ml(theme::sz(-10.))
             .when(self.approval.is_none(), |d| {
-                let d = d.child(main_action("popup-open", "Open").ml(theme::sz(10.)).on_click(cx.listener(Self::open_session)));
+                let d = d.child(main_action("popup-open", main).ml(theme::sz(10.)).on_click(cx.listener(Self::open_session)));
                 if !self.snooze {
                     return d;
                 }
                 // v2: what it stands for waits an hour as Inbox lines (M42).
-                d.child(action("popup-snooze", "Snooze 1 h").on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+                d.child(action("popup-snooze", "Snooze for 1 hour").on_click(cx.listener(|this, _: &ClickEvent, window, _| {
                     snooze(&this.session_id);
                     window.remove_window();
                 })))
             })
             .when(self.approval.is_some() && !self.review, |d| {
-                d.child(main_action("popup-allow", "Allow").ml(theme::sz(10.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(true, window, cx))))
+                d.child(main_action("popup-allow", "Approve").ml(theme::sz(10.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(true, window, cx))))
                     .child(action("popup-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(false, window, cx))))
             })
             .when(self.approval.is_some() && self.review, |d| {
                 d.child(main_action("popup-review", "Review").ml(theme::sz(10.)).on_click(cx.listener(Self::review)))
                     .child(action("popup-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(false, window, cx))))
             });
+        let asks = self.approval.is_some();
         let card = div()
             .size_full()
             .flex()
@@ -266,26 +334,30 @@ impl Render for Popup {
                     .child(div().flex_1())
                     .child(actions),
             )
-            .when(self.approval.is_none(), |d| {
-                d.child(
-                    div()
-                        .id("popup-dismiss")
-                        .flex()
-                        .flex_none()
-                        .items_center()
-                        .justify_center()
-                        .size(theme::sz(22.))
-                        .mt(theme::sz(-2.))
-                        .rounded(theme::sz(6.))
-                        .cursor_pointer()
-                        .hover(|s| s.bg(theme::hover()))
-                        .child(crate::icons::icon(crate::icons::CLOSE, theme::sz(11.), theme::sz(11.), theme::muted()))
-                        .on_click(cx.listener(|this, _: &ClickEvent, window, _| {
+            // Each has it. A request that is closed is not answered: it still waits in Inbox.
+            .child(
+                div()
+                    .id("popup-dismiss")
+                    .role(gpui::Role::Button)
+                    .aria_label(if asks { "Close. The request waits in Inbox." } else { "Close" })
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .size(theme::sz(22.))
+                    .mt(theme::sz(-2.))
+                    .rounded(theme::sz(6.))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(theme::hover()))
+                    .active(|s| s.bg(theme::selected()))
+                    .child(crate::icons::icon(crate::icons::CLOSE, theme::sz(11.), theme::sz(11.), theme::muted()))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, _| {
+                        if !asks {
                             acknowledge(&this.session_id);
-                            window.remove_window();
-                        })),
-                )
-            });
+                        }
+                        window.remove_window();
+                    })),
+            );
         // It comes in once, when it first shows (`motion`: short and once).
         let card = if self.fresh { crate::motion::fade_in("popup", card).into_any_element() } else { card.into_any_element() };
         div().size_full().p(theme::sz(INSET)).font_family(theme::UI_FONT).child(card)
@@ -295,26 +367,26 @@ impl Render for Popup {
 impl Workspace {
     /// Show a notification for a session (and play the sound, unless switched off).
     pub fn notify_session(&mut self, session_id: &str, agent: AgentKind, title: String, body: String, needs_you: bool, cx: &mut Context<Self>) {
-        self.notify(session_id, None, agent, title, body, needs_you, None, None, false, cx);
+        self.notify(session_id, About::Session, agent, title, body, needs_you, None, false, cx);
     }
 
     /// The manager has something for the person that is about no session: Open goes to its page.
     pub fn notify_manager(&mut self, title: String, body: String, cx: &mut Context<Self>) {
         let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-        self.notify("manager", None, agent, title, body, true, None, Some(initials.into()), false, cx);
+        self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, false, cx);
     }
 
     /// An urgent message from a teammate the person allows to alarm them (v1's inbox rule): in a
     /// v2 home it passes quiet hours and the caps (M42).
     pub fn notify_manager_urgent(&mut self, title: String, body: String, cx: &mut Context<Self>) {
         let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-        self.notify("manager", None, agent, title, body, true, None, Some(initials.into()), true, cx);
+        self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, true, cx);
     }
 
-    /// An agent asks to do something: Allow and Deny right in the notification; for what leaves the
+    /// An agent asks to do something: Approve and Deny right in the notification; for what leaves the
     /// Mac or removes something (`review`), Review, which opens its card.
     pub fn notify_approval(&mut self, id: u64, agent: AgentKind, title: String, body: String, review: bool, cx: &mut Context<Self>) {
-        self.notify(&format!("approval:{id}"), None, agent, title, body, true, Some((id, review)), None, false, cx);
+        self.notify(&format!("approval:{id}"), About::Session, agent, title, body, true, Some((id, review)), false, cx);
     }
 
     /// A ticket assigned to the person, or a pull request that asks for their review.
@@ -323,15 +395,29 @@ impl Workspace {
             crate::tickets_ui::Key::Ticket(id) => format!("ticket:{id}"),
             crate::tickets_ui::Key::Pr(repo, n) => format!("pr:{repo}#{n}"),
         };
-        self.notify(&id, Some(key), AgentKind::Claude, title, body, true, None, None, false, cx);
+        self.notify(&id, About::Ticket(key), AgentKind::Claude, title, body, true, None, false, cx);
     }
 
+    /// A film is ready: Play plays it. Whether it was told in a notification: when not (the person
+    /// looks at it, the quiet hours), the window says it in its own way.
+    pub(crate) fn notify_film(&mut self, id: &str, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
+        self.notify(&format!("film:{id}"), About::Film { id: id.into(), on_screen }, AgentKind::Claude, "Film ready".into(), title.into(), false, None, false, cx)
+    }
+
+    /// A storyboard waits for the person: Open shows it. `number` is the render that waits: the next
+    /// storyboard of the same session is told of again.
+    pub(crate) fn notify_storyboard(&mut self, session: &str, number: u64, title: &str, on_screen: bool, cx: &mut Context<Self>) -> bool {
+        let about = About::Storyboard { session: session.into(), on_screen };
+        self.notify(&format!("storyboard:{session}:{number}"), about, AgentKind::Claude, "Storyboard ready".into(), format!("{title}. Look at it before it is recorded."), false, None, false, cx)
+    }
+
+    /// Whether it is on the screen, or soon will be.
     #[allow(clippy::too_many_arguments)]
-    fn notify(&mut self, session_id: &str, ticket: Option<crate::tickets_ui::Key>, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, manager: Option<SharedString>, urgent: bool, cx: &mut Context<Self>) {
+    fn notify(&mut self, session_id: &str, about: About, agent: AgentKind, title: String, body: String, needs_you: bool, approval: Option<(u64, bool)>, urgent: bool, cx: &mut Context<Self>) -> bool {
         // A test copy (debug, in the background) never puts windows on the person's screen.
         if cfg!(debug_assertions) && std::env::var_os("GLASSCODE_DEBUG_BACKGROUND").is_some() {
             log::warn!("notification (not shown in a test copy): {title} · {body}");
-            return;
+            return false;
         }
         // v2 (M42): the matter decides whether it is a popup at all, and with a sound.
         let sound;
@@ -344,7 +430,11 @@ impl Workspace {
             } else {
                 Severity::Notice
             };
-            let watching = self.window_active && self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id);
+            let on_screen = match &about {
+                About::Film { on_screen, .. } | About::Storyboard { on_screen, .. } => *on_screen,
+                _ => self.center == crate::center::Center::Session && self.state.active_session.as_deref() == Some(session_id),
+            };
+            let watching = self.window_active && on_screen;
             self.popups.retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
             let shown = self.popups.iter().any(|(id, _)| id == session_id);
             let presence = Presence { window_active: self.window_active, watching, shown };
@@ -353,7 +443,7 @@ impl Workspace {
             let minute = glasscode_core::clock::local_minutes(now).map_or(12 * 60, glasscode_core::clock::minute_of_day);
             let kind = if approval.is_some() {
                 "approval".to_string()
-            } else if manager.is_some() {
+            } else if matches!(about, About::Manager(_)) {
                 // Each manager notice by its subject (its title).
                 format!("manager:{title}")
             } else if needs_you {
@@ -373,17 +463,16 @@ impl Workspace {
                     };
                     let session = self.state.session(session_id).map(|s| s.id.clone());
                     glasscode_core::journal::append(glasscode_core::journal::decision("notify", outcome, &format!("{title}: {body}"), serde_json::json!({ "matter": session_id, "decision": format!("{other:?}") }), None).session(session.as_deref()));
-                    return;
+                    return false;
                 }
             }
         }
         let popup = Popup {
             session_id: session_id.to_string(),
-            ticket,
-            manager,
+            about,
             agent,
-            title: title.into(),
-            body: body.into(),
+            title: one_line(&title).into(),
+            body: one_line(&body).into(),
             needs_you,
             approval: approval.map(|(id, _)| id),
             review: approval.is_some_and(|(_, review)| review),
@@ -392,11 +481,13 @@ impl Workspace {
             until: Instant::now() + SHOWN_FOR,
             snooze: true,
             fresh: true,
+            picture: None,
         };
         self.show_popup(popup, cx);
         if sound {
             glasscode_core::sys::play_sound(if needs_you { Sound::NeedsYou } else { Sound::Done });
         }
+        true
     }
 
     /// Show a notification. One goes on the screen at a time: a second one in the same moment
@@ -428,9 +519,15 @@ impl Workspace {
         self.popup_shown = Some(std::time::Instant::now());
         let session_id = popup.session_id.clone();
         let session_id = session_id.as_str();
+        // On Windows it goes on the screen Glasscode's window is on. On the Mac it stays on the
+        // main screen: a place on another one was not tried there.
+        let here = self.main_display.filter(|_| cfg!(windows)).and_then(|id| cx.find_display(id));
+        let Some(display) = here.or_else(|| cx.primary_display()) else { return };
+        // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
+        let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         // Forget the ones already gone; keep at most a few on screen.
         self.popups.retain(|(_, handle)| handle.update(cx, |_, _, _| ()).is_ok());
-        while self.popups.len() >= MAX_SHOWN {
+        while self.popups.len() >= places(area, theme::scale()) {
             let (_, oldest) = self.popups.remove(0);
             let _ = oldest.update(cx, |_, window, _| window.remove_window());
         }
@@ -441,10 +538,8 @@ impl Workspace {
         }
         self.popups.retain(|(id, _)| id != session_id);
 
-        let Some(display) = cx.primary_display() else { return };
-        // Windows leaves out the taskbar (the work area); the Mac counts from the top of the screen.
-        let area = if cfg!(windows) { display.visible_bounds() } else { display.bounds() };
         let view = cx.new(|_| popup);
+        view.update(cx, |popup, cx| popup.look(cx));
         let place = if cfg!(windows) {
             // The newest goes in the corner and the others move up a place, as Windows' own
             // notifications do. A window cannot move, so each one opens again a place higher,
@@ -480,24 +575,30 @@ impl Workspace {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let Some(wanted) = WANTED.get_or_init(|| std::env::var("GLASSCODE_DEBUG_NOTIFY").ok()) else { return };
         let long = "Add a local prod replica on kind, with the seed data and a script that tears it down again";
-        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, bool, bool); 6] = [
-            ("done", AgentKind::Claude, "Claude finished", long, false, None, false, false),
-            ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, false, false),
-            ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), false, false),
-            ("review", AgentKind::Claude, "Claude asks to push", "git push origin sam/replica: it leaves this computer, so look at it first. The branch has 14 commits that touch the seed data, the teardown script and the workflow that builds the replica on each pull request, and two of them rewrite history", true, Some((2, true)), false, false),
-            ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, true, false),
-            ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, false, true),
+        // Far more than any card holds, with a piece that has no place to break.
+        let huge = format!("{long}. C:\\Users\\sam\\code\\{}. {}", "acme".repeat(200), format!("{long}. ").repeat(40));
+        if wanted.split(',').any(|w| w == "toast") {
+            self.show_toast(huge.clone(), cx);
+        }
+        let samples: [(&str, AgentKind, &str, &str, bool, Option<(u64, bool)>, About); 8] = [
+            ("done", AgentKind::Claude, "Claude finished", long, false, None, About::Session),
+            ("needs", AgentKind::Codex, "Codex needs you", "Rename the export of acme/app", true, None, About::Session),
+            ("approval", AgentKind::Claude, "Claude asks to run a command", "C:\\Users\\sam\\code\\acme\\app\\target\\debug\\deps\\app_integration_tests-0123456789abcdef0123456789abcdef.exe --all-features", true, Some((1, false)), About::Session),
+            ("review", AgentKind::Claude, "Claude asks to push", "git push origin sam/replica: it leaves this computer, so look at it first. The branch has 14 commits that touch the seed data, the teardown script and the workflow that builds the replica on each pull request, and two of them rewrite history", true, Some((2, true)), About::Session),
+            ("manager", AgentKind::Claude, "Two sessions wait for you", "Sam Example asked about the replica; the lint fix is ready to merge", true, None, About::Manager("SE".into())),
+            ("ticket", AgentKind::Claude, "#42 asks for your review", "Show each check in a tab of its own", true, None, About::Ticket(crate::tickets_ui::Key::Pr("acme/app".into(), 42))),
+            ("film", AgentKind::Claude, "Film ready", "The cache that lied", false, None, About::Film { id: "the-cache-that-lied".into(), on_screen: false }),
+            ("long", AgentKind::Claude, &huge, &huge, true, None, About::Session),
         ];
         let mut wanted = samples.into_iter().filter(|sample| wanted == "all" || wanted.split(',').any(|w| w == sample.0));
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        if let Some((name, agent, title, body, needs_you, approval, manager, ticket)) = wanted.nth(next) {
+        if let Some((name, agent, title, body, needs_you, approval, about)) = wanted.nth(next) {
             let popup = Popup {
                 session_id: format!("debug-{name}"),
-                ticket: ticket.then(|| crate::tickets_ui::Key::Pr("acme/app".into(), 42)),
-                manager: manager.then(|| SharedString::from("SE")),
+                about,
                 agent,
-                title: title.into(),
-                body: body.into(),
+                title: one_line(title).into(),
+                body: one_line(body).into(),
                 needs_you,
                 approval: approval.map(|(id, _)| id),
                 review: approval.is_some_and(|(_, review)| review),
@@ -506,6 +607,7 @@ impl Workspace {
                 until: Instant::now() + SHOWN_FOR,
                 snooze: true,
                 fresh: true,
+                picture: None,
             };
             self.show_popup(popup, cx);
         }
@@ -523,7 +625,7 @@ impl Workspace {
         keep_delivery();
         if let Some(digest) = delivery_mut(|d| d.digest(&rules, now, minute)) {
             let (initials, agent) = (self.state.manager.initials(), self.state.manager.brain);
-            self.notify(&digest.matter, None, agent, digest.title, digest.body, false, None, Some(initials.into()), false, cx);
+            self.notify(&digest.matter, About::Manager(initials.into()), agent, digest.title, digest.body, false, None, false, cx);
         }
     }
 
@@ -538,6 +640,9 @@ impl Workspace {
     }
 }
 
+/// From the top of the Mac's screen to the first window: its menu bar, and a little.
+const MENU_BAR: f32 = 42. - INSET;
+
 /// Where the notification in `place` (0 is the first) goes on a screen whose area is `area`. On
 /// the Mac they hang from the top right, below the menu bar, the first place at the top. On
 /// Windows they stand at the bottom right, above the taskbar, where Windows shows its own; the
@@ -548,15 +653,186 @@ impl Workspace {
 /// The card follows the interface's `scale`, as what it holds does (at 130 % its buttons reached
 /// past a card of the 100 % size); the room to the screen's edge and the menu bar belong to the
 /// system and stay as they are.
-/// From the top of the Mac's screen to the first window: its menu bar, and a little.
-const MENU_BAR: f32 = 42. - INSET;
-
+///
+/// It never leaves the area: on a screen smaller than the card it is as large as the screen, and a
+/// place there is no room for (`places`) is the last one.
 fn popup_bounds(area: Bounds<Pixels>, place: usize, scale: f32) -> Bounds<Pixels> {
-    let (width, height) = (WIDTH * scale, HEIGHT * scale);
-    let x = area.origin.x + area.size.width - px(width + MARGIN);
-    let step = px(place as f32 * (height + GAP * scale));
-    let y = if cfg!(windows) { area.origin.y + area.size.height - px(height + MARGIN) - step } else { area.origin.y + px(MENU_BAR) + step };
-    Bounds { origin: point(x, y), size: size(px(width), px(height)) }
+    let size = size(px(WIDTH * scale), px(HEIGHT * scale)).min(&area.size);
+    let step = (size.height + px(GAP * scale)) * place as f32;
+    let y = if cfg!(windows) { area.bottom() - size.height - px(MARGIN) - step } else { area.top() + px(MENU_BAR) + step };
+    let last = point(area.right() - size.width, area.bottom() - size.height);
+    Bounds { origin: point(last.x - px(MARGIN), y).min(&last).max(&area.origin), size }
+}
+
+/// How many notifications have room over each other in `area`, up to `MAX_SHOWN`.
+fn places(area: Bounds<Pixels>, scale: f32) -> usize {
+    let room = f32::from(area.size.height) - MARGIN - if cfg!(windows) { MARGIN } else { MENU_BAR };
+    let gap = GAP * scale;
+    (((room + gap) / (HEIGHT * scale + gap)) as usize).clamp(1, MAX_SHOWN)
+}
+
+/// The start of a text, at most `WORDS_MAX` characters, with "…" where it was cut. Only that much
+/// of it is read.
+pub(crate) fn cut_short(text: &str) -> String {
+    let text = text.trim_start();
+    match text.char_indices().nth(WORDS_MAX) {
+        Some((end, _)) => format!("{}…", text[..end].trim_end()),
+        None => text.trim_end().to_string(),
+    }
+}
+
+/// The same on one line: a card has no room for a text's own lines.
+fn one_line(text: &str) -> String {
+    cut_short(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Where the message at the foot of a window `window` wide goes: from its right edge, and how wide
+/// it may be. `beside` is what stands at that edge (a panel; 0 for none). It goes beside it, or over
+/// it when too little would be left, and never past the window's border.
+pub(crate) fn toast_place(window: Pixels, beside: Pixels, scale: f32) -> (Pixels, Pixels) {
+    let (edge, most) = (px(TOAST_EDGE * scale), px(TOAST_WIDTH * scale));
+    let left = window - beside - edge * 2.;
+    if beside > px(0.) && left >= px(TOAST_LEAST * scale) { (beside + edge, left.min(most)) } else { (edge, (window - edge * 2.).min(most)) }
+}
+
+/// The message in its box at the foot of the window: as wide as its words, on `TOAST_LINES` lines at most.
+pub(crate) fn toast_box(message: impl Into<SharedString>) -> Div {
+    toast_on(message, TOAST_LINES)
+}
+
+fn toast_on(message: impl Into<SharedString>, lines: usize) -> Div {
+    div()
+        .px_4()
+        .py_3()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme::border_strong())
+        .bg(theme::selected())
+        .text_color(theme::text())
+        .shadow_lg()
+        .child(div().overflow_hidden().text_ellipsis().line_clamp(lines).child(message.into()))
+}
+
+/// The left edge of what is `wide` and at the height `y` of a window: in the middle, and beside the
+/// window's own buttons (`caption`, the corner they take) where it would reach under them.
+fn toast_left(wide: Pixels, y: Pixels, window: Size<Pixels>, caption: Size<Pixels>, edge: Pixels) -> Pixels {
+    let right = if y < caption.height { window.width - caption.width } else { window.width };
+    ((window.width - wide) / 2.).min(right - edge - wide).max(edge)
+}
+
+/// Where a message `want` large goes in `window` while a dialog's box is at `card`: over the box, at the
+/// top edge of the window, else under it, at the foot. None where neither has the room: then it has fewer
+/// lines, and at last is a thin one at the top edge ([`toast_line`]). It never lies on the box, whose title and buttons are at its
+/// two ends.
+fn toast_off(card: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, caption: Size<Pixels>, scale: f32) -> Option<Point<Pixels>> {
+    let (over, under) = (card.top(), window.height - card.bottom());
+    let fits = |room: Pixels| want.height + px(TOAST_NEAR * 2.) <= room;
+    // Off the edge as far as the room lets it, and never nearer to the box than to the edge.
+    let off = |room: Pixels| ((room - want.height) / 2.).min(px(TOAST_OFF * scale));
+    let y = if fits(over) {
+        off(over)
+    } else if fits(under) {
+        window.height - off(under) - want.height
+    } else {
+        return None;
+    };
+    Some(point(toast_left(want.width, y, window, caption, px(TOAST_EDGE * scale)), y))
+}
+
+/// The line at the top edge of `window`, all of it over the dialog's box at `card`: what is left there
+/// of a window that the box fills.
+fn toast_line(card: Bounds<Pixels>, window: Size<Pixels>, caption: Size<Pixels>, scale: f32) -> Bounds<Pixels> {
+    let edge = px(TOAST_EDGE * scale);
+    let height = (card.top() - px(2.)).min(px(TOAST_LINE * scale)).max(px(0.));
+    // Clear of the window's own buttons on both sides, so that it is in the middle.
+    let wide = (window.width - (caption.width + edge) * 2.).min(px(TOAST_LINE_WIDTH * scale)).max(px(0.));
+    let y = ((card.top() - height) / 2.).min(px(TOAST_OFF * scale));
+    Bounds { origin: point((window.width - wide) / 2., y), size: size(wide, height) }
+}
+
+/// The message while a dialog is open: beside its box, wherever this frame has laid that out. It is
+/// drawn after the dialog (`Deferred::with_priority`), so the place is this frame's own.
+pub(crate) struct ToastOverDialog {
+    message: SharedString,
+    card: Rc<Cell<Option<Bounds<Pixels>>>>,
+    drawn: Option<AnyElement>,
+}
+
+impl ToastOverDialog {
+    pub fn new(message: impl Into<SharedString>, card: Rc<Cell<Option<Bounds<Pixels>>>>) -> Self {
+        ToastOverDialog { message: message.into(), card, drawn: None }
+    }
+}
+
+impl IntoElement for ToastOverDialog {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for ToastOverDialog {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    /// It takes no room of its own: its place comes from the dialog's.
+    fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
+        (window.request_layout(Style { position: Position::Absolute, ..Style::default() }, None, cx), ())
+    }
+
+    fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {
+        let (view, caption, scale) = (window.viewport_size(), crate::dialog_frame::caption(), theme::scale());
+        let edge = px(TOAST_EDGE * scale);
+        // No dialog was drawn yet: as over one that takes no room.
+        let card = self.card.get().unwrap_or(Bounds { origin: point(px(0.), view.height), size: Size::default() });
+        let most = px(TOAST_WIDTH * scale).min(view.width - caption.width - edge * 2.).max(px(0.));
+        // With as many of its lines as there is room for.
+        let boxed = (1..=TOAST_LINES).rev().find_map(|lines| {
+            let mut toast = div().flex().child(toast_on(self.message.clone(), lines).max_w(most)).into_any_element();
+            let want = toast.layout_as_root(size(AvailableSpace::MaxContent, AvailableSpace::MaxContent), window, cx);
+            toast_off(card, want, view, caption, scale).map(|at| (toast, at))
+        });
+        let (mut drawn, at) = match boxed {
+            Some(boxed) => boxed,
+            None => {
+                let line = toast_line(card, view, caption, scale);
+                let words = div()
+                    .min_w_0()
+                    .max_w_full()
+                    .h(line.size.height)
+                    .px(theme::sz(10.))
+                    .rounded(theme::sz(6.))
+                    .bg(theme::selected())
+                    .text_color(theme::text())
+                    .text_size((line.size.height * 0.66).min(theme::sz(13.)))
+                    .line_height(line.size.height)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(self.message.replace('\n', " "));
+                let mut line_box = div().flex().justify_center().w(line.size.width).h(line.size.height).child(words).into_any_element();
+                line_box.layout_as_root(line.size.map(AvailableSpace::Definite), window, cx);
+                (line_box, line.origin)
+            }
+        };
+        drawn.prepaint_at(point(at.x.round(), at.y.round()), window, cx);
+        self.drawn = Some(drawn);
+    }
+
+    fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, cx: &mut App) {
+        if let Some(drawn) = &mut self.drawn {
+            drawn.paint(window, cx);
+        }
+    }
 }
 
 /// A notification in a window of its own, which goes by itself at the notification's time.
@@ -636,5 +912,120 @@ mod tests {
             assert_eq!(first.top(), px(MENU_BAR));
             assert!((f32::from(second.top() - first.bottom()) - GAP * 1.3).abs() < 0.01, "{first:?} {second:?}");
         }
+    }
+
+    #[test]
+    fn every_notification_is_whole_on_its_screen() {
+        // In a screen's own points: two of different density beside each other, one to the left
+        // and above, a small dense one, and one smaller than the card.
+        let areas = [(0., 0., 1706.7, 1018.7), (2048., 0., 2752., 1104.), (-1280., -1024., 1280., 984.), (0., 0., 1097., 569.), (100., 50., 300., 90.)];
+        for (x, y, width, height) in areas {
+            let area = Bounds { origin: point(px(x), px(y)), size: size(px(width), px(height)) };
+            for scale in [0.9, 1., 1.15, 1.3] {
+                let shown = places(area, scale);
+                assert!((1..=MAX_SHOWN).contains(&shown));
+                let cards: Vec<_> = (0..MAX_SHOWN).map(|place| popup_bounds(area, place, scale)).collect();
+                for card in &cards {
+                    assert!(card.left() >= area.left() && card.top() >= area.top() && card.right() <= area.right() && card.bottom() <= area.bottom(), "{card:?} is not in {area:?} at {scale}");
+                }
+                for two in cards[..shown].windows(2) {
+                    assert!(!two[0].intersects(&two[1]), "{two:?} in {area:?} at {scale}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn as_many_notifications_as_the_screen_has_room_for() {
+        let screen = |height: f32| Bounds { origin: point(px(0.), px(0.)), size: size(px(1920.), px(height)) };
+        assert_eq!(places(screen(1032.), 1.), 4, "never more than the most");
+        assert_eq!(places(screen(1032.), 1.3), 4);
+        assert_eq!(places(screen(569.), 1.3), 3, "a 1080p screen at 175 %");
+        assert_eq!(places(screen(100.), 1.), 1, "one is always shown");
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_a_short_one_is_kept() {
+        assert_eq!(cut_short("  The film is ready.\nPlay it.\n"), "The film is ready.\nPlay it.");
+        let edge = "é".repeat(WORDS_MAX);
+        assert_eq!(cut_short(&edge), edge);
+        let cut = cut_short(&"é".repeat(1_000_000));
+        assert_eq!((cut.chars().count(), cut.chars().last()), (WORDS_MAX + 1, Some('…')));
+        assert_eq!(cut_short(&format!("{} {}", "a".repeat(WORDS_MAX - 1), "b".repeat(9))), format!("{}…", "a".repeat(WORDS_MAX - 1)), "no space before the mark");
+        assert_eq!(one_line(" Two\n\n  lines\tand a tab "), "Two lines and a tab");
+    }
+
+    #[test]
+    fn a_message_never_leaves_the_window() {
+        for scale in [0.9, 1., 1.3] {
+            for window in [300., 900., 1440., 3000.] {
+                for beside in [0., 330., 428. * scale, 700., 2000.] {
+                    let (right, width) = toast_place(px(window), px(beside), scale);
+                    assert!(width > px(0.) && width <= px(TOAST_WIDTH * scale), "{width:?}");
+                    assert!(right >= px(TOAST_EDGE * scale) && right + width <= px(window - TOAST_EDGE * scale + 0.01), "{window} {beside} {scale}: {right:?} {width:?}");
+                }
+            }
+        }
+        // Beside the open chat panel in the smallest window; over a panel that leaves no room.
+        assert_eq!(toast_place(px(900.), px(412.), 1.), (px(428.), px(420.)));
+        assert_eq!(toast_place(px(900.), px(700.), 1.), (px(16.), px(420.)));
+    }
+
+    /// Whatever the dialog, the window and the scale: the message is in the window, off the dialog's
+    /// box and off the window's own buttons.
+    #[test]
+    fn a_message_never_lies_on_a_dialog() {
+        use crate::dialog_frame::{Width, room};
+        let (mut over, mut under, mut line) = (0, 0, 0);
+        for (wide, high) in [(900., 560.), (1024., 700.), (1440., 900.), (1920., 1040.)] {
+            let window = size(px(wide), px(high));
+            for scale in [0.9, 1., 1.15, 1.3] {
+                for caption in [Size::default(), size(px(146. * scale), px(50. * scale))] {
+                    for width in [Width::Confirm, Width::Form, Width::Wide, Width::Large] {
+                        let room = room(window, width, scale, caption);
+                        for part in [0.2, 0.5, 0.8, 1.] {
+                            // In the middle of its place, or at its top: both are where a box can be.
+                            let height = room.size.height * part;
+                            for top in [room.top, room.top + (room.size.height - height) / 2., room.top + room.size.height - height] {
+                                let card = Bounds { origin: point((window.width - room.size.width) / 2., top), size: size(room.size.width, height) };
+                                for lines in 1..=TOAST_LINES {
+                                    let want = size(px(TOAST_WIDTH * scale).min(window.width - caption.width - px(TOAST_EDGE * scale * 2.)), px((26. + 20. * lines as f32) * scale));
+                                    let toast = match toast_off(card, want, window, caption, scale) {
+                                        Some(origin) if origin.y < card.top() => {
+                                            over += 1;
+                                            Bounds { origin, size: want }
+                                        }
+                                        Some(origin) => {
+                                            under += 1;
+                                            Bounds { origin, size: want }
+                                        }
+                                        None => {
+                                            line += 1;
+                                            toast_line(card, window, caption, scale)
+                                        }
+                                    };
+                                    let what = format!("{width:?} at {top:?} of {window:?} at {scale}: {toast:?} and {card:?}");
+                                    assert!(toast.bottom() <= card.top() || toast.top() >= card.bottom(), "on the dialog: {what}");
+                                    assert!(toast.left() >= px(0.) && toast.top() >= px(0.) && toast.right() <= window.width && toast.bottom() <= window.height, "out of the window: {what}");
+                                    assert!(toast.right() <= window.width - caption.width || toast.top() >= caption.height, "under the window's buttons: {what}");
+                                    assert!(toast.size.height >= px(14.) && toast.size.width >= px(300.), "too small to read: {what}");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(over > 0 && under > 0 && line > 0, "{over} {under} {line}");
+        // A question in a wide window has it at the top edge, as before; a box at the top has it under it.
+        let window = size(px(1440.), px(900.));
+        let card = |top: f32, height: f32| Bounds { origin: point(px(500.), px(top)), size: size(px(440.), px(height)) };
+        assert_eq!(toast_off(card(350., 200.), size(px(420.), px(46.)), window, Size::default(), 1.), Some(point(px(510.), px(12.))));
+        assert_eq!(toast_off(card(24., 500.), size(px(420.), px(46.)), window, Size::default(), 1.), Some(point(px(510.), px(842.))));
+        assert_eq!(toast_off(card(24., 852.), size(px(420.), px(46.)), window, Size::default(), 1.), None);
+        assert_eq!(toast_line(card(24., 852.), window, Size::default(), 1.), Bounds { origin: point(px(400.), px(1.)), size: size(px(640.), px(22.)) });
+        // A window of no size at all is no reason to panic.
+        let none = toast_line(card(0., 10.), Size::default(), size(px(146.), px(50.)), 1.);
+        assert_eq!(none.size, size(px(0.), px(0.)));
     }
 }

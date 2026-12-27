@@ -57,7 +57,7 @@ impl Workspace {
             .state
             .sessions
             .iter()
-            .filter(|s| s.agent != AgentKind::Shell && s.review.is_none() && s.team_task.is_none() && !self.state.custom_titles.contains(&s.id))
+            .filter(|s| s.agent != AgentKind::Shell && s.review.is_none() && s.film.is_none() && s.team_task.is_none() && !self.state.custom_titles.contains(&s.id))
             .filter_map(|s| Some((s.id.clone(), s.agent, s.transcript_path.clone()?)))
             .collect();
         if jobs.is_empty() {
@@ -156,8 +156,8 @@ impl Workspace {
     pub fn open_rename(&mut self, session_id: &str, window: &mut gpui::Window, cx: &mut Context<Self>) {
         let Some(session) = self.state.session(session_id).cloned() else { return };
         let current = self.session_title(&session);
-        self.modal = Some(crate::dialogs::Modal::rename(session_id, &current, window, cx));
-        cx.notify();
+        let modal = crate::dialogs::Modal::rename(session_id, &current, window, cx);
+        self.open_modal(modal, cx);
     }
 
     /// The Rename dialog's name: the person's from now on (empty: Glasscode names it again).
@@ -196,6 +196,7 @@ impl Workspace {
                             s.branch = "main".into();
                         }
                         this.save();
+                        this.new_session_has_git(&id, cx);
                         this.show_toast(if secrets.is_empty() {
                             format!("{} uses git now (main, with a first commit). New sessions get their own worktree.", project.name)
                         } else {
@@ -336,7 +337,7 @@ impl Workspace {
                             this.open_new_session(Some(add.clone()), None, window, cx)
                         }))),
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_row_menu(menu.clone(), None, event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.toggle_row_menu(menu.clone(), None, None, event, cx))),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_row_menu(right.clone(), None, event.position, cx))),
                         )),
                         close: None,
@@ -370,7 +371,10 @@ impl Workspace {
                         click,
                         add: Some(Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_new_session(Some(add_project.clone()), Some(add_path.clone()), window, cx)))),
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_session_menu(&menu_id, &menu_project, &menu_path, event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                this.last_in_worktree.insert(menu_path.clone(), menu_id.clone());
+                                this.toggle_row_menu(menu_project.clone(), Some(menu_path.clone()), Some(menu_id.clone()), event, cx)
+                            })),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_session_menu(&right_id, &right_project, &right_path, event.position, cx))),
                         )),
                         close,
@@ -391,7 +395,10 @@ impl Workspace {
                         click: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_session(&open_id, window, cx))),
                         add: None,
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_session_menu(&menu_id, &menu_project, &menu_path, event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                this.last_in_worktree.insert(menu_path.clone(), menu_id.clone());
+                                this.toggle_row_menu(menu_project.clone(), Some(menu_path.clone()), Some(menu_id.clone()), event, cx)
+                            })),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_session_menu(&right_id, &right_project, &right_path, event.position, cx))),
                         )),
                         close: Some(Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.close_session(&close_id, window, cx)))),
@@ -432,7 +439,7 @@ impl Workspace {
                         click: Box::new(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_new_session(Some(new_project.clone()), Some(new_path.clone()), window, cx))),
                         add: None,
                         menu: Some((
-                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.open_row_menu(menu_project.clone(), Some(menu_path.clone()), event.position(), cx))),
+                            Box::new(cx.listener(move |this, event: &ClickEvent, _, cx| this.toggle_row_menu(menu_project.clone(), Some(menu_path.clone()), None, event, cx))),
                             Box::new(cx.listener(move |this, event: &MouseDownEvent, _, cx| this.open_row_menu(right_project.clone(), Some(right_path.clone()), event.position, cx))),
                         )),
                         close: None,
@@ -460,10 +467,14 @@ impl Workspace {
         cx.notify();
     }
 
-    /// The worktree's menu, from one of its sessions: its "Rename…" renames that session.
+    /// The worktree's menu, from one of its sessions: its "Rename…" renames that session, and its
+    /// "Show me how…" explains it.
     fn open_session_menu(&mut self, id: &str, project_id: &str, worktree: &Path, position: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
         self.last_in_worktree.insert(worktree.to_path_buf(), id.to_string());
         self.open_row_menu(project_id.to_string(), Some(worktree.to_path_buf()), position, cx);
+        if let Some(menu) = &mut self.row_menu {
+            menu.session = Some(id.to_string());
+        }
     }
 
     /// The pull request of a session's branch, and how its checks went.
@@ -478,7 +489,7 @@ impl Workspace {
         Some((pr.number, state))
     }
 
-    /// The width the left sidebar shows at (narrower in a narrow window, `shell::fit_panels`).
+    /// The width the left sidebar shows at (narrower in a narrow window, `panels::panels`).
     pub fn sidebar_width(&self) -> f32 {
         self.shown_width(Side::Left)
     }
@@ -569,7 +580,7 @@ impl Workspace {
                 MouseButton::Left,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     let width = match side {
-                        _ if this.side_hidden(side) => 0.,
+                        _ if !this.side_shows(side) => 0.,
                         Side::Left => this.sidebar_width(),
                         Side::Right => this.right_width(),
                         Side::Tickets => this.tickets_width(),
@@ -618,7 +629,7 @@ impl Workspace {
             Side::Right => self.right_width(),
             Side::Tickets => self.tickets_width(),
         };
-        if self.side_hidden(side) {
+        if !self.side_shows(side) {
             self.set_hidden(side, false);
         } else {
             self.set_edge(side, width, dx);
@@ -627,22 +638,19 @@ impl Workspace {
         cx.notify();
     }
 
-    fn side_hidden(&self, side: Side) -> bool {
-        match side {
-            Side::Left => self.state.layout.left_hidden,
-            Side::Right | Side::Tickets => !self.show_right,
-        }
-    }
-
     /// `width` is the width when the drag began (0 for a hidden sidebar). Dragged far in, the
     /// sidebar hides and keeps that width, so it comes back as it was, not at the narrowest
     /// width the drag passed on its way.
     fn set_edge(&mut self, side: Side, width: f32, dx: f32) {
         // The drag is in pixels on the screen; the layout keeps the widths at 100 %
-        // (`shell::shown_width` shows them at the scale).
+        // (`shown_width` shows them at the scale).
         let scale = theme::scale();
         let (width, dx) = (width / scale, dx / scale);
-        let new = edge_width(side, width, dx);
+        let shown = |side: Side| if self.side_shows(side) { self.shown_width(side) / scale } else { 0. };
+        // The left edge pushes the right panel down to its narrowest.
+        let right = if self.side_shows(Side::Right) { edge_limits(Side::Right).0 } else { 0. };
+        let widest = crate::panels::widest(side, self.window_logical(), scale, shown(Side::Left), right);
+        let new = edge_width(side, width, dx, widest);
         self.set_hidden(side, new.is_none());
         let Some(width) = new.or((width > 0.).then(|| width.round())) else { return };
         match side {
@@ -661,15 +669,16 @@ impl Workspace {
 }
 
 /// The width a sidebar `width` wide gets when its edge moves `dx` to the right, within its
-/// limits; None when that leaves it narrower than `shell::HIDE_BELOW`, so it hides. The left
-/// sidebar grows as its edge moves right; the panels on the right as it moves left.
-fn edge_width(side: Side, width: f32, dx: f32) -> Option<f32> {
+/// limits and no wider than `widest`, where the centre has its least width; None when that leaves it
+/// narrower than `shell::HIDE_BELOW`, so it hides. The left sidebar grows as its edge moves right;
+/// the panels on the right as it moves left.
+fn edge_width(side: Side, width: f32, dx: f32, widest: f32) -> Option<f32> {
     let wanted = if side == Side::Left { width + dx } else { width - dx };
     if wanted < crate::shell::HIDE_BELOW {
         return None;
     }
     let (min, max) = edge_limits(side);
-    Some(wanted.clamp(min, max).round())
+    Some(wanted.clamp(min, max.min(widest).max(min)).round())
 }
 
 /// The narrowest and the widest a sidebar is dragged to.
@@ -687,16 +696,19 @@ mod tests {
 
     #[test]
     fn a_dragged_edge_keeps_its_limits_and_hides_when_far_in() {
-        assert_eq!(edge_width(Side::Left, 300., 40.), Some(340.));
-        assert_eq!(edge_width(Side::Left, 300., -120.), Some(220.), "narrow, but not hidden yet");
-        assert_eq!(edge_width(Side::Left, 300., -161.), None, "below 140 px it hides");
-        assert_eq!(edge_width(Side::Left, 300., 900.), Some(560.));
+        const WIDE: f32 = 2000.;
+        assert_eq!(edge_width(Side::Left, 300., 40., WIDE), Some(340.));
+        assert_eq!(edge_width(Side::Left, 300., -120., WIDE), Some(220.), "narrow, but not hidden yet");
+        assert_eq!(edge_width(Side::Left, 300., -161., WIDE), None, "below 140 px it hides");
+        assert_eq!(edge_width(Side::Left, 300., 900., WIDE), Some(560.));
         // A hidden sidebar starts its drag at 0 px.
-        assert_eq!(edge_width(Side::Left, 0., 100.), None);
-        assert_eq!(edge_width(Side::Left, 0., 150.), Some(220.));
-        assert_eq!(edge_width(Side::Right, 420., 60.), Some(360.), "the right panel grows to the left");
-        assert_eq!(edge_width(Side::Right, 0., -150.), Some(300.));
-        assert_eq!(edge_width(Side::Right, 420., 300.), None);
-        assert_eq!(edge_width(Side::Tickets, 540., -1000.), Some(900.));
+        assert_eq!(edge_width(Side::Left, 0., 100., WIDE), None);
+        assert_eq!(edge_width(Side::Left, 0., 150., WIDE), Some(220.));
+        assert_eq!(edge_width(Side::Right, 420., 60., WIDE), Some(360.), "the right panel grows to the left");
+        assert_eq!(edge_width(Side::Right, 0., -150., WIDE), Some(300.));
+        assert_eq!(edge_width(Side::Right, 420., 300., WIDE), None);
+        assert_eq!(edge_width(Side::Tickets, 540., -1000., WIDE), Some(900.));
+        assert_eq!(edge_width(Side::Left, 300., 200., 440.), Some(440.), "the centre keeps its width");
+        assert_eq!(edge_width(Side::Left, 300., 200., 100.), Some(220.), "never under its narrowest");
     }
 }

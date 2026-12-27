@@ -718,7 +718,7 @@ pub(crate) const CODEX_NO_UPDATE_CHECK: &str = "check_for_update_on_startup=fals
 /// The Codex options for a session's mode. Codex 0.167 removed `--full-auto`, which was a short
 /// form of "the workspace-write sandbox, and the model asks when it needs to" (`--sandbox
 /// workspace-write --ask-for-approval on-request`); passing it made Codex exit before starting.
-fn codex_mode_args(mode: Option<&str>) -> Vec<String> {
+pub fn codex_mode_args(mode: Option<&str>) -> Vec<String> {
     let args: &[&str] = match mode {
         Some("full-auto" | "auto") => &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
         Some("read-only") => &["--sandbox", "read-only"],
@@ -1581,6 +1581,7 @@ mod tests {
             initial_prompt: Some("- fix the retry".into()),
             team_task: None,
             review: None,
+            film: None,
             model: Some("opus".into()),
             mode: Some("plan".into()),
             created_at: 0,

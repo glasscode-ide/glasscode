@@ -42,6 +42,7 @@ fn codex_session(worktree: &Path, prompt: Option<&str>) -> Session {
         model: None,
         mode: None,
         review: None,
+        film: None,
         created_at: 0,
     }
 }

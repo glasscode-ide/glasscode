@@ -106,10 +106,13 @@ impl Step {
                 platform::this_computer()
             ),
             Step::Appearance => "Pick how Glasscode looks. It changes as you click, and all of it stays in Settings.".into(),
-            Step::Summary => "Everything ticked is signed in and ready. You can change any of this later in Settings.".into(),
+            Step::Summary => "What you ticked is ready. You can change any of it later in Settings.".into(),
         }
     }
 }
+
+/// What the last step says when nothing was ticked: its counts are all 0 then.
+const NOTHING_TICKED: &str = "Nothing is set up yet. Add a project from the sidebar, and an account in Settings, whenever you like.";
 
 /// Whether the first run shows at launch: no project yet, and the flow was neither finished nor
 /// skipped. A state from before the flow with projects never shows it.
@@ -1482,7 +1485,7 @@ impl Workspace {
                     div()
                         .text_size(theme::sz(13.5))
                         .text_color(theme::muted())
-                        .child(step.lead()),
+                        .child(if step == Step::Summary && flow.ticked.is_empty() && self.state.accounts.is_empty() { NOTHING_TICKED.to_string() } else { step.lead() }),
                 )
             });
         if step == Step::Projects {
@@ -2226,16 +2229,13 @@ fn two_lines(
                 .text_color(theme::text())
                 .child(first.into()),
         )
-        .child(
-            div()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .text_size(theme::sz(12.))
-                .text_color(theme::muted())
-                .when(path, |d| d.font_family(theme::MONO_FONT))
-                .child(second.into()),
-        )
+        .child(if path {
+            // A folder's end tells it from the others: its start gives way.
+            let second: SharedString = second.into();
+            div().flex().min_w_0().child(crate::centre_head::path_in(SharedString::from(format!("path-{second}")), second, 12., theme::muted())).into_any_element()
+        } else {
+            div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.)).text_color(theme::muted()).child(second.into()).into_any_element()
+        })
         .into_any_element()
 }
 

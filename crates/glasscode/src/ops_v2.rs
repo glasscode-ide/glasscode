@@ -433,6 +433,7 @@ fn modal_name(modal: &crate::dialogs::Modal) -> &'static str {
         Modal::Rename(_) => "rename",
         Modal::StartTicket(_) => "start_ticket",
         Modal::ConfirmRemoveProject { .. } => "remove_project",
+        Modal::ConfirmDeleteFilm { .. } => "delete_film",
         Modal::AddCli(_) => "add_cli",
         #[allow(unreachable_patterns)]
         _ => "dialog",
@@ -447,6 +448,8 @@ impl Workspace {
         let center = match self.tabs.get(self.tab) {
             Some(CenterTab::Session(id)) => visible(id).map(|s| json!({ "session": s.id })),
             Some(CenterTab::File(path)) => session.as_ref().map(|_| json!({ "file": path })),
+            // The session that makes the film in it, when there is one.
+            Some(CenterTab::Video(worktree)) => Some(json!({ "film": self.film_tabs.get(worktree).and_then(|tab| tab.film_session()).and_then(visible).map(|s| s.id.clone()) })),
             None => None,
         };
         let prompt = session.as_ref().filter(|_| self.view == View::Sessions).and_then(|(id, _)| {
@@ -461,8 +464,8 @@ impl Workspace {
             view: Place::View(self.view).name(),
             session,
             center,
-            right_panel: (self.show_right, tab_word(self.right_tab)),
-            left_sidebar: !self.state.layout.left_hidden,
+            right_panel: (self.side_shows(Side::Right), tab_word(self.right_tab)),
+            left_sidebar: self.side_shows(Side::Left),
             popover: self.popover.map(|p| format!("{p:?}").to_lowercase()),
             modal: self.modal.as_ref().map(|m| modal_name(m).to_string()),
             jump: self.palette.as_ref().map(|p| p.input.read(cx).text().chars().count()),
@@ -555,6 +558,7 @@ fn ui_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
                 View::Today => ws.show_today(cx),
                 View::Board => ws.show_tickets(cx),
                 View::PullRequests => ws.show_prs(cx),
+                View::Films => ws.show_films(cx),
                 View::Sessions => {
                     ws.center = crate::center::Center::Session;
                     ws.show_view(View::Sessions, cx);
@@ -568,7 +572,7 @@ fn ui_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
             Target::Place(Place::Settings(section)) => ws.open_settings(section, window, cx),
             Target::Place(Place::Tab(tab)) => {
                 ws.right_tab = tab;
-                ws.show_right = true;
+                ws.show_side(Side::Right, true);
                 cx.notify();
             }
         }
@@ -612,7 +616,7 @@ fn ui_panel(_: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let (word, verb) = (if side == Side::Left { "left" } else { "right" }, if hide { "hide" } else { "show" });
     plan(Kind::Show, format!("{verb} the {word} panel"), move |ws, r, _, cx| {
         match side {
-            Side::Right => ws.show_right = !hide,
+            Side::Right => ws.show_side(side, !hide),
             _ => ws.set_hidden(side, hide),
         }
         ws.save();

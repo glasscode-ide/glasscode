@@ -329,7 +329,7 @@ impl Workspace {
     /// With the caller's own op id for the call (`op_id`, ops-10), the effect ledger claims it under
     /// that id, so a call asked again after a restart does not run twice either.
     pub(crate) fn op_plan(&mut self, caller: &Caller, op: &Op, op_id: Option<&str>) -> Result<Plan, Reply> {
-        let Some((_, handler)) = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).find(|(name, _)| *name == op.name()) else {
+        let Some((_, handler)) = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).chain(crate::video_ops::HANDLERS).find(|(name, _)| *name == op.name()) else {
             let text = format!("“{}” is in the registry, and runs once its handler lands (the server-sync plan).", op.spec.cli.join(" "));
             return Err(with_op(error_reply(&OpError::new(ErrorCode::Failed, text)), Some(op.name())));
         };
@@ -2327,8 +2327,7 @@ impl Workspace {
             let plan = task.await;
             let _ = this.update(cx, |ws, cx| {
                 let blocked = plan.iter().any(|m| m.blocks.is_some());
-                ws.modal = Some(crate::dialogs::Modal::ConfirmUninstall { lines: uninstall_lines(&plan), blocked });
-                cx.notify();
+                ws.open_modal(crate::dialogs::Modal::ConfirmUninstall { lines: uninstall_lines(&plan), blocked }, cx);
             });
         })
         .detach();
@@ -2451,7 +2450,7 @@ fn data_export(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
     let local_only = ws.local_only_keys();
     memory_plan(Kind::Settings, format!("export your data to {}", home_relative(&to)), move || match glasscode_core::portability::export(&to, &local_only, &include) {
         Ok(done) => {
-            let left = if done.left_out.is_empty() { String::new() } else { format!(" Left out, as they stay on this Mac: {}.", done.left_out.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")) };
+            let left = if done.left_out.is_empty() { String::new() } else { format!(" Left out, as they stay on {}: {}.", crate::platform::this_computer(), done.left_out.iter().map(|k| k.as_str()).collect::<Vec<_>>().join(", ")) };
             Reply::ok(format!("Exported {} memory files and {} other files to {}.{left}", done.memory_files, done.other_files, done.path.display()), json!({ "path": done.path, "memory_files": done.memory_files, "other_files": done.other_files }))
         }
         Err(err) => failed(format!("Could not export: {err:#}")),
@@ -2617,7 +2616,7 @@ pub(crate) fn uninstall_lines(plan: &[glasscode_core::portability::Made]) -> Vec
         .map(|m| {
             let verb = if m.removed { "removes" } else { "leaves, for you" };
             let block = m.blocks.as_ref().map(|b| format!(" (stops it: {b})")).unwrap_or_default();
-            format!("{verb}: {} — {}{block}", m.path.display(), m.what)
+            format!("{verb}: {}: {}{block}", m.path.display(), m.what)
         })
         .collect()
 }
@@ -3241,7 +3240,7 @@ fn device_list(ws: &mut Workspace, _: &Caller, _: &Op) -> Planned {
     let data = ws.door_devices();
     let list = data["devices"].as_array().cloned().unwrap_or_default();
     let text = if list.is_empty() {
-        "No phone is paired with this Mac. Settings › Glasses pairs one.".to_string()
+        format!("No phone is paired with {}. Settings › Glasses pairs one.", crate::platform::this_computer())
     } else {
         list.iter()
             .map(|d| format!("{} · {}{}", d["id"].as_str().unwrap_or_default(), if d["connected"] == true { "connected" } else { "not connected" }, if d["glasses"] == true { ", glasses on" } else { "" }))
@@ -3265,7 +3264,7 @@ fn device_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
         _ => return Err(denied("Only you, and the manager answering your glasses, show a place on them.")),
     }
     let _ = ws;
-    plan(Kind::Show, format!("show {word} on the glasses and in the Mac's window"), move |ws, r, window, cx| {
+    plan(Kind::Show, format!("show {word} on the glasses and in the {}'s window", crate::platform::computer()), move |ws, r, window, cx| {
         // One place everywhere (`lens_pages`): the Mac's window goes there too, and every lens
         // follows it.
         let on_mac = match &place {
@@ -3277,9 +3276,9 @@ fn device_open(ws: &mut Workspace, caller: &Caller, op: &Op) -> Planned {
         };
         let on_mac = on_mac.and_then(|p| ws.lens_open(&p, window, cx).ok());
         let reply = match (ws.door_open(place), on_mac) {
-            (Ok(said), Some(_)) => Reply::ok(format!("{said} It is in the Mac's window too."), json!({ "place": word, "shown": true, "mac": true })),
+            (Ok(said), Some(_)) => Reply::ok(format!("{said} It is in the {}'s window too.", crate::platform::computer()), json!({ "place": word, "shown": true, "mac": true })),
             (Ok(said), None) => Reply::ok(said, json!({ "place": word, "shown": true })),
-            (Err(_), Some(page)) => Reply::ok(format!("Shown in the Mac's window: {}; the glasses show it too while they are connected.", page.title), json!({ "place": word, "shown": true, "mac": true })),
+            (Err(_), Some(page)) => Reply::ok(format!("Shown in the {}'s window: {}; the glasses show it too while they are connected.", crate::platform::computer(), page.title), json!({ "place": word, "shown": true, "mac": true })),
             (Err(why), None) => failed(why),
         };
         ws.reply(r, reply);
@@ -3426,7 +3425,7 @@ fn message_decide(ws: &mut Workspace, caller: &Caller, op: &Op, allow: bool) -> 
                 None => return ws.reply(r, failed(format!("The message to {} is no longer in the outbox: nothing was decided.", message.to))),
             }
         };
-        let text = if allow { format!("Allowed. The message to {} goes out.", after.to) } else { format!("Rejected the message to {}.", after.to) };
+        let text = if allow { format!("Approved. The message to {} goes out.", after.to) } else { format!("Rejected the message to {}.", after.to) };
         ws.reply(r, Reply::ok(text, to_json(&after)));
     })
 }
@@ -3777,6 +3776,21 @@ mod tests {
         assert_eq!(calls("fn control_handle_as("), ["control_ui.rs"]);
     }
 
+    /// A `wait` or a `cancel` that comes right after the person allowed a card finds the op, while
+    /// its check runs too; and a command's `detach` gets to where the op is started.
+    #[test]
+    fn an_op_the_person_allowed_runs_under_its_cards_number() {
+        let control = include_str!("control_ui.rs");
+        let approved = function(control, "control_decide_pending_as");
+        let at = |what: &str| approved.find(what).unwrap_or_else(|| panic!("no {what}"));
+        let steps = [at("self.op_plan("), at("self.control.runs(approval.id"), at("self.after_check("), at("ws.control.tell_started("), at("(plan.run)(")];
+        assert!(steps.is_sorted(), "{steps:?}");
+        assert!(function(control, "control_handle_as").contains("detach: request.detach"));
+        // The app's own runs of an op answer before the sinks do: the number is let go before both.
+        let reply = function(control, "reply");
+        assert!(reply.find("self.control.answered(").unwrap() < reply.find("responder.on_done.take() {\n            if let Some(action)").unwrap());
+    }
+
     #[test]
     fn memory_is_reached_only_as_far_as_the_caller_may() {
         let session = Who::Session("s-1".into());
@@ -3803,11 +3817,11 @@ mod tests {
     #[test]
     fn every_op_has_a_handler() {
         for op in ops::OPS {
-            let handled = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).filter(|(name, _)| *name == op.name).count();
+            let handled = HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).chain(crate::video_ops::HANDLERS).filter(|(name, _)| *name == op.name).count();
             // The v2 engine's ops have theirs in `ops_v2`, or none while they wait for their slice.
             assert!(handled == 1 || (handled == 0 && op.v2_only), "{}: {handled} handlers", op.name);
         }
-        for (name, _) in HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS) {
+        for (name, _) in HANDLERS.iter().chain(crate::ops_v2::HANDLERS).chain(crate::movein_ops::HANDLERS).chain(crate::video_ops::HANDLERS) {
             assert!(ops::find(name).is_some(), "{name} is no op");
         }
     }
@@ -3933,6 +3947,18 @@ mod tests {
         let v2 = main_thread(&v2[..v2.find("#[cfg(test)]\nmod tests").unwrap()]);
         for read in ["reads::git_", "reads::file_", "reads::pr_", "reads::ci_", "reads::review_"] {
             assert!(!v2.contains(read), "ops_v2 calls {read} on the main thread");
+        }
+        // And the films': the list, the storyboard's file, the engine, and the key in the keychain.
+        let films = include_str!("video_ops.rs");
+        let films = main_thread(&films[films.find("\nfn video_make(").unwrap()..films.find("#[cfg(test)]\nmod tests").unwrap()]);
+        for call in ["answers::", "make::preview(", "make::render(", "make::look_from(", "work::", "storyboard::", "Films::", "films.", "asked.find(", "digest::", "voice::key(", "voice::for_film(", "voice::stays_here("] {
+            assert!(!films.contains(call), "video_ops calls {call} on the main thread");
+        }
+        // The start of a film session: git, GitHub, the engine and the brief; and what it leaves.
+        let make = include_str!("video_make.rs");
+        let make = main_thread(&make[make.find("\npub(crate) fn ask(").unwrap()..make.find("#[cfg(test)]\nmod tests").unwrap()]);
+        for call in ["start::prepare(", "Pull::ask(", "start::closed(", "start::delete(", ".forget(", "git::", "github::", "digest::", "chat::", ".is_dir()", ".is_file()"] {
+            assert!(!make.contains(call), "video_make calls {call} on the main thread");
         }
         // And the scan sees what it looks for: a call outside those is found.
         assert!(main_thread("checked(p, || git::branch_exists(a, b)); github::repo_slug(r)").contains("github::repo_slug") && !main_thread("checked(p, || git::branch_exists(a, b))").contains("branch_exists"));

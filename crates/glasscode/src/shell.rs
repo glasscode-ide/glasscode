@@ -2,11 +2,11 @@
 //! status bar and the popovers over them. Where the person is (the view, and the session in
 //! Sessions) goes on a back list each time it changes, for the title bar's back and forward.
 
-use gpui::{Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, Stateful, Window, deferred, div, prelude::*, px};
+use gpui::{Animation, AnimationExt as _, AnyElement, ClickEvent, Context, FontWeight, MouseUpEvent, Stateful, Window, canvas, deferred, div, prelude::*, px};
 
 use crate::theme;
 use crate::ui;
-use crate::workspace::{NewSession, OpenPalette, OpenSettings, RightTab, Side, Workspace};
+use crate::workspace::{GoBack, GoForward, NewSession, OpenPalette, OpenSettings, RightTab, Side, ToggleLeftPanel, ToggleRightPanel, Workspace};
 
 /// What the centre shows.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,6 +19,8 @@ pub enum View {
     Board,
     /// The person's open pull requests and the ones that ask for their review.
     PullRequests,
+    /// The films on this computer (Show me how).
+    Films,
     Usage,
     /// Settings; its Appearance section is the Themes page.
     Settings,
@@ -26,12 +28,14 @@ pub enum View {
     FirstRun,
 }
 
-/// A tab of the centre: a session of the worktree on screen, or a file (`file_view.rs`). The
-/// session view draws them.
+/// A tab of the centre: a session of the worktree on screen, a file (`file_view.rs`), or Show me
+/// how for a worktree (`video_tab.rs`). The session view draws them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CenterTab {
     Session(String),
     File(std::path::PathBuf),
+    /// By the worktree it is of.
+    Video(std::path::PathBuf),
 }
 
 /// A popover over the status bar (`status_bar.rs` draws them).
@@ -100,40 +104,12 @@ fn forward(history: &mut History, current: Place, active: Option<&str>, exists: 
     step(forward, back, current, active, exists)
 }
 
-// The widths of the sidebars, their limits and the width of the window in the functions below
-// are logical: as at 100 %. `Layout.sidebar`, `right` and `tickets` keep them so, and a sidebar
-// shows `theme::scale()` times as wide, as everything in it does: a change of scale keeps what
-// fits in a sidebar, and `fit_panels_at` keeps the sidebars inside the window.
+// The widths of the sidebars and their limits are logical: as at 100 %. `Layout.sidebar`, `right`
+// and `tickets` keep them so, and a sidebar shows `theme::scale()` times as wide, as everything in
+// it does: a change of scale keeps what fits in a sidebar. `panels.rs` says which of them show.
 
 /// A drag that leaves a sidebar narrower than this hides it.
 pub const HIDE_BELOW: f32 = 140.;
-
-/// The width the centre keeps, where it can, while the sidebars narrow for it.
-const CENTRE_MIN: f32 = 320.;
-
-/// The widths two sidebars show at in a window `width` wide, each given as (its width, its
-/// narrowest): the right one narrows first, then the left one, so that the centre keeps
-/// `CENTRE_MIN` where it can. None for a sidebar that does not show.
-pub fn fit_panels(width: f32, left: Option<(f32, f32)>, right: Option<(f32, f32)>) -> (Option<f32>, Option<f32>) {
-    let mut over = left.map_or(0., |l| l.0) + right.map_or(0., |r| r.0) + CENTRE_MIN - width;
-    let mut narrow = |panel: Option<(f32, f32)>| {
-        panel.map(|(wanted, min)| {
-            let cut = over.clamp(0., (wanted - min).max(0.));
-            over -= cut;
-            wanted - cut
-        })
-    };
-    let right = narrow(right);
-    let left = narrow(left);
-    (left, right)
-}
-
-/// `fit_panels` in a window `width` pixels wide on the screen at `scale`: the logical widths fit
-/// in `width / scale`, and show `scale` times as wide.
-pub fn fit_panels_at(width: f32, scale: f32, left: Option<(f32, f32)>, right: Option<(f32, f32)>) -> (Option<f32>, Option<f32>) {
-    let (left, right) = fit_panels(width / scale, left, right);
-    (left.map(|w| w * scale), right.map(|w| w * scale))
-}
 
 /// The right panel's tab as `Layout.right_tab` keeps it.
 fn right_tab_key(tab: RightTab) -> &'static str {
@@ -159,13 +135,14 @@ pub fn right_tab_from(key: &str) -> Option<RightTab> {
 
 // ----- the title bar at narrow widths -----------------------------------------------------------
 
-/// The title bar's optional items: which show at a width. The breadcrumb goes first, then the
-/// words of the Jump field (its icon and its key stay). Its sizes are
-/// logical, as the sidebars' are.
+/// The title bar's optional items: which show at a width. The breadcrumb goes first, then the Jump
+/// field (a button with its icon takes its place), then the words of the server's state (its dot
+/// says it). Its sizes are logical, as the sidebars' are.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TitleFit {
     pub breadcrumb: bool,
-    pub jump_words: bool,
+    pub jump_field: bool,
+    pub server_state: bool,
 }
 
 /// The rail at the left of the window: the mark, a round button for each view, Settings at its
@@ -178,19 +155,21 @@ pub const CARD_RADIUS: f32 = 16.;
 const RAIL_BUTTON: f32 = 40.;
 const RAIL_GAP: f32 = 6.;
 /// The views of the rail, from its top. Settings is apart, at its end.
-const RAIL_VIEWS: [(View, &[u8], &str); 5] = [
+const RAIL_VIEWS: [(View, &[u8], &str); 6] = [
     (View::Sessions, crate::icons::SESSIONS, "Sessions"),
     (View::Today, crate::icons::TODAY, "Today"),
     (View::Board, crate::icons::TICKETS, "Board"),
     (View::PullRequests, crate::icons::PULL_REQUEST, "Pull requests"),
+    (View::Films, crate::icons::FILM, "Films"),
     (View::Usage, crate::icons::USAGE, "Usage"),
 ];
 
 /// The breadcrumb narrows down to this, with an ellipsis, before it goes.
 const BREADCRUMB: f32 = 150.;
-/// The Jump field with its words, and with only its icon and key.
-const JUMP_WORDS: f32 = 240.;
-const JUMP_SMALL: f32 = 120.;
+/// The Jump field, and the button it is in a window narrower than `JUMP_FIELD_FROM`.
+const JUMP_FIELD: f32 = 240.;
+const JUMP_BUTTON: f32 = BAR_BUTTON + 2.;
+const JUMP_FIELD_FROM: f32 = 850.;
 const BAR_BUTTON: f32 = 28.;
 const BAR_GAP: f32 = 8.;
 /// The window buttons of Windows (window_controls.rs).
@@ -206,6 +185,18 @@ pub fn pill_width(chars: usize) -> f32 {
     chars as f32 * 7. + 36.
 }
 
+/// The room the breadcrumb asks for, up to what it is sure to have.
+fn crumb_width(project: &str, worktree: &str) -> f32 {
+    let branch = if worktree.is_empty() { 0. } else { worktree.chars().count() as f32 * 7.4 + 20. };
+    (project.chars().count() as f32 * 7.5 + branch + BAR_GAP).min(BREADCRUMB)
+}
+
+/// Whether the project's name keeps its width in the breadcrumb: it is at most the half of what
+/// the breadcrumb is sure to have.
+fn name_stays(project: &str) -> bool {
+    project.chars().count() as f32 * 7.5 <= BREADCRUMB / 2.
+}
+
 /// What the title bar takes of the window's width whatever the width: the rail and the frame
 /// beside the card, its padding (on macOS the part of the traffic lights that is not over the
 /// rail), the four buttons, the pills that show, the window buttons of Windows, and the gaps. At
@@ -217,24 +208,29 @@ pub fn title_chrome(windows: bool, pills: &[f32], scale: f32) -> f32 {
     RAIL + INSET + padding + 4. * BAR_BUTTON + pills.iter().sum::<f32>() + gaps
 }
 
-/// `title_fit` for a title bar `width` pixels wide on the screen at `scale`, with these pills.
-pub fn title_fit_at(width: f32, scale: f32, windows: bool, pills: &[f32]) -> TitleFit {
-    title_fit(width / scale, title_chrome(windows, pills, scale))
+/// `title_fit` for a title bar `width` pixels wide on the screen at `scale`, with these pills and
+/// `state`, the room of the words of the server's state (0: it has none to say).
+pub fn title_fit_at(width: f32, scale: f32, windows: bool, pills: &[f32], state: f32) -> TitleFit {
+    title_fit(width / scale, title_chrome(windows, pills, scale), state)
 }
 
 /// Which optional items fit in a title bar `width` wide, where `chrome` is taken already.
-pub fn title_fit(width: f32, chrome: f32) -> TitleFit {
-    let mut free = width - chrome - JUMP_SMALL;
-    let jump_words = free >= JUMP_WORDS - JUMP_SMALL;
-    if jump_words {
-        free -= JUMP_WORDS - JUMP_SMALL;
+pub fn title_fit(width: f32, chrome: f32, state: f32) -> TitleFit {
+    let mut free = width - chrome - JUMP_BUTTON;
+    let server_state = state > 0. && free >= state;
+    if server_state {
+        free -= state;
     }
-    let breadcrumb = jump_words && free >= BREADCRUMB;
-    TitleFit { breadcrumb, jump_words }
+    let jump_field = width >= JUMP_FIELD_FROM && free >= JUMP_FIELD - JUMP_BUTTON;
+    if jump_field {
+        free -= JUMP_FIELD - JUMP_BUTTON;
+    }
+    TitleFit { breadcrumb: jump_field && free >= BREADCRUMB, jump_field, server_state }
 }
 
-/// A square button of the title bar with an icon; a button with nothing to do shows faint.
-fn bar_button(id: &'static str, glyph: &'static [u8], enabled: bool, pressed: bool) -> Stateful<gpui::Div> {
+/// A square button of the title bar with an icon, and what it does as its tip; a button with nothing
+/// to do shows faint.
+fn bar_button(id: &'static str, glyph: &'static [u8], tip: String, enabled: bool, pressed: bool) -> Stateful<gpui::Div> {
     let color = if enabled { theme::text_soft() } else { theme::faint() };
     div()
         .id(id)
@@ -245,7 +241,7 @@ fn bar_button(id: &'static str, glyph: &'static [u8], enabled: bool, pressed: bo
         .size(theme::sz(BAR_BUTTON))
         .rounded(theme::sz(6.))
         .when(pressed, |d| d.bg(theme::selected()))
-        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::hover())))
+        .when(enabled, |d| d.cursor_pointer().hover(|s| s.bg(theme::hover())).active(|s| s.bg(theme::selected())).tooltip(ui::tip(tip)))
         .child(crate::icons::icon(glyph, theme::sz(16.), theme::sz(16.), color))
 }
 
@@ -267,6 +263,9 @@ impl Workspace {
         }
         let (from, to) = (self.place(), Place { view, session: self.state.active_session.clone().filter(|_| view == View::Sessions) });
         record(&mut self.history, from, &to);
+        self.films_view_changes(view);
+        self.close_menus();
+        self.close_drawer();
         self.view = view;
     }
 
@@ -277,15 +276,19 @@ impl Workspace {
         let view = if open && self.first_run.is_none() { View::Sessions } else { self.view };
         let (from, to) = (self.place(), Place { view, session: Some(id.to_string()).filter(|_| view == View::Sessions) });
         record(&mut self.history, from, &to);
+        self.close_menus();
+        self.close_drawer();
         self.view = view;
     }
 
     /// Go to a view the way its row does: Board refreshes, Settings opens at its last section.
     pub fn go(&mut self, view: View, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_modal();
         match view {
             View::Today => self.show_today(cx),
             View::Board => self.show_tickets(cx),
             View::PullRequests => self.show_prs(cx),
+            View::Films => self.show_films(cx),
             View::Sessions => {
                 self.center = crate::center::Center::Session;
                 self.show_sessions(window, cx);
@@ -324,6 +327,7 @@ impl Workspace {
     /// Show a place from the back or forward list. That records nothing: the lists stay as the
     /// step left them.
     fn open_place(&mut self, place: Place, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_modal();
         let history = std::mem::take(&mut self.history);
         match place.session.filter(|_| place.view == View::Sessions) {
             Some(id) => {
@@ -336,74 +340,9 @@ impl Workspace {
         cx.notify();
     }
 
-    // ----- the panels ---------------------------------------------------------------------------
-
-    /// The left sidebar shows in every view but Settings (it has its own list) and the first run.
-    pub(crate) fn view_has_left(&self) -> bool {
-        !matches!(self.view, View::Settings | View::FirstRun)
-    }
-
-    /// The view has a right panel to show: the session's, or Today's (the manager, Inbox and
-    /// Activity). The ticket being read on the Board is a panel over the Board
-    /// (`tickets_view.rs`), not this one: it takes no width from the page, and nothing of the
-    /// window moves when it opens.
-    pub(crate) fn view_has_right(&self) -> bool {
-        matches!(self.view, View::Sessions | View::Today)
-    }
-
-    /// The width a sidebar shows at, in pixels on the screen: as the person left it, at the scale,
-    /// or narrower when the window is narrow (`fit_panels_at`). A sidebar that does not show has
-    /// the width it was left at. Scaled already: `px(self.sidebar_width())`, never `sz`.
-    pub(crate) fn shown_width(&self, side: Side) -> f32 {
-        let right_side = self.right_side();
-        let limit = |side: Side| (self.saved_width(side), crate::sessions_ui::edge_limits(side).0);
-        let left = (self.view_has_left() && !self.state.layout.left_hidden).then(|| limit(Side::Left));
-        let right = (self.view_has_right() && self.show_right).then(|| limit(right_side));
-        let scale = theme::scale();
-        let (left, right) = fit_panels_at(self.window_width, scale, left, right);
-        let shown = match side {
-            Side::Left => left,
-            _ if side == right_side => right,
-            _ => None,
-        };
-        shown.unwrap_or_else(|| self.saved_width(side) * scale)
-    }
-
-    /// The right panel's edge: the Board's reader keeps its own width.
-    fn right_side(&self) -> Side {
-        if self.view == View::Board { Side::Tickets } else { Side::Right }
-    }
-
-    /// Hide or show a sidebar (the right panel and the Board's reader are one), and keep it so.
-    pub(crate) fn set_hidden(&mut self, side: Side, hidden: bool) {
-        match side {
-            Side::Left => self.state.layout.left_hidden = hidden,
-            Side::Right | Side::Tickets => {
-                self.state.layout.right_hidden = hidden;
-                self.show_right = !hidden;
-            }
-        }
-    }
-
-    pub fn toggle_left(&mut self, cx: &mut Context<Self>) {
-        if !self.view_has_left() {
-            return;
-        }
-        self.set_hidden(Side::Left, !self.state.layout.left_hidden);
-        self.save();
-        cx.notify();
-    }
-
-    pub fn toggle_right(&mut self, cx: &mut Context<Self>) {
-        if !self.view_has_right() {
-            return;
-        }
-        self.set_hidden(Side::Right, self.show_right);
-        self.save();
-        cx.notify();
-    }
-
     pub fn toggle_popover(&mut self, popover: Popover, cx: &mut Context<Self>) {
+        self.close_menus();
+        self.close_drawer();
         self.popover = if self.popover == Some(popover) { None } else { Some(popover) };
         cx.notify();
     }
@@ -431,14 +370,22 @@ impl Workspace {
         // The width of the card: what the views, the sidebars and the bars share.
         self.window_width = (f32::from(window.viewport_size().width) - f32::from(theme::sz(RAIL + INSET))).max(0.);
         let rail = self.render_rail(window, cx);
+        self.keyboard_from_dialog(window, cx);
+        self.drawer_settle(window, cx);
         let modal = self.modal.as_ref().map(|m| m.render(self, window, cx));
+        // The dialog on top, for a message that comes while one is open.
+        let dialog = if self.gh.files.tabs.ask.is_some() { Some(&self.unsaved_dialog) } else { modal.is_some().then_some(&self.dialog) };
+        let dialog = dialog.map(|keeps| keeps.card.clone());
         let title_bar = frames::part(frames::Part::Title, || self.render_title_bar(window, cx).into_any_element());
-        let has_left = self.view_has_left();
-        let left = (has_left && !self.state.layout.left_hidden).then(|| frames::part(frames::Part::Left, || self.render_left(window, cx)));
+        let left = self.side_shows(Side::Left).then(|| frames::part(frames::Part::Left, || self.render_left(window, cx)));
         let main = frames::part(frames::Part::Main, || self.render_main(window, cx));
-        let has_right = self.view_has_right();
-        let right = if has_right && self.show_right { frames::part_some(frames::Part::Right, || self.render_right(window, cx)) } else { None };
-        let right_side = self.right_side();
+        let right = if self.side_shows(Side::Right) { frames::part_some(frames::Part::Right, || self.render_right(window, cx)) } else { None };
+        // A side that lies over the centre has no edge to drag; one that is hidden in a wide window
+        // keeps it, so a drag brings it back.
+        let left_edge = self.view_has_left() && !self.side_lies_over(Side::Left);
+        let right_edge = self.view_has_right() && !self.side_lies_over(Side::Right);
+        let (left, over_left) = if left_edge { (left, None) } else { (None, left.map(|panel| self.render_drawer(Side::Left, panel, cx))) };
+        let (right, over_right) = if right_edge { (right, None) } else { (None, right.map(|panel| self.render_drawer(Side::Right, panel, cx))) };
         // The first run has no status bar: nothing of it is in use yet.
         let status_bar = (self.view != View::FirstRun).then(|| frames::part(frames::Part::Status, || self.render_status_bar(cx).into_any_element()));
         let popover = self.popover.map(|p| self.render_popover(p, window, cx));
@@ -447,16 +394,17 @@ impl Workspace {
         // panel) or while a popover of the status bar takes that corner. A toast goes above the
         // bubble, and to the left of the open panel.
         let bubble = (self.view != View::FirstRun && self.popover.is_none()).then(|| self.render_manager_bubble(window, cx)).flatten();
-        let toast_bottom = if bubble.is_some() && !self.mchat.overlay { 96. } else { 40. };
+        let toast_bottom = if self.orb_floats() && !self.mchat.overlay { 96. } else { 40. };
         // On Today the manager's box is at the foot of the right panel: a toast goes beside the
         // panel, not on the box.
-        let toast_right = if bubble.is_some() && self.mchat.overlay {
-            theme::sz(428.)
+        let beside = if bubble.is_some() && self.mchat.overlay {
+            theme::sz(412.)
         } else if self.assistant_docked() {
-            px(self.right_width()) + theme::sz(16.)
+            px(self.right_width())
         } else {
-            theme::sz(16.)
+            px(0.)
         };
+        let (toast_right, toast_width) = crate::notify_ui::toast_place(window.viewport_size().width, beside, theme::scale());
         // The card: all but the rail. The title bar and the status bar round its corners.
         let card = div()
             .flex()
@@ -470,15 +418,17 @@ impl Workspace {
             .child(title_bar)
             .child(
                 div()
+                    .relative()
                     .flex()
                     .flex_1()
                     .min_h_0()
                     .children(left)
-                    // A hidden sidebar keeps its edge, so a drag brings it back.
-                    .when(has_left, |d| d.child(self.resize_handle(Side::Left, cx)))
+                    .when(left_edge, |d| d.child(self.resize_handle(Side::Left, cx)))
                     .child(main)
-                    .when(has_right, |d| d.child(self.resize_handle(right_side, cx)))
-                    .children(right),
+                    .when(right_edge, |d| d.child(self.resize_handle(Side::Right, cx)))
+                    .children(right)
+                    .children(over_left)
+                    .children(over_right),
             )
             .children(status_bar);
         let shell = div()
@@ -486,6 +436,12 @@ impl Workspace {
             .flex()
             .bg(theme::rail())
             .children(frames::first_mark())
+            // For the tips (`ui::tip`): anywhere in the window, dialogs and menus too.
+            .child(
+                canvas(|_, _, _| (), |_, (), window, _| window.on_mouse_event(|_: &MouseUpEvent, phase, _, _| if phase.capture() { ui::pointer_released() }))
+                    .absolute()
+                    .size_0(),
+            )
             .child(rail)
             .child(
                 div()
@@ -502,29 +458,15 @@ impl Workspace {
             .children(bubble)
             .when_some(self.render_kit(cx), |d, kit| d.child(kit))
             .when_some(self.render_backdrop_page(window, cx), |d, page| d.child(page))
-            .when_some(self.render_row_menu(cx), |d, menu| d.child(menu))
+            .when_some(self.render_row_menu(window, cx), |d, menu| d.child(menu))
             .when_some(modal, |d, modal| d.child(modal))
             .when_some(self.render_palette(cx), |d, palette| d.child(palette))
-            .when_some(self.toast.as_ref().map(|t| t.0.clone()), |d, message| {
-                d.child(
-                    deferred(
-                        div()
-                            .absolute()
-                            .bottom(theme::sz(toast_bottom))
-                            .right(toast_right)
-                            .max_w(theme::sz(460.))
-                            .px_4()
-                            .py_3()
-                            .rounded_lg()
-                            .border_1()
-                            .border_color(theme::border_strong())
-                            .bg(theme::selected())
-                            .text_color(theme::text())
-                            .shadow_lg()
-                            .child(message),
-                    )
-                    .with_priority(3),
-                )
+            .when_some(self.toast.as_ref().map(|t| crate::notify_ui::cut_short(&t.0)), |d, message| {
+                // Beside a dialog, and not at the foot of the window, where its buttons may be.
+                d.child(match dialog {
+                    Some(card) => deferred(crate::notify_ui::ToastOverDialog::new(message, card)).with_priority(9),
+                    None => deferred(div().absolute().bottom(theme::sz(toast_bottom)).right(toast_right).child(crate::notify_ui::toast_box(message).max_w(toast_width))).with_priority(3),
+                })
             })
             .children(frames::last_mark())
             .into_any_element();
@@ -541,6 +483,7 @@ impl Workspace {
             View::Today => self.render_today(window, cx),
             View::Board => self.render_tickets(window, cx),
             View::PullRequests => self.render_prs(window, cx),
+            View::Films => self.render_films(window, cx),
             View::Usage => self.render_usage(window, cx),
             View::Settings => self.render_settings(window, cx),
             View::FirstRun => self.render_first_run(window, cx),
@@ -597,7 +540,7 @@ impl Workspace {
             .px(theme::sz(10.))
             .rounded(theme::sz(8.))
             .border_1()
-            .border_color(theme::border())
+            .border_color(theme::button_edge())
             .bg(theme::raised())
             .text_color(theme::text_soft())
             .cursor_pointer()
@@ -609,15 +552,7 @@ impl Workspace {
         // The tree keeps where it was scrolled to from frame to frame.
         let scroll = window.use_keyed_state("left-tree-scroll", cx, |_, _| gpui::ScrollHandle::new()).read(cx).clone();
         let tree = frames::part(frames::Part::Tree, || div().flex().flex_none().flex_col().px(theme::sz(6.)).pt(theme::sz(4.)).pb(theme::sz(10.)).children(self.render_tree(cx)).into_any_element());
-        div()
-            .flex()
-            .flex_col()
-            .flex_none()
-            .w(px(self.sidebar_width()))
-            .h_full()
-            .bg(theme::panel())
-            .border_r_1()
-            .border_color(theme::border())
+        self.side_frame(Side::Left)
             .child(header)
             .child(new_session)
             .child(ui::scroll_area("left-tree", &scroll, tree))
@@ -636,7 +571,7 @@ impl Workspace {
         let view = self.view;
         // Today: what is due or late, what waits for the person's OK, and what the manager holds
         // for them (a message to allow, a follow-up to look at again); Board: review requests.
-        let counts = [0, self.today_view().due + self.control.approvals.len() + self.manager_waits().len(), self.tickets.reviews.len(), self.prs_count(), 0];
+        let counts = [0, self.today_view().due + self.control.approvals.len() + self.manager_waits().len(), self.tickets.reviews.len(), self.prs_count(), 0, 0];
         let at = RAIL_VIEWS.iter().position(|(v, _, _)| *v == view);
         let step = theme::sz(RAIL_BUTTON + RAIL_GAP);
         let views = div()
@@ -785,6 +720,7 @@ impl Workspace {
             _ if self.view == View::Today => ("Today".to_string(), String::new()),
             _ if self.view == View::FirstRun => ("Set up Glasscode".to_string(), String::new()),
             _ if self.view == View::PullRequests => ("Pull requests".to_string(), "GitHub".to_string()),
+            _ if self.view == View::Films => ("Films".to_string(), String::new()),
             _ if self.view == View::Board => (
                 "Board".to_string(),
                 {
@@ -811,17 +747,19 @@ impl Workspace {
             None => ("No project".into(), String::new()),
             },
         };
+        let crumb = crumb_width(&project, &worktree);
         let switch = self.render_switch_buttons(cx);
         let update = self.update_pill(cx);
         let fit = {
-            let mut pills = vec![pill_width(if self.server.config.is_none() { 7 } else { self.server.name().chars().count() + if self.server.connected() { 0 } else { 13 } })];
+            let (_, name, state) = self.server_words();
+            let mut pills = vec![pill_width(name.chars().count())];
             if update.is_some() {
                 pills.push(pill_width("Restart to update".chars().count()));
             }
             if switch.is_some() {
                 pills.push(pill_width("Moving 10 of 10…".chars().count()));
             }
-            title_fit_at(f32::from(window.viewport_size().width), theme::scale(), cfg!(windows), &pills)
+            title_fit_at(f32::from(window.viewport_size().width), theme::scale(), cfg!(windows), &pills, state.map_or(0., |words| words.chars().count() as f32 * 7.))
         };
         // The first run ends only through its own buttons: back, forward and Jump wait for it.
         let flow = self.first_run.is_some();
@@ -829,6 +767,11 @@ impl Workspace {
         let can_forward = !self.history.1.is_empty() && !flow;
         let has_left = self.view_has_left();
         let has_right = self.view_has_right();
+        let (left_shows, right_shows) = (self.side_shows(Side::Left), self.side_shows(Side::Right));
+        let word = |shows: bool| if shows { "Hide" } else { "Show" };
+        let left_tip = format!("{} the sidebar  {}", word(left_shows), crate::keymap::label(&ToggleLeftPanel));
+        let right_tip = format!("{} the side panel  {}", word(right_shows), crate::keymap::label(&ToggleRightPanel));
+        let jump_button = !flow && !fit.jump_field;
         div()
             .flex()
             .flex_none()
@@ -853,27 +796,36 @@ impl Workspace {
             // (each grows from nothing), so the field is in the middle of the window on every page
             // and stays there when a side panel opens or the breadcrumb changes. Only when one
             // side needs more than its half does the field move.
-            // The left part keeps its three buttons: in a narrow window the field narrows for them.
-            .child(div().flex().flex_1().min_w(theme::sz(3. * BAR_BUTTON + 4.)).items_center().gap_2().overflow_hidden()
-            .child(
+            // The left part keeps its buttons: in a narrow window the field narrows for them, and is
+            // then a button among them.
+            // The breadcrumb too keeps what it needs (`TitleFit` has the room for it).
+            .child(div().flex().flex_1().min_w(theme::sz(if flow { 0. } else { 3. * BAR_BUTTON + 4. } + if jump_button { JUMP_BUTTON } else { 0. } + if !flow && fit.breadcrumb { crumb } else { 0. })).items_center().gap_2().overflow_hidden()
+            // The first run has no sidebar, no side panel and no way back: their buttons wait for it.
+            .when(!flow, |d| d.child(
                 div()
                     .flex()
                     .flex_none()
                     .items_center()
                     .gap_0p5()
                     .child(crate::window_controls::clickable(
-                        bar_button("title-left-panel", crate::icons::PANEL_LEFT, has_left, has_left && !self.state.layout.left_hidden)
-                            .when(has_left, |b| b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_left(cx)))),
+                        bar_button("title-left-panel", crate::icons::PANEL_LEFT, left_tip, has_left, left_shows)
+                            .when(has_left, |b| b.on_click(cx.listener(|this, click: &ClickEvent, _, cx| this.toggle_side(Side::Left, !click.is_keyboard(), cx)))),
                     ))
                     .child(crate::window_controls::clickable(
-                        bar_button("title-back", crate::icons::BACK, can_back, false)
+                        bar_button("title-back", crate::icons::BACK, format!("Back  {}", crate::keymap::label(&GoBack)), can_back, false)
                             .when(can_back, |b| b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_back(window, cx)))),
                     ))
                     .child(crate::window_controls::clickable(
-                        bar_button("title-forward", crate::icons::FORWARD, can_forward, false)
+                        bar_button("title-forward", crate::icons::FORWARD, format!("Forward  {}", crate::keymap::label(&GoForward)), can_forward, false)
                             .when(can_forward, |b| b.on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.go_forward(window, cx)))),
-                    )),
-            )
+                    ))
+                    .when(jump_button, |d| {
+                        d.child(crate::window_controls::clickable(
+                            bar_button("title-search", crate::icons::SEARCH, format!("Search or jump to anything  {}", crate::keymap::label(&OpenPalette)), true, false)
+                                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx))),
+                        ))
+                    }),
+            ))
             .when(fit.breadcrumb, |d| {
                 d.child(
                     div()
@@ -886,36 +838,41 @@ impl Workspace {
                         .text_color(theme::muted())
                         .overflow_hidden()
                         .whitespace_nowrap()
-                        .child(project)
+                        // The branch gives way first: the start of it is enough. A short name of a
+                        // project never does: "sh…" says nothing.
+                        .child(if name_stays(&project) { div().flex_none().child(project) } else { div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().child(project) })
                         .when(!worktree.is_empty(), |d| {
-                            d.child(div().text_color(theme::faint()).child("/"))
-                                .child(div().min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(worktree))
+                            d.child(div().flex_none().text_color(theme::faint()).child("/"))
+                                // A branch is in the code font; the service of a page is a name.
+                                .child(div().flex_shrink(5.).min_w_0().overflow_hidden().text_ellipsis().when(!matches!(self.view, View::Board | View::PullRequests), |d| d.font_family(theme::MONO_FONT)).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(worktree))
                         }),
                 )
             }))
             // Jump: the command palette.
-            .when(!flow, |d| d.child(
+            .when(!flow && fit.jump_field, |d| d.child(
                 div()
                     .id("title-search")
                     // Windows: a press opens the palette, it does not move the window.
                     .when(cfg!(windows), |d| d.occlude())
                     .flex()
-                    .when(fit.jump_words, |d| d.w(theme::sz(460.)).flex_shrink(1.).min_w(theme::sz(180.)))
-                    .when(!fit.jump_words, |d| d.flex_none())
+                    .w(theme::sz(460.))
+                    .flex_shrink(1.)
+                    .min_w(theme::sz(180.))
                     .items_center()
                     .gap_2()
                     .h(theme::sz(30.))
                     .px_2p5()
                     .rounded(theme::sz(8.))
                     .border_1()
-                    .border_color(theme::border_strong())
+                    .border_color(theme::button_edge())
                     .bg(theme::raised())
                     .text_color(theme::muted())
                     .cursor_pointer()
                     .hover(|s| s.border_color(theme::faint()))
+                    .active(|s| s.bg(theme::hover()))
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_palette(window, cx)))
                     .child(crate::icons::icon(crate::icons::SEARCH, theme::sz(14.), theme::sz(14.), theme::faint()))
-                    .when(fit.jump_words, |d| d.child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child("Search sessions, tickets and commands")))
+                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child("Search sessions, tickets and commands"))
                     .child(ui::kbd(crate::keymap::label(&OpenPalette))),
             ))
             // The pills give way before anything overlaps or the window buttons leave the bar: a
@@ -933,12 +890,12 @@ impl Workspace {
                     .when_some(self.render_glasses_icon(cx), |d, icon| d.child(crate::window_controls::clickable(icon)))
                     .when_some(switch, |d, buttons| d.child(crate::window_controls::clickable(buttons)))
                     .when_some(update, |d, pill| d.child(crate::window_controls::clickable(pill)))
-                    .child(div().flex().flex_shrink(1.).min_w_0().overflow_hidden().child(crate::window_controls::clickable(self.server_pill(cx)))),
+                    .when(!flow, |d| d.child(div().flex().flex_shrink(1.).min_w_0().overflow_hidden().child(crate::window_controls::clickable(self.server_pill(fit.server_state, cx))))),
             )
-            .child(crate::window_controls::clickable(
-                bar_button("title-right-panel", crate::icons::PANEL_RIGHT, has_right, has_right && self.show_right)
-                    .when(has_right, |b| b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_right(cx)))),
-            ))
+            .when(!flow, |d| d.child(crate::window_controls::clickable(
+                bar_button("title-right-panel", crate::icons::PANEL_RIGHT, right_tip, has_right, right_shows)
+                    .when(has_right, |b| b.on_click(cx.listener(|this, click: &ClickEvent, _, cx| this.toggle_side(Side::Right, !click.is_keyboard(), cx)))),
+            )))
             .when(cfg!(windows), |d| {
                 d.child(crate::window_controls::WindowControls)
             }))
@@ -983,17 +940,15 @@ impl Workspace {
             )
     }
 
-    /// The left side of the status bar: a usage meter for each account with limits and their
-    /// refresh (U17), then the items the bar had: branch, changes, GitHub account, CLI versions,
-    /// saved sessions, and the agent with its account. In a narrow window parts give way in the
-    /// order of `status_bar::fit_at`: the meters' words and week meters first.
+    /// The left side of the status bar: the branch, the changes and the agent with its account of the
+    /// session on screen, which always show; then the usage meters with their refresh (U17), the
+    /// GitHub account, the CLI versions and the saved sessions, which give way in a narrow window
+    /// (`status_bar::fit`).
     pub fn status_left(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let session = self.active_session();
         let account = session.and_then(|s| {
-            s.account_id
-                .as_deref()
-                .and_then(|id| self.state.account(id))
-                .map(|a| format!("{} · {}", s.agent.name(), a.display()))
+            let account = s.account_id.as_deref().and_then(|id| self.state.account(id))?;
+            Some((format!("{} · {}", s.agent.name(), account.label), format!("{} · {}", s.agent.name(), account.display())))
         });
         let cli_warning = self
             .cli_status
@@ -1015,15 +970,9 @@ impl Workspace {
         } else {
             Some(cli_ok).filter(|ok| !ok.is_empty())
         };
-        let branch = format!(
-            "⎇ {}",
-            session.map(|s| s.branch.clone()).unwrap_or_default()
-        );
-        let changes = if self.changes.is_empty() {
-            "Clean".to_string()
-        } else {
-            format!("{} changed", self.changes.len())
-        };
+        // Of the session on screen: without one there is nothing to say.
+        let branch = session.map(|s| format!("⎇ {}", s.branch));
+        let changes = session.map(|_| if self.changes.is_empty() { "Clean".to_string() } else { format!("{} changed", self.changes.len()) });
         let github =
             session.and_then(|s| crate::github_accounts_ui::status_label(self, &s.project_id));
         let saved = {
@@ -1041,22 +990,19 @@ impl Workspace {
         };
         let usage = self.status_accounts();
         let texts = crate::status_bar::Texts {
-            branch: &branch,
-            changes: &changes,
+            branch: branch.as_deref(),
+            changes: changes.as_deref(),
+            account: account.as_ref().map(|(short, long)| (short.as_str(), long.as_str())),
             github: github.as_deref(),
             cli: cli.as_deref(),
+            warning,
             saved: &saved,
-            account: account.as_deref(),
         };
-        let fit = crate::status_bar::fit_at(
-            self.window_width,
-            theme::scale(),
-            &usage,
-            &texts,
-            self.status_summary().as_ref(),
-        );
-        // The long items also end in an ellipsis; the branch and the GitHub account keep their
-        // room up to a width.
+        // The bar counts the orb's room; it is free where the orb is not in the bar.
+        let orb = self.orb_in_bar();
+        let width = self.window_width / theme::scale() + if orb { 0. } else { crate::status_bar::ORB_ITEM };
+        let fit = crate::status_bar::fit(self.window_logical(), width, &usage, &texts, self.status_summary().as_ref());
+        // Each ends in an ellipsis at its width, or before where the bar has no room at all.
         let item = || {
             div()
                 .min_w_0()
@@ -1064,17 +1010,18 @@ impl Workspace {
                 .whitespace_nowrap()
                 .text_ellipsis()
         };
-        let kept = |width: f32| item().flex_none().max_w(theme::sz(width));
-        let mut items = self.status_usage(&usage, fit, cx);
-        items.push(
-            kept(180.)
-                .font_family(theme::MONO_FONT)
-                .child(branch)
-                .into_any_element(),
-        );
-        items.push(div().flex_none().child(changes).into_any_element());
+        let kept = |width: f32| item().flex_shrink(1.).max_w(theme::sz(width));
+        let mut items: Vec<AnyElement> = Vec::new();
+        if let Some(branch) = branch {
+            items.push(kept(crate::status_bar::BRANCH_MAX).font_family(theme::MONO_FONT).child(branch).into_any_element());
+        }
+        items.extend(changes.map(|changes| div().flex_none().whitespace_nowrap().child(changes).into_any_element()));
+        if let Some((short, long)) = account {
+            items.push(kept(crate::status_bar::ACCOUNT_MAX).child(if fit.plan { long } else { short }).into_any_element());
+        }
+        items.extend(self.status_usage(&usage, fit, cx));
         if let Some(label) = github.filter(|_| fit.github) {
-            items.push(kept(200.).child(label).into_any_element());
+            items.push(kept(crate::status_bar::GITHUB_MAX).child(label).into_any_element());
         }
         if let Some(cli) = cli.filter(|_| fit.cli) {
             items.push(
@@ -1101,9 +1048,6 @@ impl Workspace {
                     .child(item().child(saved))
                     .into_any_element(),
             );
-        }
-        if let Some(account) = account.filter(|_| fit.account) {
-            items.push(item().child(account).into_any_element());
         }
         items
     }
@@ -1444,70 +1388,9 @@ mod tests {
         assert_eq!(history.0.last(), Some(&at(View::Sessions, Some(&(HISTORY_LEN + 9).to_string()))));
     }
 
-    /// At 900 px the centre keeps 320 px where it can: the right panel narrows first, to its
-    /// narrowest, then the left sidebar. A wide window changes nothing.
-    #[test]
-    fn the_sidebars_narrow_for_the_centre() {
-        let left = Some((300., 220.));
-        assert_eq!(fit_panels(1440., left, Some((420., 300.))), (Some(300.), Some(420.)));
-        assert_eq!(fit_panels(900., left, Some((420., 300.))), (Some(280.), Some(300.)), "Sessions at 900 px");
-        assert_eq!(fit_panels(900., left, Some((540., 400.))), (Some(220.), Some(400.)), "the Board's reader at 900 px");
-        assert_eq!(fit_panels(900., left, None), (Some(300.), None));
-        assert_eq!(fit_panels(900., None, Some((760., 300.))), (None, Some(580.)));
-        assert_eq!(fit_panels(600., left, Some((420., 300.))), (Some(220.), Some(300.)), "never below their narrowest");
-    }
-
     /// The scales of `Appearance.scale`, and the window's smallest width (main.rs).
     const SCALES: [f32; 4] = [0.9, 1., 1.15, 1.3];
     const NARROWEST: f32 = 900.;
-
-    fn close(a: Option<f32>, b: f32) -> bool {
-        a.is_some_and(|a| (a - b).abs() < 0.01)
-    }
-
-    /// The widths kept are at 100 %: a sidebar shows `scale` times as wide in a wide window. In
-    /// the narrowest window at 130 % it narrows as at 100 % in a window of 900 / 1.3 = 692 px.
-    #[test]
-    fn the_sidebars_grow_with_the_scale() {
-        let (left, right, reader) = (Some((300., 220.)), Some((420., 300.)), Some((540., 400.)));
-        let (l, r) = fit_panels_at(1920., 1.3, left, right);
-        assert!(close(l, 390.) && close(r, 546.), "{l:?} {r:?}");
-        let (l, r) = fit_panels_at(1440., 0.9, left, right);
-        assert!(close(l, 270.) && close(r, 378.), "{l:?} {r:?}");
-        // Sessions at 900 px and 130 %: both at their narrowest, the centre 224 px.
-        let (l, r) = fit_panels_at(NARROWEST, 1.3, left, right);
-        assert!(close(l, 286.) && close(r, 390.), "{l:?} {r:?}");
-        // The Board's reader: the centre keeps 94 px, the least of all.
-        let (l, r) = fit_panels_at(NARROWEST, 1.3, left, reader);
-        assert!(close(l, 286.) && close(r, 520.), "{l:?} {r:?}");
-        assert_eq!(fit_panels_at(1440., 1., left, right), fit_panels(1440., left, right), "100 % is as before");
-    }
-
-    /// A change of scale never hides a sidebar and never makes the two wider than the window,
-    /// at any width the window can have, with the sidebars at any width a drag leaves.
-    #[test]
-    fn no_scale_hides_a_sidebar_or_overflows_the_window() {
-        let (left_min, left_max) = crate::sessions_ui::edge_limits(Side::Left);
-        for scale in SCALES {
-            for width in [NARROWEST, 1000., 1280., 1440., 2560.] {
-                for right_side in [Side::Right, Side::Tickets] {
-                    let (right_min, right_max) = crate::sessions_ui::edge_limits(right_side);
-                    // The sidebars share the card: the window less the rail and the frame.
-                    let width = width - (RAIL + INSET) * scale;
-                    for (wanted_left, wanted_right) in [(left_min, right_min), (300., 420.), (left_max, right_max)] {
-                        let (l, r) = fit_panels_at(width, scale, Some((wanted_left, left_min)), Some((wanted_right, right_min)));
-                        let (l, r) = (l.expect("the left sidebar shows"), r.expect("the right panel shows"));
-                        assert!(l + r <= width, "{l} + {r} in {width} px at {scale}");
-                        assert!(l >= left_min * scale - 0.01 && r >= right_min * scale - 0.01, "never below their narrowest at {scale}");
-                    }
-                    let (l, r) = fit_panels_at(width, scale, None, Some((right_max, right_min)));
-                    assert!(l.is_none() && r.is_some_and(|r| r <= width));
-                }
-            }
-        }
-        // A drag hides below this, so a sidebar at its narrowest is not near hiding.
-        assert!(left_min > HIDE_BELOW);
-    }
 
     #[test]
     fn the_right_tab_goes_round() {
@@ -1522,76 +1405,92 @@ mod tests {
         assert!(right_tab_from("ci").is_none(), "an unknown tab is the default");
     }
 
+    /// The room of the words of a server's state.
+    const OFFLINE: f32 = 10. * 7.;
+
     /// At the smallest window (900 px) nothing overlaps: the optional items go first. A quiet bar
-    /// has only the "Server…" pill; then the update pill comes; a busy bar also has a move in
-    /// progress and a server with a long name that is connecting.
+    /// has only the "Server" pill; then the update pill comes; a busy bar also has a move in
+    /// progress and a server with a long name that is offline.
     #[test]
     fn the_title_bar_fits_at_each_width() {
-        let server = pill_width("Server…".chars().count());
+        let server = pill_width("Server".chars().count());
         let update = pill_width("Restart to update".len());
         let quiet = [server];
         let updating = [server, update];
-        let busy = [pill_width("my-build-server · connecting".chars().count()), update, pill_width("Moving 10 of 10…".chars().count())];
-        let all = TitleFit { breadcrumb: true, jump_words: true };
-        let none = TitleFit { breadcrumb: false, jump_words: false };
+        let busy = [pill_width("my-build-server".chars().count()), update, pill_width("Moving 10 of 10…".chars().count())];
+        let all = TitleFit { breadcrumb: true, jump_field: true, server_state: false };
         for windows in [true, false] {
             for width in [900., 1100., 1600.] {
-                assert_eq!(title_fit_at(width, 1., windows, &quiet), all, "a quiet bar at {width} px (Windows: {windows})");
+                assert_eq!(title_fit_at(width, 1., windows, &quiet, 0.), all, "a quiet bar at {width} px (Windows: {windows})");
             }
         }
-        let fit = |width: f32, pills: &[f32]| title_fit_at(width, 1., true, pills);
-        assert_eq!(fit(900., &updating), TitleFit { breadcrumb: false, jump_words: true });
-        assert_eq!((fit(1100., &updating), fit(1600., &updating)), (all, all));
-        assert_eq!((fit(900., &busy), fit(1100., &busy), fit(1600., &busy)), (none, none, all));
-        // The rest fits even then: all but the server pill (which clips) and the small Jump field.
-        assert!(title_chrome(true, &busy[1..], 1.) + JUMP_SMALL <= 900.);
+        let fit = |width: f32, pills: &[f32], state: f32| title_fit_at(width, 1., true, pills, state);
+        assert_eq!(fit(900., &updating, 0.), TitleFit { breadcrumb: false, ..all });
+        assert_eq!((fit(1100., &updating, 0.), fit(1600., &updating, 0.)), (all, all));
+        // The field goes before the words of the server's state, and these go last.
+        let fits: Vec<TitleFit> = (900..1600).rev().step_by(10).map(|width| fit(width as f32, &busy, OFFLINE)).collect();
+        assert!(fits.contains(&TitleFit { breadcrumb: false, jump_field: false, server_state: true }), "{fits:?}");
+        assert!(fits.iter().all(|f| f.server_state || (!f.jump_field && !f.breadcrumb)), "{fits:?}");
+        assert_eq!(fit(900., &busy, OFFLINE), TitleFit { breadcrumb: false, jump_field: false, server_state: false });
+        assert_eq!(fit(1600., &busy, OFFLINE), TitleFit { server_state: true, ..all });
+        // The rest fits even then.
+        assert!(title_chrome(true, &busy, 1.) + JUMP_BUTTON <= 900.);
     }
 
-    /// At each scale the items the bar shows fit in it. At 130 % in the narrowest window a quiet
-    /// bar keeps the Jump field's words; with the update pill too, the server pill clips.
+    /// The Jump field is a button in a window under 850, whatever else the bar has.
+    #[test]
+    fn the_jump_field_folds_to_a_button() {
+        let chrome = title_chrome(true, &[], 1.);
+        assert!(title_fit(JUMP_FIELD_FROM, chrome, 0.).jump_field);
+        assert!(!title_fit(JUMP_FIELD_FROM - 1., chrome, 0.).jump_field);
+    }
+
+    /// At each scale the items the bar shows fit in it.
     #[test]
     fn the_title_bar_fits_at_each_scale() {
-        let server = pill_width("Server…".chars().count());
+        let server = pill_width("Server".chars().count());
         let update = pill_width("Restart to update".len());
-        let busy = [pill_width("my-build-server · connecting".chars().count()), update, pill_width("Moving 10 of 10…".chars().count())];
+        let long = pill_width("my-build-server".chars().count());
         for scale in SCALES {
             for windows in [true, false] {
-                for width in [NARROWEST, 1100., 1440., 1600.] {
-                    for pills in [&[server][..], &[server, update][..]] {
-                        let fit = title_fit_at(width, scale, windows, pills);
+                for width in [NARROWEST, 1000., 1100., 1440., 1600.] {
+                    for (pills, state) in [(&[server][..], 0.), (&[server, update][..], 0.), (&[long][..], OFFLINE), (&[long, update][..], OFFLINE)] {
+                        let fit = title_fit_at(width, scale, windows, pills, state);
                         let shown = title_chrome(windows, pills, scale)
-                            + if fit.jump_words { JUMP_WORDS } else { JUMP_SMALL }
-                            + if fit.breadcrumb { BREADCRUMB } else { 0. };
-                        // With the rail, the update pill does not fit at 130 % in the narrowest
-                        // window: the bar is at its smallest then, and the server pill clips.
-                        let clips = pills.len() == 2 && scale >= 1.3 && width == NARROWEST;
-                        if clips {
-                            assert_eq!(fit, TitleFit { breadcrumb: false, jump_words: false }, "the smallest bar at {scale} (Windows: {windows})");
-                            assert!((shown - server) * scale <= width, "all but the server pill at {scale} (Windows: {windows})");
-                            continue;
-                        }
+                            + if fit.jump_field { JUMP_FIELD } else { JUMP_BUTTON }
+                            + if fit.breadcrumb { BREADCRUMB } else { 0. }
+                            + if fit.server_state { state } else { 0. };
                         assert!(shown * scale <= width + 0.01, "{shown} at {scale} in {width} px (Windows: {windows}, {} pills)", pills.len());
                     }
                 }
-                // The busy bar does not fit there at 130 %; the pills give way (they clip, from
-                // the right), and all the rest fits without them.
-                assert!(title_chrome(windows, &[], scale) + JUMP_SMALL <= NARROWEST / scale, "all but the pills at {scale}");
+                // With a move and an update too, the pills do not fit there at 130 %: they clip, from
+                // the right, and all the rest fits without them.
+                assert!(title_chrome(windows, &[], scale) + JUMP_BUTTON <= NARROWEST / scale, "all but the pills at {scale}");
             }
         }
-        let quiet = TitleFit { breadcrumb: false, jump_words: true };
-        let none = TitleFit { breadcrumb: false, jump_words: false };
-        assert_eq!(title_fit_at(NARROWEST, 1.3, true, &[server]), quiet);
-        assert_eq!(title_fit_at(NARROWEST, 1.3, false, &[server]), quiet);
-        assert_eq!(title_fit_at(NARROWEST, 1.3, true, &[server, update]), none);
-        assert_eq!(title_fit_at(NARROWEST, 1.3, true, &busy), none);
-        assert_eq!(title_fit_at(1600., 1.3, true, &[server]), TitleFit { breadcrumb: true, jump_words: true });
+        let small = |pills: &[f32], state: f32| title_fit_at(NARROWEST, 1.3, true, pills, state);
+        assert_eq!(small(&[server], 0.), TitleFit { breadcrumb: false, jump_field: false, server_state: false });
+        assert_eq!(small(&[long], OFFLINE), TitleFit { breadcrumb: false, jump_field: false, server_state: true }, "it says that the server is offline");
+        assert_eq!(small(&[long, update], OFFLINE), TitleFit { breadcrumb: false, jump_field: false, server_state: false }, "the dot says it");
+        assert!(title_fit_at(1600., 1.3, true, &[server], 0.).breadcrumb);
+    }
+
+    #[test]
+    fn a_short_project_name_is_never_cut_in_the_breadcrumb() {
+        assert!(name_stays("shop") && name_stays("glasscode"));
+        assert!(!name_stays("customer-notifications-and-billing-platform"));
+        // Beside a long branch the breadcrumb asks for all it can have, and the name has its part.
+        assert!(crumb_width("shop", &"b".repeat(80)) - 4. * 7.5 > BREADCRUMB / 2.);
     }
 
     #[test]
     fn the_title_bar_drops_the_breadcrumb_first() {
-        let chrome = title_chrome(true, &[pill_width(7)], 1.);
-        assert_eq!(title_fit(chrome + JUMP_WORDS + BREADCRUMB, chrome), TitleFit { breadcrumb: true, jump_words: true });
-        assert_eq!(title_fit(chrome + JUMP_WORDS + BREADCRUMB - 1., chrome), TitleFit { breadcrumb: false, jump_words: true });
-        assert_eq!(title_fit(chrome + JUMP_WORDS - 1., chrome), TitleFit { breadcrumb: false, jump_words: false });
+        let chrome = title_chrome(true, &[pill_width(100)], 1.);
+        let all = TitleFit { breadcrumb: true, jump_field: true, server_state: true };
+        let full = chrome + JUMP_FIELD + BREADCRUMB + OFFLINE;
+        assert_eq!(title_fit(full, chrome, OFFLINE), all);
+        assert_eq!(title_fit(full - 1., chrome, OFFLINE), TitleFit { breadcrumb: false, ..all });
+        assert_eq!(title_fit(full - BREADCRUMB - 1., chrome, OFFLINE), TitleFit { breadcrumb: false, jump_field: false, ..all });
+        assert_eq!(title_fit(chrome + JUMP_BUTTON + OFFLINE - 1., chrome, OFFLINE), TitleFit { breadcrumb: false, jump_field: false, server_state: false });
     }
 }

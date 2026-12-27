@@ -42,7 +42,10 @@ pub struct TextArea {
     line_height: Pixels,
     scroll_y: Pixels,
     rows: usize,
+    bare: bool,
     is_selecting: bool,
+    /// The person changed the text since the app last set it.
+    touched: bool,
 }
 
 impl EventEmitter<InputEvent> for TextArea {}
@@ -61,19 +64,60 @@ impl TextArea {
             line_height: theme::sz(19.),
             scroll_y: px(0.),
             rows: rows.max(2),
+            bare: false,
             is_selecting: false,
+            touched: false,
         }
+    }
+
+    /// No box of its own (it sits in one drawn around it), and the text of the chat's message box.
+    pub fn bare(mut self) -> Self {
+        self.bare = true;
+        self
+    }
+
+    /// How high a line is.
+    fn line(&self) -> Pixels {
+        theme::sz(if self.bare { 21. } else { 19. })
+    }
+
+    /// Tab comes to it (`ui::tab_moves`).
+    pub fn reached(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
+        self
     }
 
     pub fn text(&self) -> String {
         self.content.to_string()
     }
 
+    /// There is text in it that the person changed: more is lost with it than what the app put there.
+    pub fn touched(&self) -> bool {
+        self.touched && !self.content.is_empty()
+    }
+
+    /// Where its text was painted last, in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
+    }
+
+    /// What the empty field says, when that depends on something else on the page.
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.placeholder = placeholder.into();
+        cx.notify();
+    }
+
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.touched = false;
         self.content = text.into();
         self.selected_range = 0..0;
         self.scroll_y = px(0.);
         cx.notify();
+    }
+
+    /// Words that were put in for the person: the caret goes after them, so typing goes on from there.
+    pub fn caret_to_end(&mut self, cx: &mut Context<Self>) {
+        self.move_to(self.content.len(), cx);
     }
 
     fn cursor_offset(&self) -> usize {
@@ -323,6 +367,7 @@ impl EntityInputHandler for TextArea {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        self.touched = true;
         self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
         self.selection_reversed = false;
@@ -336,6 +381,7 @@ impl EntityInputHandler for TextArea {
             .map(|r| self.range_from_utf16(r))
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
+        self.touched = true;
         self.content = (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.marked_range = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
         self.selected_range = new_selected
@@ -387,18 +433,18 @@ impl Element for AreaElement {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let rows = self.area.read(cx).rows;
+        let (rows, line) = (self.area.read(cx).rows, self.area.read(cx).line());
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = (theme::sz(19.) * rows as f32).into();
+        style.size.height = (line * rows as f32).into();
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
         let style = window.text_style();
         let font_size = style.font_size.to_pixels(window.rem_size());
-        let line_height = theme::sz(19.);
         let area = self.area.read(cx);
+        let line_height = area.line();
         let empty = area.content.is_empty();
         let text: SharedString = if empty { area.placeholder.clone() } else { area.content.clone() };
         let color = if empty { theme::faint() } else { theme::text_strong() };
@@ -483,14 +529,14 @@ impl Element for AreaElement {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepaint: &mut Prepaint, window: &mut Window, cx: &mut App) {
-        let focus = self.area.read(cx).focus_handle.clone();
+        let (focus, line_height) = (self.area.read(cx).focus_handle.clone(), self.area.read(cx).line());
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.area.clone()), cx);
         window.with_content_mask(Some(gpui::ContentMask { bounds }), |window| {
             for quad in prepaint.selections.drain(..) {
                 window.paint_quad(quad);
             }
             for (origin, line) in &prepaint.lines {
-                let _ = line.paint(*origin, theme::sz(19.), gpui::TextAlign::Left, None, window, cx);
+                let _ = line.paint(*origin, line_height, gpui::TextAlign::Left, None, window, cx);
             }
             if let Some(cursor) = prepaint.cursor.take() {
                 window.paint_quad(cursor);
@@ -531,14 +577,17 @@ impl Render for TextArea {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .w_full()
-            .px_3()
-            .py_2()
-            .rounded(theme::sz(8.))
-            .border_1()
-            .border_color(if focused { theme::accent() } else { theme::border_strong() })
-            .bg(theme::input())
-            .text_size(theme::sz(12.5))
-            .line_height(theme::sz(19.))
+            .when(!self.bare, |d| {
+                d.px_3()
+                    .py_2()
+                    .rounded(theme::sz(8.))
+                    .border_1()
+                    .border_color(if focused { theme::accent() } else { theme::field_edge() })
+                    .bg(theme::input())
+                    .text_size(theme::sz(12.5))
+                    .line_height(self.line())
+            })
+            .when(self.bare, |d| d.text_size(theme::sz(14.5)).line_height(self.line()))
             .child(AreaElement { area: cx.entity() })
     }
 }

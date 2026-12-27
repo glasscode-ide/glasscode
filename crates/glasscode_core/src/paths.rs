@@ -371,6 +371,12 @@ const LAYOUT: &[LayoutRow] = &[
     // LiveKit's config, logs and pids; on a server `server.env`, LiveKit's key for phones. A
     // session that changed it would run code next to the voice's keys: the app's only.
     row(G, "voice", Authority),
+    // The engine that makes films (`video::engine`), its packages and its ffmpeg, and the folder it
+    // works in (`work/`, `video::work`). It runs with the person's rights and with the narrator's key
+    // in its environment, so a session that changed it would have both.
+    row(G, "show-me-how", Authority),
+    // The films, their pictures and their index: the app's records, which it cannot make again.
+    row(G, "videos", Authority),
     row(G, "memory", TrustedMemory),
     row(G, "memory-server", TrustedMemory),
     // The voice copilot's own memory (voice/memory.mjs); M20.3 reads its facts once.
@@ -585,6 +591,28 @@ fn normal(path: &Path) -> Vec<String> {
         }
     }
     parts
+}
+
+/// What of `path` lies below `folder`, by the two texts alone: letter case is ignored on macOS and
+/// Windows, whose disks ignore it by default, and the disk is not looked at. A folder that is
+/// reached by another name (a link, a junction, a short name) is not known here.
+pub fn below(folder: &Path, path: &Path) -> Option<PathBuf> {
+    let (folder, path) = (crate::sys::clean_path(folder), crate::sys::clean_path(path));
+    let same = |a: Component, b: Component| match (a, b) {
+        (Component::Prefix(a), Component::Prefix(b)) => prefix_text(a.kind()) == prefix_text(b.kind()),
+        (Component::Normal(a), Component::Normal(b)) if cfg!(any(target_os = "macos", windows)) => a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase(),
+        (a, b) => a == b,
+    };
+    let mut rest = path.components();
+    folder.components().all(|part| rest.next().is_some_and(|other| same(part, other))).then(|| rest.as_path().to_path_buf())
+}
+
+/// The drive or the computer a Windows path is on, in one form; None for a path that names none.
+pub fn drive(path: &Path) -> Option<String> {
+    match path.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix_text(prefix.kind())),
+        _ => None,
+    }
 }
 
 /// A Windows prefix in one form: `\\?\C:` is `c:`, and `\\?\UNC\server\share` is
@@ -1007,9 +1035,9 @@ mod layout {
             ("manager_run_dir", manager_run_dir(), Ledger),
             ("cache_dir", cache_dir(), Cache),
         ];
-        // The Glasscode and home folders themselves, the test root, a row's own path, and a
-        // folder's resolved form: none names a folder of its own.
-        let exempt = ["home", "root", "use_test_root", "path", "resolve"];
+        // The Glasscode and home folders themselves, the test root, a row's own path, a folder's
+        // resolved form, and what lies below any folder: none names a folder of its own.
+        let exempt = ["home", "root", "use_test_root", "path", "resolve", "below"];
         let declared: BTreeSet<String> = source::path_functions(include_str!("paths.rs")).into_iter().filter(|name| !exempt.contains(&name.as_str())).collect();
         let names: BTreeSet<String> = listed.iter().map(|(name, ..)| name.to_string()).collect();
         assert_eq!(declared, names, "a path function of paths.rs without a class, or a listed one that is gone");
@@ -1274,6 +1302,29 @@ mod tests {
             assert_eq!(class_of(&worktree.join(file)), Classified::Class(Worktree), "{file}");
         }
         std::fs::remove_dir_all(&worktree).unwrap();
+    }
+
+    #[test]
+    fn what_lies_below_a_folder_is_read_from_the_text() {
+        let of = |folder: &str, path: &str| below(Path::new(folder), Path::new(path));
+        assert_eq!(of("/wt/shop", "/wt/shop/a/b.json"), Some(PathBuf::from("a/b.json")));
+        assert_eq!(of("/wt/shop/", "/wt//shop"), Some(PathBuf::new()));
+        for other in ["/wt/shop-2/a", "/wt", "wt/shop/a", ""] {
+            assert_eq!(of("/wt/shop", other), None, "{other}");
+        }
+        // As the disk reads the names; what lies below keeps its own case.
+        let folds = cfg!(any(target_os = "macos", windows));
+        assert_eq!(of("/wt/Shop", "/WT/shop/A.json"), folds.then(|| PathBuf::from("A.json")));
+        #[cfg(windows)]
+        {
+            for written in [r"c:\wt\shop\a", "C:/wt/shop/a", r"\\?\C:\WT\shop\a"] {
+                assert_eq!(of(r"C:\wt\shop", written), Some(PathBuf::from("a")), "{written}");
+            }
+            assert_eq!(of(r"C:\wt\shop", r"D:\wt\shop\a"), None);
+            let drives = [r"c:\a", r"\\?\C:\a", r"\\Host\share\a", r"\\?\UNC\host\share\a", r"\\.\pipe\a", r"\a"].map(|path| drive(Path::new(path)));
+            assert_eq!((&drives[0], &drives[2], &drives[5]), (&drives[1], &drives[3], &None));
+            assert!(drives[0] != drives[2] && drives[4].is_some() && drives[4] != drives[0]);
+        }
     }
 
     #[test]

@@ -23,6 +23,13 @@
   answers `WM_MOUSEACTIVATE` with `MA_NOACTIVATE`, so a click on a notification does its action
   without taking the keyboard from the program in front (on macOS such a window is a
   non-activating panel). Every other window still activates on a click.
+- `gpui_windows/src/window.rs`: a window is created on its display (at its corner, at the window's
+  size but not larger than the display), not with `CW_USEDEFAULT`. That one is the monitor the
+  program was started from (the taskbar or Start menu that was clicked), for as long as it runs. With
+  another DPI there, placing the window on its display moved it across, and the `WM_DPICHANGED` of
+  that move scaled the size it had just been given: started from a 125 % monitor, the main window and
+  each notification were 1.2 times too large on the 150 % one, and reached past its edge. A window
+  that is moved to another monitor later is scaled as before.
 - `gpui_windows/src/platform.rs`: when `run_foreground_task` has used its 10 ms and drains the
   input messages, it first takes the text messages `TranslateMessage` posted for the keys before
   (`WM_CHAR` to `WM_IME_COMPOSITION`, posted ones only, oldest first), before each input message

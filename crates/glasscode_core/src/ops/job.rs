@@ -10,22 +10,23 @@
 //!   effect, so neither is recorded as a failure.
 //!
 //! Only the ops in [`CANCELLABLE`] look at it: a clone, a fetch and a worktree, a push and its
-//! draft.
+//! draft, a film and the start of one.
 
 use std::process::{Command, Output, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::control::{Reply, code};
 
 /// The ops that stop when asked: each looks at its job between its steps.
-pub const CANCELLABLE: &[&str] = &["project.import", "worktree.new", "pr.open_draft"];
+pub const CANCELLABLE: &[&str] = &["project.import", "worktree.new", "pr.open_draft", "video.make", "video.render"];
 
 /// How far an op got: step `step` of `of`, and what it does now ("pushing feat/login").
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {
     pub step: u32,
     pub of: u32,
@@ -45,7 +46,14 @@ pub struct Job {
     progress: Mutex<Option<Progress>>,
     /// The steps that ran, in order: what a stop's reply says was done.
     done: Mutex<Vec<String>>,
+    /// When the one who asked for it last asked how far it is.
+    asked: Mutex<Option<Instant>>,
+    /// They have its answer.
+    taken: AtomicBool,
 }
+
+/// Who follows an op asks every second: after this long without a question nobody does.
+const FOLLOWED: Duration = Duration::from_secs(5);
 
 /// Why a step did not run: its caller asked the op to stop.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -87,6 +95,28 @@ impl Job {
 
     pub fn progress(&self) -> Option<Progress> {
         self.progress.lock().ok().and_then(|p| p.clone())
+    }
+
+    /// Who asked for it asks how far it is.
+    pub fn ask(&self) {
+        if let Ok(mut asked) = self.asked.lock() {
+            *asked = Some(Instant::now());
+        }
+    }
+
+    /// Whether they follow it now, and so may hear its answer as it comes. One who asked a single time
+    /// looks the same for a moment: only [`Job::taken`] says that they have it.
+    pub fn followed(&self) -> bool {
+        self.asked.lock().is_ok_and(|asked| asked.is_some_and(|at| at.elapsed() < FOLLOWED))
+    }
+
+    /// Its answer goes to who asked for it.
+    pub fn take(&self) {
+        self.taken.store(true, Ordering::SeqCst);
+    }
+
+    pub fn taken(&self) -> bool {
+        self.taken.load(Ordering::SeqCst)
     }
 
     /// A step ran (what a later stop says was done).

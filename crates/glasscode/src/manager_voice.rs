@@ -298,7 +298,7 @@ impl Workspace {
                     return;
                 }
                 crate::voice_server::Status::Off => {
-                    self.manager.voice.problem = Some("The voice on this Mac is starting…".into());
+                    self.manager.voice.problem = Some(format!("The voice on {} is starting…", crate::platform::this_computer()));
                     self.manager.voice.retry_at = Some(Instant::now() + Duration::from_secs(2));
                     return;
                 }
@@ -543,12 +543,12 @@ impl Workspace {
                     // A key as heard: "eng 42", "ENG-42".
                     "ticket" => format!("ticket:{}", id.split_whitespace().collect::<Vec<_>>().join("-").to_uppercase()),
                     "board" => "tickets".into(),
-                    "today" | "tickets" | "pull-requests" | "usage" | "sessions" | "settings" => kind.clone(),
+                    "today" | "tickets" | "pull-requests" | "films" | "usage" | "sessions" | "settings" => kind.clone(),
                     _ => "today".into(),
                 };
                 if !self.lens_knows(&place) {
                     let what = place.replace("ticket:", "the ticket ").replace("pr:", "pull request #");
-                    return format!("Nothing opened: {what} is not on this Mac's board or lists now.");
+                    return format!("Nothing opened: {what} is not on {}'s board or lists now.", crate::platform::this_computer());
                 }
                 let page = self.lens_page(&place, cx);
                 let lens = if self.door.presence.values().any(|p| p.glasses && p.lens) { " and the lens" } else { "" };
@@ -559,9 +559,9 @@ impl Workspace {
                 });
                 let what = if page.eyebrow.is_empty() { page.title.clone() } else { format!("{} \"{}\"", page.eyebrow, page.title) };
                 let status = page.status.map(|s| format!(" ({})", s.label.to_lowercase())).unwrap_or_default();
-                format!("Shown on the Mac's screen{lens}: {what}{status}.")
+                format!("Shown on the {}'s screen{lens}: {what}{status}.", crate::platform::computer())
             }
-            _ => format!("This Mac does not know the tool {name}."),
+            _ => format!("{} does not know the tool {name}.", crate::platform::this_computer_label()),
         }
     }
 

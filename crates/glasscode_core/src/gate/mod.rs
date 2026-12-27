@@ -213,6 +213,7 @@ pub fn group_key(group: OpGroup) -> &'static str {
         OpGroup::ForgeWrite => "forge_write",
         OpGroup::Message => "message",
         OpGroup::Browser => "browser",
+        OpGroup::Video => "video",
         OpGroup::Manager => "manager",
     }
 }
@@ -366,6 +367,10 @@ pub enum Decision {
     Ask { why: String },
     Never { why: String },
 }
+
+/// How the reason of an ask starts when the person's own rules (Settings › Permissions) made it one:
+/// the card with it leads there.
+pub const ASKED_BY_SETTINGS: &str = "Your permission settings ask";
 
 impl Decision {
     pub fn rule(&self) -> Rule {
@@ -549,6 +554,14 @@ pub fn decide(caller: &Caller, op: &Op, targets: &Targets, policy: &PolicySet, g
         }
     }
     out
+}
+
+/// Whether what `op` answers `caller` of every project at once may hold something of `key`: the gate
+/// would let it run on that project as readily as on none. So a list leaves out what the caller would
+/// be refused, or asked about, by name (a project kept to one account, or to its own sessions).
+pub fn may_tell(caller: &Caller, op: &Op, key: &ProjectKey, policy: &PolicySet) -> bool {
+    let rule = |projects: Vec<ProjectKey>| strictness(decide(caller, op, &Targets { projects, ..Targets::default() }, policy, None).rule());
+    rule(vec![key.clone()]) <= rule(Vec::new())
 }
 
 /// A project an op is about, or (key None) none: the policy's default.
@@ -737,6 +750,10 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     // The cell: the level's for the manager and the sessions it drives, the person's own rules for
     // the sessions they started, today's outside rule for other programs.
     let (base, ceiling, what) = match class {
+        // A film is the person's own request, made of this session's worktree into Glasscode's
+        // folder. None of their settings is about it, so none of them asks before it, nor before
+        // the looks that belong to it (the guide, a check of the storyboard, the list).
+        Class::PersonSession if op.spec.group == OpGroup::Video || (looks && op.name().starts_with("video.")) => (Rule::Allow, Rule::Allow, op.spec.summary),
         // In its own project, a session the person started keeps their rules. Reaching into
         // another project, it is an agent acting there: the stricter of their rules and what that
         // project's level lets the manager do (trust-3).
@@ -786,7 +803,7 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     if ceiling == Rule::Never || base == Rule::Never {
         return Decision::never(match class {
             Class::Manager | Class::Automation => format!("{who} never {what}"),
-            _ => format!("Settings › Permissions never let {who} {what}"),
+            _ => format!("Your permission settings never let {who} {what} (Settings › Permissions)"),
         });
     }
     // An explicit ask: the project's list, then its conditions.
@@ -803,7 +820,7 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     let default_why = || match class {
         Class::Manager | Class::Automation => format!("{at} is {level}: {who} asks before it {what}"),
         Class::PersonSession if !place.own => format!("{at} is {level} and not this session's project: it asks before {who} can {what}"),
-        _ => format!("Settings › Permissions ask before {who} can {what}"),
+        _ => format!("{ASKED_BY_SETTINGS} before {who} can {what}"),
     };
     if base == Rule::Allow {
         return Decision::Allow;

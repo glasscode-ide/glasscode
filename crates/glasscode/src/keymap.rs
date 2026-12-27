@@ -71,6 +71,8 @@ const TERMINAL: Option<&str> = Some("Terminal");
 /// The editor of a file tab (U20). It binds no key of the window, so Jump, Back, Forward and the
 /// panels keep working while it has the keyboard.
 const EDITOR: Option<&str> = Some("Editor");
+/// A dialog, and each field in it.
+const DIALOG: Option<&str> = Some("Dialog");
 
 /// The table of this platform.
 fn keys() -> Vec<Key> {
@@ -231,6 +233,7 @@ fn mac() -> Vec<Key> {
         key("cmd-]", workspace::GoForward, WINDOW),
         key("cmd-shift-s", workspace::OpenSettings, WINDOW),
         key("cmd-shift-j", workspace::ToggleManagerChat, WINDOW),
+        key("cmd-enter", workspace::DialogGo, DIALOG),
         key("up", workspace::ChatMenuUp, CHAT_MENU),
         key("down", workspace::ChatMenuDown, CHAT_MENU),
         key("up", workspace::PaletteUp, PALETTE),
@@ -374,6 +377,7 @@ fn windows() -> Vec<Key> {
         key("ctrl->", workspace::GoForward, WINDOW),
         key("ctrl-shift-s", workspace::OpenSettings, WINDOW),
         key("ctrl-shift-j", workspace::ToggleManagerChat, WINDOW),
+        key("ctrl-enter", workspace::DialogGo, DIALOG),
         key("up", workspace::ChatMenuUp, CHAT_MENU),
         key("down", workspace::ChatMenuDown, CHAT_MENU),
         key("up", workspace::PaletteUp, PALETTE),
@@ -454,7 +458,7 @@ mod tests {
     /// the actions added since (`NEW`) come on top and change none of them.
     #[test]
     fn mac_keeps_the_bindings_from_before() {
-        const NEW: [&str; 7] = ["glasscode::ToggleLeftPanel", "glasscode::GoBack", "glasscode::GoForward", "glasscode::OpenSettings", "glasscode::ToggleManagerChat", "glasscode::ChatMenuUp", "glasscode::ChatMenuDown"];
+        const NEW: [&str; 8] = ["glasscode::ToggleLeftPanel", "glasscode::GoBack", "glasscode::GoForward", "glasscode::OpenSettings", "glasscode::ToggleManagerChat", "glasscode::DialogGo", "glasscode::ChatMenuUp", "glasscode::ChatMenuDown"];
         let input = Some("TextInput");
         let area = Some("TextArea");
         let composer = Some("Composer");
@@ -656,7 +660,7 @@ mod tests {
 
     #[test]
     fn labels_name_the_keys_of_each_platform() {
-        let shown: [(&dyn Action, &str, &str); 22] = [
+        let shown: [(&dyn Action, &str, &str); 23] = [
             (&editor::Save, "⌘S", "Ctrl+S"),
             (&editor::Undo, "⌘Z", "Ctrl+Z"),
             (&editor::Redo, "⌘⇧Z", "Ctrl+Y"),
@@ -668,6 +672,7 @@ mod tests {
             (&workspace::OpenPalette, "⌘K", "Ctrl+Shift+K"),
             (&workspace::NewSession, "⌘N", "Ctrl+Shift+N"),
             (&workspace::CloseSession, "⌘W", "Ctrl+Shift+W"),
+            (&workspace::DialogGo, "⌘Enter", "Ctrl+Enter"),
             (&workspace::NextSession, "⌃Tab", "Ctrl+Tab"),
             (&workspace::PreviousSession, "⌃⇧Tab", "Ctrl+Shift+Tab"),
             (&workspace::OpenAccounts, "⌘,", "Ctrl+,"),

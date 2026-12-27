@@ -15,7 +15,9 @@ use glasscode_core::github_tickets;
 use glasscode_core::linear::{self, Detail, Person, ProjectOption, Snapshot, Ticket};
 use glasscode_core::model::{AgentKind, Provider, Session, new_id, now};
 
+use crate::dialog_frame::{self, MainAction, section};
 use crate::dialogs::Modal;
+use crate::icons;
 use crate::shell::View;
 use crate::sidebar::RowState;
 use crate::text_area::TextArea;
@@ -171,7 +173,7 @@ fn repo_of(root: &std::path::Path, scanned: &[(PathBuf, Option<String>)]) -> Opt
 
 impl TicketsUi {
     pub fn new(cx: &mut Context<Workspace>) -> Self {
-        let query = cx.new(|cx| TextInput::new("Filter cards", cx));
+        let query = cx.new(|cx| TextInput::new("Search", cx));
         cx.subscribe(&query, |_: &mut Workspace, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Changed) {
                 cx.notify();
@@ -324,6 +326,10 @@ impl Workspace {
     /// The active ticket provider: a manual override for the selected GitHub repo wins; with no
     /// Linear key, GitHub is the only provider that can work; otherwise the remembered one.
     pub(crate) fn tickets_provider(&self) -> Provider {
+        // Debug builds: the made-up board is of one service, whatever this home chose.
+        if self.tickets.sample {
+            return self.tickets.fetched_from;
+        }
         if let Some(repo) = self.tickets_github_repo() {
             if let Some(p) = self.state.tickets.provider_by_repo.get(&repo) {
                 return *p;
@@ -678,7 +684,6 @@ impl Workspace {
 
     pub fn show_tickets(&mut self, cx: &mut Context<Self>) {
         self.enter(View::Board);
-        self.menu_open = false;
         self.tickets_load_projects(cx);
         if self.tickets.last_fetch.is_none_or(|t| t.elapsed() > Duration::from_secs(30)) {
             self.tickets_refresh(cx);
@@ -779,7 +784,6 @@ impl Workspace {
     /// Usage or Settings in the main area.
     pub fn show_view(&mut self, view: View, cx: &mut Context<Self>) {
         self.enter(view);
-        self.menu_open = false;
         cx.notify();
     }
 
@@ -829,10 +833,7 @@ impl Workspace {
         }
         self.tickets.posting = true;
         let env = self.env.clone();
-        let where_posted = match ticket.provider {
-            Provider::Linear => "Linear",
-            Provider::GitHub => "GitHub",
-        };
+        let where_posted = source_place(ticket.provider);
         let task = cx.background_spawn(async move {
             match ticket.provider {
                 Provider::Linear => linear::Client::saved().map(|c| c.comment(&ticket.id, body.trim())).unwrap_or_else(|| Err(anyhow::anyhow!("Linear is not connected"))),
@@ -850,7 +851,7 @@ impl Workspace {
                     Ok(()) => {
                         this.tickets.comment.update(cx, |c, cx| c.set_text("", cx));
                         this.tickets_load_detail(&identifier, true, cx);
-                        this.show_toast(format!("Commented on {identifier} in {where_posted}."), cx);
+                        this.show_toast(format!("Commented on {identifier} {where_posted}."), cx);
                     }
                     Err(err) => this.show_toast(format!("Could not comment: {err:#}"), cx),
                 }
@@ -952,7 +953,7 @@ impl Workspace {
 
     // ----- starting a session --------------------------------------------------------------
 
-    pub fn open_start_ticket(&mut self, key: Key, existing: Option<(String, PathBuf, String)>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_start_ticket(&mut self, key: Key, existing: Option<(String, PathBuf, String)>, cx: &mut Context<Self>) {
         let ticket = match &key {
             Key::Ticket(id) => self.tickets.ticket(id).cloned(),
             Key::Pr(repo, number) => self.tickets.review(repo, *number).and_then(|r| linear::identifiers_in(&format!("{} {}", r.hit.title, r.hit.head)).into_iter().find_map(|id| self.tickets.ticket(&id).cloned())),
@@ -967,7 +968,7 @@ impl Workspace {
         let branch_name = ticket.as_ref().map(|t| self.ticket_branch(&project_id, t)).unwrap_or_default();
         let branch = cx.new(|cx| TextInput::new("Branch", cx).mono().with_text(branch_name));
         let instruction = match (&ticket, reviewing) {
-            (Some(t), false) => format!("Work on {} from Linear: “{}”. The ticket is below. Read it and its comments, then tell me your plan before you change anything.", t.identifier, t.title),
+            (Some(t), false) => opening(t),
             _ => String::new(),
         };
         let prompt = cx.new(|cx| {
@@ -982,7 +983,7 @@ impl Workspace {
         // The project's default agent wins over Linear's "who drives a ticket's session".
         let agent = self.default_agent(&project_id, true).0;
         let can_move = !reviewing && ticket.as_ref().is_some_and(|t| matches!(t.status.kind.as_str(), "triage" | "backlog" | "unstarted"));
-        self.modal = Some(Modal::StartTicket(StartForm {
+        self.open_modal(Modal::StartTicket(StartForm {
             key,
             ticket,
             reviewing,
@@ -995,9 +996,7 @@ impl Workspace {
             can_move,
             busy: false,
             error: None,
-        }));
-        let _ = window;
-        cx.notify();
+        }), cx);
     }
 
     /// The project a session for a ticket starts in: the one of its pull request's repository,
@@ -1110,7 +1109,7 @@ impl Workspace {
                         format!("Review pull request #{} \"{}\" by {} ({} into {}) in {}. Read its diff (git diff origin/{}...HEAD) and the code around the changes, then explain the PR and what is worth a close look.", r.number, r.title, if r.author.is_empty() { "its author" } else { &r.author }, r.head, if r.base.is_empty() { "main" } else { &r.base }, r.repo, if r.base.is_empty() { "main" } else { &r.base })
                     };
                     let first = match (&review, &ticket) {
-                        (Some(r), Some(t)) => linear::first_message(&format!("{}\n\nThis pull request is for the Linear ticket below. Also say whether it does what the ticket asks.", review_prompt(r)), t, detail.as_ref()),
+                        (Some(r), Some(t)) => linear::first_message(&format!("{}\n\nThis pull request is for the {} below. Also say whether it does what that asks.", review_prompt(r), source_name(t.provider)), t, detail.as_ref()),
                         (Some(r), None) => review_prompt(r),
                         (None, Some(t)) => linear::first_message(&instruction, t, detail.as_ref()),
                         (None, None) => instruction.clone(),
@@ -1131,6 +1130,7 @@ impl Workspace {
                         model: None,
                         mode: None,
                         review: review.clone(),
+                        film: None,
                         created_at: now(),
                     };
                     if let Some(t) = &ticket {
@@ -1174,7 +1174,7 @@ impl Workspace {
         }
         let before = ticket.status.clone();
         let provider = ticket.provider;
-        let where_moved = provider.label();
+        let where_moved = source_place(provider);
         // Optimistic: show the card in the target column at once.
         let optimistic = match provider {
             Provider::Linear => self.tickets.snapshot.as_ref().and_then(|s| s.mine.iter().chain(&s.reviewing).map(|t| &t.status).find(|st| st.name == to).cloned()),
@@ -1213,12 +1213,12 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 match result {
                     Ok((id, status)) => {
-                        this.show_toast(format!("{id} is {} in {where_moved}.", status.name), cx);
+                        this.show_toast(format!("{id} is {} {where_moved}.", status.name), cx);
                         this.tickets_set_status(&id, status);
                     }
                     Err(err) => {
                         this.tickets_set_status(&identifier, before);
-                        this.show_toast(format!("Could not move {identifier} in {where_moved}: {err:#}"), cx);
+                        this.show_toast(format!("Could not move {identifier} {where_moved}: {err:#}"), cx);
                     }
                 }
                 this.tickets.last_fetch = None;
@@ -1240,7 +1240,7 @@ impl Workspace {
 
     fn ticket_move_to_started(&mut self, ticket: Ticket, detail: Option<Detail>, cx: &mut Context<Self>) {
         let provider = ticket.provider;
-        let where_moved = provider.label();
+        let where_moved = source_place(provider);
         let env = self.env.clone();
         let task = cx.background_spawn(async move {
             match provider {
@@ -1265,8 +1265,8 @@ impl Workspace {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok((id, status)) => this.show_toast(format!("{id} is {status} in {where_moved}."), cx),
-                    Err(err) => this.show_toast(format!("Could not move the ticket in {where_moved}: {err:#}"), cx),
+                    Ok((id, status)) => this.show_toast(format!("{id} is {status} {where_moved}."), cx),
+                    Err(err) => this.show_toast(format!("Could not move the ticket {where_moved}: {err:#}"), cx),
                 }
                 this.tickets.last_fetch = None;
                 this.tickets_refresh(cx);
@@ -1293,6 +1293,43 @@ fn ticket_mentions(ticket: &Ticket, text: &str) -> bool {
 }
 
 // ----- the start dialog -----------------------------------------------------------------------
+
+/// What a ticket of `provider` is called.
+fn source_name(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Linear => "Linear ticket",
+        Provider::GitHub => "GitHub issue",
+    }
+}
+
+/// Where it is, after a verb: "moved in Linear", "moved on GitHub".
+fn source_place(provider: Provider) -> &'static str {
+    match provider {
+        Provider::Linear => "in Linear",
+        Provider::GitHub => "on GitHub",
+    }
+}
+
+/// The first message a session for `ticket` starts with.
+fn opening(ticket: &Ticket) -> String {
+    let what = if ticket.provider == Provider::GitHub { "issue" } else { "ticket" };
+    format!("Work on {} {}: “{}”. The {what} is below. Read it and its comments, then tell me your plan before you change anything.", source_name(ticket.provider), ticket.identifier, ticket.title)
+}
+
+/// Why the branch is named as it is. Linear reads the ID in it; on GitHub nothing does, and it is
+/// the Board that finds the session by the number (`ticket_mentions`).
+fn branch_words(ticket: &Ticket) -> String {
+    match ticket.provider {
+        Provider::Linear => format!("Linear links the pull request to {} by the ID in the branch's name.", ticket.identifier),
+        Provider::GitHub => "The Board finds the work on this issue by the number in the branch's name.".to_string(),
+    }
+}
+
+/// Where the work goes when there is only one place for it.
+fn only_place(reviewing: bool, project: Option<&str>) -> String {
+    let of = project.map(|project| format!(" of {project}")).unwrap_or_default();
+    if reviewing { format!("A new review worktree{of}") } else { format!("A new worktree{of}, from the latest main") }
+}
 
 pub struct StartForm {
     pub key: Key,
@@ -1327,14 +1364,15 @@ pub fn start_title(form: &StartForm) -> String {
 
 pub fn start_subtitle(ws: &Workspace, form: &StartForm) -> String {
     match (&form.key, &form.ticket) {
-        (_, Some(t)) => format!("{} · {}", t.identifier, t.title),
-        (Key::Pr(repo, n), None) => ws.tickets.review(repo, *n).map(|r| format!("{repo}#{n} · {}", r.hit.title)).unwrap_or_default(),
+        // A review names the pull request in the title, and so its ticket here.
+        (Key::Pr(..), Some(t)) => format!("{} · {}", t.identifier, t.title),
+        (Key::Ticket(_), Some(t)) => t.title.clone(),
+        (Key::Pr(repo, n), None) => ws.tickets.review(repo, *n).map(|r| format!("{repo} · {}", r.hit.title)).unwrap_or_default(),
         _ => String::new(),
     }
 }
 
 pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let label = |text: &str| ui::caps_label(text.to_uppercase());
     let agents = [AgentKind::Claude, AgentKind::Codex].into_iter().map(|agent| {
         ui::chip(SharedString::from(format!("start-agent-{}", agent.name())), form.agent == agent, agent.name()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             with_start_form(this, |f| f.agent = agent);
@@ -1360,7 +1398,8 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
                 .into_any_element()
         })
         .collect();
-    // Where: a new worktree, or one that already has the ticket's branch.
+    // Where: a new worktree, or one that already has the ticket's branch. With no other one there is
+    // nothing to choose, and it is said in words.
     let mut places: Vec<AnyElement> = vec![ui::chip("start-where-new", form.existing.is_none(), if form.reviewing { "New review worktree" } else { "New worktree from the latest main" })
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
             with_start_form(this, |f| f.existing = None);
@@ -1395,7 +1434,7 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
     let branch_note = match (&form.existing, form.reviewing, &form.ticket) {
         (Some(_), _, _) => "An existing worktree: nothing new is checked out.".to_string(),
         (None, true, _) => "Checked out from the pull request, as Review a pull request does.".to_string(),
-        (None, false, Some(t)) => format!("Linear links the pull request to {} by the ID in the branch's name.", t.identifier),
+        (None, false, Some(t)) => branch_words(t),
         _ => String::new(),
     };
     let ticket_size = form.ticket.as_ref().map(|t| {
@@ -1404,35 +1443,33 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
             Some(Loaded::Loading) => ", comments loading…".into(),
             _ => String::new(),
         };
-        format!("The ticket goes with it: its description{detail}, about {} words.", t.description.split_whitespace().count())
+        format!("The {} goes with it: its description{detail}, about {} words.", if t.provider == Provider::GitHub { "issue" } else { "ticket" }, t.description.split_whitespace().count())
     });
     div()
         .flex()
         .flex_col()
         .gap_4()
-        .child(div().flex().flex_col().gap_2().child(label("Who drives it")).child(div().flex().flex_wrap().gap_2().children(agents)))
-        .when(projects.len() > 1, |d| d.child(div().flex().flex_col().gap_2().child(label("Project")).child(div().flex().flex_wrap().gap_2().children(projects))))
+        .child(section("Agent").child(div().flex().flex_wrap().gap_2().children(agents)))
+        .when(projects.len() > 1, |d| d.child(section("Project").child(div().flex().flex_wrap().gap_2().children(projects))))
         .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(label("Where"))
-                .child(div().flex().flex_wrap().gap_2().children(places))
+            section("Where")
+                .map(|d| {
+                    if places.len() > 1 {
+                        return d.child(div().flex().flex_wrap().gap_2().children(places));
+                    }
+                    let project = ws.state.project(&form.project_id).map(|p| p.name.as_str());
+                    d.child(div().text_size(theme::sz(13.)).text_color(theme::text()).child(only_place(form.reviewing, project)))
+                })
                 .when(form.existing.is_none() && !form.reviewing, |d| {
                     d.child(form.branch.clone())
                 })
-                .child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(branch_note)),
+                .child(dialog_frame::hint(branch_note)),
         )
         .when(!form.reviewing, |d| {
             d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(label("First message"))
+                section("First message")
                     .child(form.prompt.clone())
-                    .when_some(ticket_size, |d, note| d.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(note))),
+                    .when_some(ticket_size, |d, note| d.child(dialog_frame::hint(note))),
             )
         })
         .when(form.reviewing, |d| {
@@ -1441,7 +1478,7 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
             ))
         })
         .when(form.can_move, |d| {
-            let id = form.ticket.as_ref().map(|t| t.identifier.clone()).unwrap_or_default();
+            let (id, place) = form.ticket.as_ref().map(|t| (t.identifier.clone(), source_place(t.provider))).unwrap_or_default();
             d.child(
                 div()
                     .id("start-move")
@@ -1454,32 +1491,18 @@ pub fn render_start(ws: &Workspace, form: &StartForm, cx: &mut Context<Workspace
                         cx.notify();
                     }))
                     .child(ui::checkbox("start-move-box", form.move_status))
-                    .child(format!("Move {id} to In Progress in Linear")),
+                    .child(div().flex_1().min_w_0().child(format!("Move {id} to In Progress {place}"))),
             )
         })
-        .when_some(form.error.clone(), |d, e| d.child(div().text_color(theme::removed()).child(e)))
         .into_any_element()
 }
 
-pub fn start_footer(form: &StartForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let label = if form.busy {
-        "Starting…"
-    } else if form.reviewing {
-        "Start review"
-    } else {
-        "Start session"
-    };
-    div()
-        .flex()
-        .justify_end()
-        .gap_2()
-        .child(ui::button("start-cancel", "Cancel").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_modal(window, cx))))
-        .child(if form.busy {
-            ui::disabled_button("start-go", label).into_any_element()
-        } else {
-            ui::primary_button("start-go", label).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.start_from_ticket(window, cx))).into_any_element()
-        })
-        .into_any_element()
+pub fn start_action(form: &StartForm) -> MainAction {
+    match (form.busy, form.reviewing) {
+        (true, _) => MainAction::new("Starting…").when(false),
+        (_, true) => MainAction::new("Start review"),
+        _ => MainAction::new("Start session"),
+    }
 }
 
 // ----- Settings › Integrations › Linear -------------------------------------------------------
@@ -1492,6 +1515,7 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
             div()
                 .id(SharedString::from(format!("{id}-opt-{i}")))
                 .flex()
+                .flex_none()
                 .items_center()
                 .gap_2p5()
                 .min_h(theme::sz(34.))
@@ -1502,8 +1526,8 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
                 .when(on, |d| d.bg(theme::selected()))
                 .hover(|s| s.bg(theme::hover()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| pick(this, cx)))
-                .child(div().flex().flex_col().flex_1().min_w_0().child(label).when(!detail.is_empty(), |d| d.child(div().text_size(theme::sz(11.5)).text_color(theme::muted()).child(detail))))
-                .when(on, |d| d.child(div().text_color(theme::accent()).child("✓")))
+                .child(div().flex().flex_col().flex_1().min_w_0().child(div().truncate().child(label)).when(!detail.is_empty(), |d| d.child(div().truncate().text_size(theme::sz(11.5)).text_color(theme::muted()).child(detail))))
+                .when(on, |d| d.child(icons::icon(icons::CHECK, theme::sz(14.), theme::sz(14.), theme::accent())))
                 .into_any_element()
         })
         .collect();
@@ -1520,38 +1544,21 @@ pub(crate) fn picker(id: &'static str, value: String, open: bool, options: Vec<(
                 .px_3()
                 .rounded_md()
                 .border_1()
-                .border_color(theme::border_strong())
+                .border_color(theme::button_edge())
                 .bg(theme::bg())
                 .cursor_pointer()
                 .hover(|s| s.border_color(theme::faint()))
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.tickets.picker = if this.tickets.picker == Some(id) { None } else { Some(id) };
+                .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+                    this.tickets.picker = this.menu_opens(id, click).then_some(id);
                     cx.notify();
                 }))
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(value))
-                .child(div().text_color(theme::muted()).child("▾")),
+                .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::muted())),
         )
         .when(open, |d| {
-            d.child(
-                deferred(
-                    div()
-                        .id(SharedString::from(format!("{id}-list")))
-                        .absolute()
-                        .top(theme::sz(36.))
-                        .right_0()
-                        .w(theme::sz(320.))
-                        .max_h(theme::sz(320.))
-                        .overflow_y_scroll()
-                        .p_1()
-                        .rounded_lg()
-                        .border_1()
-                        .border_color(theme::border_strong())
-                        .bg(theme::dialog())
-                        .shadow_lg()
-                        .children(rows),
-                )
-                .with_priority(2),
-            )
+            let list = ui::menu_box(SharedString::from(format!("{id}-list"))).w(theme::sz(320.)).max_h(theme::sz(320.)).text_size(theme::sz(13.));
+            let list = list.on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).children(rows).into_any_element();
+            d.child(deferred(crate::menus::hang(list, ui::MenuPlace { right: true, up: false }, false)).with_priority(ui::MENU_LAYER))
         })
         .into_any_element()
 }
@@ -1677,11 +1684,12 @@ pub fn render_connect(ws: &Workspace, cx: &mut Context<Workspace>) -> AnyElement
         .child(
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap_2()
                 .text_size(theme::sz(12.))
                 .text_color(theme::card_soft_text())
-                .child("1. Make a key in Linear: Settings › Security & access › Personal API keys.")
+                .child(div().flex_1().min_w(theme::sz(220.)).child("1. Make a key in Linear: Settings › Security & access › Personal API keys."))
                 .child(ui::button("linear-key-page", "Open Linear").on_click(|_: &ClickEvent, _, cx| crate::center::open_url(linear::KEY_PAGE, cx))),
         )
         .child(div().text_size(theme::sz(12.)).text_color(theme::card_soft_text()).child("2. Paste it here."))
@@ -1801,6 +1809,20 @@ mod tests {
     use super::*;
 
     /// The sample board is made up: no real organisation, repository or person, in both kinds.
+    #[test]
+    fn the_start_dialog_names_where_the_ticket_is() {
+        let linear = Ticket { identifier: "ENG-7".into(), title: "The import".into(), ..Default::default() };
+        let issue = Ticket { identifier: "#42".into(), provider: Provider::GitHub, ..linear.clone() };
+        assert!(opening(&linear).starts_with("Work on Linear ticket ENG-7: “The import”. The ticket is below."));
+        assert!(opening(&issue).starts_with("Work on GitHub issue #42: “The import”. The issue is below."));
+        assert!(branch_words(&linear).starts_with("Linear links"));
+        for words in [opening(&issue), branch_words(&issue), source_place(issue.provider).to_string()] {
+            assert!(!words.contains("Linear"), "{words}");
+        }
+        assert_eq!(only_place(false, Some("shop")), "A new worktree of shop, from the latest main");
+        assert_eq!(only_place(true, None), "A new review worktree");
+    }
+
     #[test]
     fn the_sample_board_has_no_real_data() {
         for provider in [Provider::Linear, Provider::GitHub] {

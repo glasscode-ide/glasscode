@@ -1119,6 +1119,7 @@ pub fn create_session(shared: &Shared, create: CreateSession) -> anyhow::Result<
         model: create.model.clone(),
         mode: create.mode.clone(),
         review: create.review.clone(),
+        film: None,
         created_at: now(),
     };
     let id = session.id.clone();

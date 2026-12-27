@@ -25,9 +25,27 @@ becomes the text of the GitHub release.
   "finished", until you open it. A small model reads only the endings the rules cannot (it runs on
   the session's own account, without tools). The manager knows it too: when it sent the session a
   message, it says the answer in the chat and aloud.
+- Show me how: a short narrated cartoon film that explains a session, a pull request or a topic.
+  "Show me how…" in a session's "…" menu opens a tab where you pick what to explain, the length
+  (30 seconds to 5 minutes), the narrator and the voice. An agent of yours writes the storyboard in
+  a session of its own, and Glasscode draws and records the film on your computer, with the
+  computer's own voice or with Gemini's and a key of yours. You can look at the storyboard before
+  anything is recorded, and ask for changes. A button on a pull request makes a film of it, or plays
+  the one there is; "Catch me up" makes one of what a session did while you were away, and the Films
+  page lists all of them. It needs Node.js 20.9 or newer; the first film fetches the rest. Tried on
+  Windows only
+  ([`docs/show-me-how.md`](docs/show-me-how.md)).
+- `glasscode video make`, `list`, `open` and `check`, and the commands an agent makes a film with.
+  A command that takes minutes, such as `video render` or `project import`, shows how far it is, and
+  `--detach` answers at once with a number for `glasscode wait` and `glasscode cancel`.
 
 ### Changed
 
+- The New session dialog is new: pick the project and where it runs, then a new branch, a pull
+  request, a branch or a worktree to start from, and the agent with its account and model. A new
+  branch can start from another branch than the default, `#123` or a pull request's link finds that
+  pull request, "Create more" keeps the dialog for the next session, and Ctrl+Enter (Cmd+Enter on
+  macOS) creates from every field. Projects hidden in Settings are not listed.
 - Claude's reminder a minute after each turn ("Claude is waiting for your input") no longer turns
   the session orange or sends "needs you"; neither does its terminal bell. Messages to a finished
   session are typed in instead of waiting for you, and `session send` says "Sent" when it is typed
@@ -58,6 +76,23 @@ becomes the text of the GitHub release.
 
 ### Fixed
 
+- A session started from a stranger's pull request in the New session dialog is held to the same
+  limits as one from the command line or from a ticket.
+- New session: when the server's connection is gone, the dialog says so and can be used again, and a
+  start that ends after the dialog was closed no longer closes another one.
+- Windows: a notification is whole on one screen. With two screens of different scale it could come
+  out too large, half on the one and half on the other. It also comes on the screen Glasscode's
+  window is on, no longer always on the main one.
+- Windows: with two screens of different scale, the window opens at its right size, also when
+  Glasscode is started from the taskbar of the other screen. It could open larger than the screen.
+- A long text in a notification or in the message at the foot of the window is cut with "…". The
+  message could grow over the whole window and past its border; it now has four lines at most.
+- Windows: a message that Glasscode types into a Claude session (from the manager, `session send`,
+  the CI fix, or a change you ask of a film) is sent again. It was typed into Claude's box and stayed
+  there without its Enter. A draft of your own in that box is seen again too, and nothing is typed
+  over it.
+- Windows: a Codex session that asks something before it starts, such as whether you trust the
+  folder, turns orange and says so. It looked idle, and a notice in Chat called it Claude.
 - `Glasscode --version` and `Glasscode --help` print and exit, as `glasscode --version` does. They
   used to start a second copy of the app beside the one already running.
 

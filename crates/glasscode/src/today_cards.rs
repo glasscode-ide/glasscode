@@ -16,6 +16,7 @@ use gpui::{
 };
 
 use crate::backdrop;
+use crate::heads;
 use crate::icons;
 use crate::motion;
 use crate::sidebar::RowState;
@@ -39,10 +40,12 @@ pub enum Card {
 
 /// The grid has this many tracks; a card spans some of them, as in the mock.
 pub const TRACKS: u16 = 12;
-/// The width of the centre, in logical pixels, from which the grid has three columns, and two:
-/// the mock's container queries (70em and 38em at its 13 px).
+/// The width of the centre, in logical pixels, from which the grid has three columns, and two.
+/// Two start above the centre of a window 900 wide (538, and 644 at 130 %): half of that is too
+/// little for a title beside its day, and the words were cut after two or three. A window 1440
+/// wide with the right panel open (657) keeps its two.
 const THREE_FROM: f32 = 910.;
-const TWO_FROM: f32 = 494.;
+const TWO_FROM: f32 = 650.;
 
 /// How many columns the cards make in a centre `width` logical pixels wide.
 pub fn columns(width: f32) -> usize {
@@ -247,16 +250,20 @@ pub struct Need {
 
 pub const NEEDS_EMPTY: &str = "Nothing waits for you right now.";
 
+/// "2 requests wait for your OK"; none while none does.
+pub fn requests_wait(approvals: usize) -> Option<String> {
+    match approvals {
+        0 => None,
+        1 => Some("1 request waits for your OK".to_string()),
+        n => Some(format!("{n} requests wait for your OK")),
+    }
+}
+
 /// Needs you: the requests that wait for an OK (one row that leads to Inbox), then the sessions
 /// that wait for an answer and the pull requests whose checks fail.
 pub fn needs(needs: &[Need], approvals: usize) -> List {
     let mut lines = Vec::new();
-    if approvals > 0 {
-        let title = if approvals == 1 {
-            "1 request waits for your OK".to_string()
-        } else {
-            format!("{approvals} requests wait for your OK")
-        };
+    if let Some(title) = requests_wait(approvals) {
         lines.push(Line {
             action: Some("Answer"),
             ..Line::new(
@@ -796,47 +803,12 @@ pub fn card(
         .when_some(height, |d, height| d.h(theme::sz(height)).overflow_hidden())
         .when(theme::is_light(), |d| d.shadow_md())
         .child(
-            div()
-                .flex()
+            heads::card_head(Some(heads::mark(glyph, glyph_tone.color())), title, count.map(Into::into))
                 .flex_none()
-                .items_center()
-                .gap(theme::sz(8.))
                 .h(theme::sz(20.))
                 .mx(theme::sz(PAD))
                 .mt(theme::sz(14.))
-                .mb(theme::sz(8.))
-                .text_size(theme::sz(13.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::text_soft())
-                .child(icons::icon(
-                    glyph,
-                    theme::sz(15.),
-                    theme::sz(15.),
-                    glyph_tone.color(),
-                ))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .whitespace_nowrap()
-                        .text_ellipsis()
-                        .child(title),
-                )
-                .when_some(count, |d, n| {
-                    d.child(
-                        div()
-                            .flex_none()
-                            .px(theme::sz(7.))
-                            .py(theme::sz(1.))
-                            .rounded_full()
-                            .bg(theme::tint())
-                            .text_size(theme::sz(11.5))
-                            .font_weight(FontWeight::NORMAL)
-                            .text_color(theme::card_soft_text())
-                            .child(n),
-                    )
-                }),
+                .mb(theme::sz(8.)),
         )
         // A card of its own height is as high as its body; else the body has what is left.
         .child(
@@ -859,6 +831,97 @@ fn padded() -> Div {
         .min_h_0()
         .px(theme::sz(PAD))
         .pb(theme::sz(PAD))
+}
+
+// ----- the start box ---------------------------------------------------------------------------------
+
+/// The page's width at most, its padding, and what the start box takes of a line of it beside the
+/// pills: the frame, the field's edge and padding, Send with its gap; the microphone with its own.
+const PAGE_MOST: f32 = 1000.;
+const PAGE_PAD: f32 = 22.;
+const BOX_TAKES: f32 = 2. * GAP + 2. * 1.5 + 2. * 12. + 38. + 8.;
+const MIC_TAKES: f32 = 38. + 8.;
+/// Between two pills; the widest a pill gets; what a pill has beside its words (its edges, its
+/// mark and its chevron), and the second action beside its own.
+pub const PILL_GAP: f32 = 6.;
+pub const PILL_MOST: f32 = 240.;
+const PILL_TAKES: f32 = 2. + 2. * 10. + 14. + 6. + 6. + 12.;
+const OTHER_TAKES: f32 = 2. * 10. + 14. + 6.;
+/// The least width of the one pill beside the second action in words; with less, that action is
+/// its icon.
+const FOLDED_LEAST: f32 = 130.;
+
+/// The second action as its icon alone.
+const ICON_TAKES: f32 = 2. * 8. + 14.;
+
+/// The width of `text` in a pill, at 12.5.
+fn pill_words(text: &str) -> f32 {
+    text.chars().count() as f32 * 6.5
+}
+
+fn pill_width(text: &str) -> f32 {
+    (PILL_TAKES + pill_words(text)).min(PILL_MOST)
+}
+
+/// How the row under the start box's words shows, so that it is one row at any width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StartFit {
+    /// One pill stands for the agent, the project and the start point.
+    pub folded: bool,
+    /// The agent's pill says its account alone; its mark says which agent it is.
+    pub short: bool,
+    /// The second action ("Start session") has its words, not its icon alone.
+    pub words: bool,
+    /// The one pill says the start point beside the project. Without it, it says the project alone:
+    /// that is a new worktree, as usual, and the tip has all three.
+    pub start: bool,
+}
+
+/// The start point of a session that gets a worktree of its own.
+pub const NEW_WORKTREE: &str = "New worktree";
+
+/// The room for the pills and the second action in a centre `centre` wide.
+pub fn start_room(centre: f32, mic: bool) -> f32 {
+    centre.min(PAGE_MOST) - 2. * PAGE_PAD - BOX_TAKES - if mic { MIC_TAKES } else { 0. }
+}
+
+pub fn start_fit(room: f32, agent: &str, project: &str, from: &str, other: Option<&str>) -> StartFit {
+    let action = other.map_or(0., |label| PILL_GAP + OTHER_TAKES + pill_words(label));
+    let pills = |agent: &str| pill_width(agent) + pill_width(project) + pill_width(from) + 2. * PILL_GAP;
+    if pills(agent) + action <= room {
+        return StartFit { folded: false, short: false, words: true, start: true };
+    }
+    if pills(short_agent(agent)) + action <= room {
+        return StartFit { folded: false, short: true, words: true, start: true };
+    }
+    let one = pill_width(&folded_words(project, from, true));
+    // A branch is worth its first letters; "New w…" is not, and the project then stands alone.
+    let new = from == NEW_WORKTREE;
+    let words = if new { pill_width(project) } else { one }.min(FOLDED_LEAST) + action <= room;
+    let beside = if words { action } else { other.map_or(0., |_| PILL_GAP + ICON_TAKES) };
+    let start = !new || one + beside <= room;
+    StartFit { folded: true, short: true, words, start }
+}
+
+/// "Personal" of "Claude · Personal"; an agent with no account's name keeps its own.
+pub fn short_agent(label: &str) -> &str {
+    label.split_once(" · ").map_or(label, |(_, account)| account)
+}
+
+/// What the one pill says, beside the agent's mark.
+pub fn folded_words(project: &str, from: &str, start: bool) -> String {
+    if start { format!("{project} · {from}") } else { project.to_string() }
+}
+
+/// Whether the greeting's row has room for the whole date beside `title`.
+pub fn date_shows(centre: f32, title: &str, date: &str) -> bool {
+    let room = centre.min(PAGE_MOST) - 2. * PAGE_PAD - 2. * GAP - 8.;
+    heads::title_width(title) + heads::HEAD_GAP + pill_words(date) <= room
+}
+
+/// In a centre this narrow the buttons of a row of "Your list" lie over its end.
+pub fn actions_over(centre: f32) -> bool {
+    centre < TWO_FROM
 }
 
 /// The microphone of the start box, beside Send: it opens the voice screen (slice U19). Only where
@@ -1140,13 +1203,14 @@ fn row(id: SharedString, line: &Line, cx: &mut Context<Workspace>) -> AnyElement
                     )
                 }),
         )
-        // The pill does what the row does: the click reaches the row.
+        // The pill does what the row does: the click reaches the row. It is quiet, as each row has
+        // one: a column of filled buttons names no next step.
         .when_some(line.action, |d, action| {
             d.child(
                 div()
                     .flex_none()
                     .self_center()
-                    .child(ui::action_pill(pill, action)),
+                    .child(ui::pill(pill, action)),
             )
         })
         .when_some(line.state, |d, state| {
@@ -1439,9 +1503,70 @@ mod tests {
         Card::Month,
     ];
 
+    /// The room at each window size the design names (`panels::panels`): 1440, 900, 1100, and 900
+    /// and 1440 at 130 %.
+    #[test]
+    fn the_start_box_is_one_row_at_every_width() {
+        let fit = |centre: f32| start_fit(start_room(centre, false), "Claude · Personal", "shop", "New worktree", Some("Start session"));
+        let whole = StartFit { folded: false, short: false, words: true, start: true };
+        assert_eq!(fit(1000.), whole);
+        assert_eq!(fit(1078.), fit(1000.), "the page is no wider than this");
+        assert_eq!(fit(658.), StartFit { short: true, ..whole });
+        assert_eq!(fit(630.), StartFit { short: true, ..whole });
+        assert_eq!(fit(538.), StartFit { folded: true, short: true, words: true, start: true });
+        assert_eq!(fit(420.), StartFit { folded: true, short: true, words: true, start: false }, "1100 with the right panel: not “New w…”");
+        assert_eq!(fit(360.), StartFit { folded: true, short: true, words: false, start: false }, "1440 at 130 % with the right panel: not “New worktr…”");
+        // “New worktree” shows whole or not at all, also beside the icon.
+        for (centre, project) in (300..=700).flat_map(|centre| ["shop", "customer-notifications"].map(|project| (centre as f32, project))) {
+            let room = start_room(centre, false);
+            let fit = start_fit(room, "Claude · Personal", project, NEW_WORKTREE, Some("Start session"));
+            if fit.folded && fit.start {
+                let beside = if fit.words { OTHER_TAKES + pill_words("Start session") } else { ICON_TAKES };
+                assert!(pill_width(&folded_words(project, NEW_WORKTREE, true)) + PILL_GAP + beside <= room, "{centre} {project}");
+            }
+        }
+        // What shows is in the room, and a narrower page never shows more.
+        let mut before = 3;
+        for centre in (320..=1000).rev() {
+            let fit = fit(centre as f32);
+            let shows = u8::from(!fit.folded) + u8::from(!fit.short) + u8::from(fit.words);
+            assert!(shows <= before, "{centre}");
+            before = shows;
+        }
+    }
+
+    #[test]
+    fn a_long_name_and_the_microphone_fold_the_pills_sooner() {
+        let room = start_room(658., false);
+        assert!(start_fit(room, "Claude · Personal", "customer-notifications", "feat/keep-the-price-for-an-hour", Some("Start session")).folded);
+        assert_eq!(start_room(658., true), room - MIC_TAKES);
+        // With no second action there is more room for the pills.
+        let room = pill_width("Codex · Work") + pill_width("shop") + pill_width("main") + 2. * PILL_GAP;
+        assert_eq!(start_fit(room, "Codex · Work", "shop", "main", None), StartFit { folded: false, short: false, words: true, start: true });
+        assert!(start_fit(room, "Codex · Work", "shop", "main", Some("Ask Max")).folded);
+    }
+
+    #[test]
+    fn the_short_words_of_the_start_box() {
+        assert_eq!(short_agent("Claude · Personal"), "Personal");
+        assert_eq!(short_agent("Claude"), "Claude");
+        assert_eq!(folded_words("shop", NEW_WORKTREE, true), "shop · New worktree");
+        assert_eq!(folded_words("shop", NEW_WORKTREE, false), "shop");
+    }
+
+    #[test]
+    fn the_date_goes_before_the_greeting_is_cut() {
+        assert!(date_shows(420., "Good evening, Sam", "Saturday, 26 December"));
+        assert!(!date_shows(360., "Good evening, Sam", "Saturday, 26 December"));
+        assert!(date_shows(360., "Good evening", "Friday, 1 May"));
+    }
+
     #[test]
     fn the_grid_has_three_two_or_one_columns_by_the_width_of_the_centre() {
         assert_eq!(columns(300.), 1);
+        // A window 900 wide, at 100 % and at 130 %, has one; 1440 wide with the right panel open,
+        // and 1100 wide, have two.
+        assert_eq!((columns(538.), columns(644.), columns(657.), columns(738.)), (1, 1, 2, 2));
         assert_eq!(columns(700.), 2);
         assert_eq!(columns(1100.), 3);
         // The edges, and the narrowest centre the shell keeps (320).

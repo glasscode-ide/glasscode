@@ -619,7 +619,7 @@ impl Workspace {
                     let still = this
                         .update(cx, |_, cx| {
                             let t = terminal.read(cx);
-                            glasscode_core::prompt::parse(&t.text_tail(60)).is_none() && delivery::squeezed(&crate::chat_ui::claude_box(t)) == delivery::squeezed(&typed)
+                            glasscode_core::prompt::parse(&t.text_tail(60)).is_none() && delivery::holds(&crate::chat_ui::claude_box(t), &typed)
                         })
                         .unwrap_or(false);
                     if still {
@@ -655,6 +655,9 @@ impl Workspace {
                 self.ci_ask_over(&key, false, cx);
             }
             return;
+        }
+        if let Outcome::NotEntered(why) | Outcome::Uncertain(why) = &outcome {
+            log::warn!("delivery: a message to {} may not have gone in ({why})", d.session);
         }
         self.ci_fix.deliveries.finish(&d.session, &d.id);
         if let Some(key) = d.effect {
@@ -1066,7 +1069,13 @@ pub(crate) fn has_draft(tail: &str) -> bool {
 /// box is the last stretch between two rules; earlier `❯` lines are sent messages. Wrapped
 /// lines come back joined by spaces.
 pub(crate) fn prompt_box(tail: &str) -> Option<String> {
-    let lines: Vec<&str> = tail.lines().collect();
+    // The rule fills its row, and Windows' terminal then calls that row wrapped: `text_tail_typed`
+    // gives the rule and the box's first line as one.
+    let apart = |line| match str::find(line, "─❯").filter(|_| line.starts_with('─')) {
+        Some(at) => vec![&line[..at + '─'.len_utf8()], &line[at + '─'.len_utf8()..]],
+        None => vec![line],
+    };
+    let lines: Vec<&str> = tail.lines().flat_map(apart).collect();
     let rules: Vec<usize> = lines.iter().enumerate().filter(|(_, l)| l.chars().filter(|c| *c == '─').count() >= 20).map(|(i, _)| i).collect();
     let [.., top, bottom] = rules[..] else { return None };
     let mut text: Vec<String> = Vec::new();
@@ -1101,5 +1110,22 @@ mod tests {
         assert!(!has_draft("❯ a sent message, no prompt box on screen"));
         assert_eq!(prompt_box(&format!("{rule}\n❯ fix the token refresh and\n  run the tests\n{rule}\n  ⏵⏵ auto mode on")).as_deref(), Some("fix the token refresh and run the tests"));
         assert_eq!(prompt_box(&format!("{rule}\n❯ \n{rule}")).as_deref(), Some(""));
+    }
+
+    /// As Claude's screen reads on Windows, where the rule's row counts as wrapped. A message that was
+    /// not found in the box got no Enter, and stayed there.
+    #[test]
+    fn sees_the_box_when_its_rule_runs_into_it() {
+        let rule = "─".repeat(100);
+        let typed = "answer with the one word ok\n\n(Sent by Glasscode because You asked it to.) [gc:8163f32b]";
+        let screen = format!("✻ Worked for 26s\n{rule}❯\u{a0}answer with the one word ok\n        (Sent by Glasscode because You asked it to.) [gc:8163f32b]\n{rule}\n  Model: Opus | Skill: none\n  ⏵⏵ auto mode on\n");
+        assert!(delivery::may_press_enter(prompt_box(&screen).as_deref(), false, typed) && has_draft(&screen));
+        assert_eq!(prompt_box(&format!("{rule}❯\u{a0}\n{rule}  ⏵⏵ auto mode on")).as_deref(), Some(""));
+        // A longer message, as Claude folds it.
+        let longer = "Not rendered, the person asks: end on the clock\n\nChange it as they ask.\n\n(Sent by Glasscode because You asked it to.) [gc:d2648551]";
+        let screen = format!("✻ Brewed for 3m 3s\n{rule}❯\u{a0}[Pasted text #1 +4 lines]\n{rule}\n  Model: Opus | Skill: none\n  ⏵⏵ auto mode on\n");
+        assert!(delivery::may_press_enter(prompt_box(&screen).as_deref(), false, longer) && has_draft(&screen));
+        // A rule with the session's name in it.
+        assert_eq!(prompt_box(&format!("{rule} my name ──❯ half a sentence\n{rule}")).as_deref(), Some("half a sentence"));
     }
 }

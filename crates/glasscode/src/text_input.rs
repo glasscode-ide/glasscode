@@ -58,6 +58,7 @@ pub struct TextInput {
     placeholder: SharedString,
     mono: bool,
     bare: bool,
+    slim: bool,
     /// A secret: dots are drawn instead of the text, and it cannot be copied out.
     masked: bool,
     selected_range: Range<usize>,
@@ -71,11 +72,20 @@ pub struct TextInput {
     typing: glasscode_core::words::Typed,
     /// A paste is being put in (its text is not typed).
     pasting: bool,
+    /// The person changed the text since the app last set it.
+    touched: bool,
 }
 
 impl EventEmitter<InputEvent> for TextInput {}
 
 impl TextInput {
+    pub fn set_placeholder(&mut self, placeholder: &str, cx: &mut Context<Self>) {
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder.to_string().into();
+            cx.notify();
+        }
+    }
+
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
         Self {
             focus_handle: cx.focus_handle(),
@@ -83,6 +93,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             mono: false,
             bare: false,
+            slim: false,
             masked: false,
             selected_range: 0..0,
             selection_reversed: false,
@@ -92,12 +103,26 @@ impl TextInput {
             is_selecting: false,
             typing: Default::default(),
             pasting: false,
+            touched: false,
         }
     }
 
     /// No box of its own (it sits in one drawn around it), and a larger text.
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    /// No box of its own, and the text of a field: for one that has an icon in its box, or that is
+    /// the search of a list.
+    pub fn slim(mut self) -> Self {
+        self.slim = true;
+        self
+    }
+
+    /// Tab comes to it (`ui::tab_moves`).
+    pub fn reached(mut self) -> Self {
+        self.focus_handle = self.focus_handle.tab_index(0).tab_stop(true);
         self
     }
 
@@ -141,6 +166,7 @@ impl TextInput {
 
     /// Text the app puts in the box counts as not typed by the person.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
+        self.touched = false;
         self.content = text.into();
         self.typing.set(self.content.len(), false);
         self.selected_range = self.content.len()..self.content.len();
@@ -151,6 +177,16 @@ impl TextInput {
 
     pub fn focus_handle_clone(&self) -> FocusHandle {
         self.focus_handle.clone()
+    }
+
+    /// There is text in it that the person changed: more is lost with it than what the app put there.
+    pub fn touched(&self) -> bool {
+        self.touched && !self.content.is_empty()
+    }
+
+    /// Where its text was painted last, in the window.
+    pub fn bounds(&self) -> Option<Bounds<Pixels>> {
+        self.last_bounds
     }
 
     fn left(&mut self, _: &Left, _: &mut Window, cx: &mut Context<Self>) {
@@ -457,6 +493,7 @@ impl EntityInputHandler for TextInput {
             .or(self.marked_range.clone())
             .unwrap_or(self.selected_range.clone());
         self.typing.edit(range.clone(), new_text.len(), !self.pasting);
+        self.touched = true;
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.selected_range = range.start + new_text.len()..range.start + new_text.len();
@@ -480,6 +517,7 @@ impl EntityInputHandler for TextInput {
             .unwrap_or(self.selected_range.clone());
         // An input method's text, while it composes: typed.
         self.typing.edit(range.clone(), new_text.len(), true);
+        self.touched = true;
         self.content =
             (self.content[0..range.start].to_owned() + new_text + &self.content[range.end..]).into();
         self.marked_range = (!new_text.is_empty()).then(|| range.start..range.start + new_text.len());
@@ -708,17 +746,18 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .when(!self.bare, |d| {
+            .when(!self.bare && !self.slim, |d| {
                 d.h(theme::sz(36.))
                     .px_3()
                     .rounded(theme::sz(8.))
                     .border_1()
-                    .border_color(if focused { theme::accent() } else { theme::border_strong() })
+                    .border_color(if focused { theme::accent() } else { theme::field_edge() })
                     .bg(theme::input())
                     .text_size(theme::sz(13.))
                     .line_height(theme::sz(20.))
             })
             .when(self.bare, |d| d.h(theme::sz(40.)).text_size(theme::sz(14.5)).line_height(theme::sz(22.)))
+            .when(self.slim, |d| d.h(theme::sz(28.)).text_size(theme::sz(13.)).line_height(theme::sz(20.)))
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
     }

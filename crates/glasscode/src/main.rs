@@ -1,10 +1,13 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 mod auto_review;
 mod backdrop;
+mod board_fit;
 mod brain_host;
 mod capabilities;
+mod catch_up_ui;
 mod browser_ui;
 mod center;
+mod centre_head;
 mod chat_select;
 mod chat_ui;
 mod ci_fix;
@@ -12,14 +15,17 @@ mod commands;
 mod commands2;
 mod control_ui;
 mod composer;
+mod dialog_frame;
 mod dialogs;
 mod editor;
 mod file_view;
+mod films_view;
 mod finish_ui;
 mod files_ui;
 mod first_run;
 mod github_accounts_ui;
 mod github_ui;
+mod heads;
 mod home_ui;
 mod icons;
 mod keymap;
@@ -37,15 +43,19 @@ mod manager_ui;
 mod manager_voice;
 mod learning_host;
 mod memory_ui;
+mod menus;
 mod movein_ops;
 mod movein_ui;
 mod scenes_ui;
 mod mirror_ui;
 mod device_door;
 mod motion;
+mod new_session;
+mod new_session_ui;
 mod orb;
 mod pair_ui;
 mod palette_ui;
+mod panels;
 mod platform;
 mod pr_status;
 mod project_setup;
@@ -64,7 +74,12 @@ mod today_ui;
 mod theme;
 mod ui;
 mod update_ui;
+mod usage_fit;
 mod usage_ui;
+mod video_make;
+mod video_ops;
+mod video_settings;
+mod video_tab;
 mod voice_server;
 mod voice_sessions;
 mod voice_view;
@@ -92,6 +107,9 @@ use gpui::{
     WindowKind, WindowOptions, point, px, size,
 };
 use workspace::Workspace;
+
+/// The smallest the main window gets.
+const SMALLEST: (f32, f32) = (900., 560.);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -174,7 +192,10 @@ fn main() {
                 let (w, h) = v.split_once('x')?;
                 Some((w.trim().parse::<f32>().ok()?, h.trim().parse::<f32>().ok()?))
             })
-            .unwrap_or((1440., 900.));
+            .unwrap_or_else(|| {
+                let work = cx.primary_display().map(|screen| screen.visible_bounds().size);
+                panels::start_size((1440., 900.), work.map(|size| (size.width.into(), size.height.into())), SMALLEST)
+            });
         let mut bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         // Debug: put the window somewhere else (off the screen, for captures that stay out of the way).
         if let Some((x, y)) = std::env::var("GLASSCODE_DEBUG_ORIGIN").ok().filter(|_| background).and_then(|v| {
@@ -197,7 +218,7 @@ fn main() {
                             Some(point(px(14.), px(15.)))
                         },
                     }),
-                    window_min_size: Some(size(px(900.), px(560.))),
+                    window_min_size: Some(size(px(SMALLEST.0), px(SMALLEST.1))),
                     kind: if background { WindowKind::PopUp } else { WindowKind::Normal },
                     focus: !background,
                     show: !hidden,

@@ -60,6 +60,8 @@ pub const PANEL_RIGHT: &[u8] = include_bytes!("../assets/icons/panel-right.svg")
 pub const BACK: &[u8] = include_bytes!("../assets/icons/back.svg");
 pub const FORWARD: &[u8] = include_bytes!("../assets/icons/forward.svg");
 pub const PLAY: &[u8] = include_bytes!("../assets/icons/play.svg");
+/// A film (▶ in a frame): Show me how.
+pub const FILM: &[u8] = include_bytes!("../assets/icons/film.svg");
 pub const SHIELD: &[u8] = include_bytes!("../assets/icons/shield.svg");
 /// A keyboard (the prototype's `i-key`), for shortcuts.
 pub const KEYBOARD: &[u8] = include_bytes!("../assets/icons/keyboard.svg");
@@ -82,15 +84,37 @@ pub const EYE: &[u8] = include_bytes!("../assets/icons/eye.svg");
 pub const LAYERS: &[u8] = include_bytes!("../assets/icons/layers.svg");
 pub const COLUMNS: &[u8] = include_bytes!("../assets/icons/columns.svg");
 pub const LIST: &[u8] = include_bytes!("../assets/icons/list.svg");
+pub const FILTER: &[u8] = include_bytes!("../assets/icons/filter.svg");
+/// A panel that can take the whole page.
+pub const EXPAND: &[u8] = include_bytes!("../assets/icons/expand.svg");
 pub const ACTIVITY: &[u8] = include_bytes!("../assets/icons/activity.svg");
 /// The manager's mark (its bubble, its panel, its name over what it says), and the two thumbs
 /// of "Useful" and "Not useful" under a nudge.
 pub const ASSISTANT: &[u8] = include_bytes!("../assets/icons/assistant.svg");
 pub const THUMB_UP: &[u8] = include_bytes!("../assets/icons/thumb-up.svg");
 pub const THUMB_DOWN: &[u8] = include_bytes!("../assets/icons/thumb-down.svg");
+/// Beside a notice: what is worth knowing (i), and what went wrong or waits (a triangle).
+pub const INFO: &[u8] = include_bytes!("../assets/icons/info.svg");
+pub const WARNING: &[u8] = include_bytes!("../assets/icons/warning.svg");
+/// For what is done with a film: copy its path, save a copy of it (an arrow onto a line), and make
+/// one where there is none yet (the film with a plus).
+pub const COPY: &[u8] = include_bytes!("../assets/icons/copy.svg");
+pub const SAVE_COPY: &[u8] = include_bytes!("../assets/icons/save-copy.svg");
+pub const FILM_ADD: &[u8] = include_bytes!("../assets/icons/film-add.svg");
+/// Who reads it aloud.
+pub const VOLUME: &[u8] = include_bytes!("../assets/icons/volume.svg");
+/// Something new.
+pub const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
+/// This computer, and one that is elsewhere.
+pub const MONITOR: &[u8] = include_bytes!("../assets/icons/monitor.svg");
+pub const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+pub const WORKTREE: &[u8] = include_bytes!("../assets/icons/worktree.svg");
+pub const CHAT: &[u8] = include_bytes!("../assets/icons/chat.svg");
+/// A small control that opens a list.
+pub const CHEVRONS: &[u8] = include_bytes!("../assets/icons/chevrons.svg");
 
 /// Every icon with its name: the kit page shows them, the tests parse them.
-pub const ALL: [(&str, &[u8]); 59] = [
+pub const ALL: [(&str, &[u8]); 74] = [
     ("logo", LOGO),
     ("sessions", SESSIONS),
     ("tickets", TICKETS),
@@ -133,6 +157,7 @@ pub const ALL: [(&str, &[u8]); 59] = [
     ("back", BACK),
     ("forward", FORWARD),
     ("play", PLAY),
+    ("film", FILM),
     ("shield", SHIELD),
     ("keyboard", KEYBOARD),
     ("pin", PIN),
@@ -146,10 +171,24 @@ pub const ALL: [(&str, &[u8]); 59] = [
     ("layers", LAYERS),
     ("columns", COLUMNS),
     ("list", LIST),
+    ("filter", FILTER),
+    ("expand", EXPAND),
     ("activity", ACTIVITY),
     ("assistant", ASSISTANT),
     ("thumb up", THUMB_UP),
     ("thumb down", THUMB_DOWN),
+    ("info", INFO),
+    ("warning", WARNING),
+    ("copy", COPY),
+    ("save a copy", SAVE_COPY),
+    ("film add", FILM_ADD),
+    ("volume", VOLUME),
+    ("sparkle", SPARKLE),
+    ("monitor", MONITOR),
+    ("server", SERVER),
+    ("worktree", WORKTREE),
+    ("chat", CHAT),
+    ("chevrons", CHEVRONS),
 ];
 
 /// An icon `w`×`h` in `color`.

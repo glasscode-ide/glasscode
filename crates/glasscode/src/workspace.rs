@@ -17,6 +17,7 @@ use glasscode_core::{store, versions};
 
 use crate::dialogs::Modal;
 use crate::terminal::{SpawnSpec, TerminalEvent, TerminalView};
+use crate::new_session::{Do, From, NewSessionForm};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 
@@ -41,7 +42,8 @@ actions!(
         OpenSettings,
         ToggleManagerChat,
         ChatMenuUp,
-        ChatMenuDown
+        ChatMenuDown,
+        DialogGo
     ]
 );
 
@@ -58,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::keymap::bind(cx, None);
     crate::keymap::bind(cx, Some("Palette"));
     crate::keymap::bind(cx, Some("ChatMenu"));
+    crate::keymap::bind(cx, Some("Dialog"));
 }
 
 /// Which sidebar edge is being dragged.
@@ -130,8 +133,14 @@ pub struct Workspace {
     pub history: crate::shell::History,
     /// The status bar's popover that is open.
     pub popover: Option<crate::shell::Popover>,
-    /// The window's width at the last frame: the sidebars narrow in a narrow window.
+    /// The width of the window at the last frame, less the rail and its frame: what the views and the
+    /// side panels share.
     pub(crate) window_width: f32,
+    /// The side panel that lies over the centre in a small window (`panels.rs`). It is not kept.
+    pub(crate) drawer: Option<Side>,
+    /// It was opened with the pointer, so it fades in.
+    pub(crate) drawer_fades: bool,
+    pub(crate) drawer_focus: FocusHandle,
     /// The rail's button under the pointer (its place in the rail): its name shows beside it.
     pub(crate) rail_tip: Option<usize>,
     /// The focus of each sidebar edge (`Side` order), which the arrow keys move.
@@ -143,7 +152,7 @@ pub struct Workspace {
     rollouts: HashMap<String, RolloutTail>,
     /// Claude sessions whose hooks have reported since their launch (`platform::chat_status_fixes`).
     hooked: HashSet<String>,
-    /// Claude sessions that wait on a question before Claude starts: their NeedsInput is ours.
+    /// Sessions that wait on a question before their agent starts: their NeedsInput is ours.
     startup_waits: HashSet<String>,
     launched_at: HashMap<String, SystemTime>,
     /// Sessions whose agent ended while its terminal stays open: its exit status (none: a signal).
@@ -161,12 +170,22 @@ pub struct Workspace {
     pub changes: Vec<FileChange>,
     pub changes_for: Option<PathBuf>,
     pub right_tab: RightTab,
-    /// The right panel shows (kept as `Layout.right_hidden`; `shell::set_hidden` changes both).
+    /// The right panel shows in a wide window (kept as `Layout.right_hidden`; `set_hidden` changes
+    /// both). Whether it is on the screen: `side_shows`.
     pub show_right: bool,
     pub commit_input: Entity<TextInput>,
     pub modal: Option<Modal>,
     pub row_menu: Option<crate::worktree_dialog::RowMenu>,
+    /// The account menu in the session's header is open.
     pub menu_open: bool,
+    /// The press that closed a menu from outside it (`menus`).
+    pub(crate) menu_shut: Option<crate::menus::ShutBy>,
+    /// A New session dialog that the Server dialog was opened from: it comes back when that closes.
+    pub(crate) new_session_waits: Option<crate::new_session::NewSessionForm>,
+    /// What the open dialog keeps from frame to frame, and what the question about unsaved files
+    /// does, which can lie over a dialog.
+    pub(crate) dialog: crate::dialog_frame::Keeps,
+    pub(crate) unsaved_dialog: crate::dialog_frame::Keeps,
     pub toast: Option<(String, Instant)>,
     pub cli_status: Vec<versions::CliStatus>,
     /// The argument contract of each built-in CLI's installed version (alt-m4, M22), by name:
@@ -179,6 +198,14 @@ pub struct Workspace {
     pub center: crate::center::Center,
     pub server: crate::server_ui::ServerUi,
     pub update: crate::update_ui::UpdateUi,
+    /// The films being made, those that came out and those that did not (Show me how).
+    pub video: crate::video_ops::VideoState,
+    /// The Show me how tabs, one for each worktree.
+    pub film_tabs: crate::video_tab::FilmTabs,
+    /// The films on this computer: the Films page, the strips over their sessions.
+    pub films: crate::films_view::FilmsPage,
+    /// The Gemini key of Settings › Integrations › Show me how, as its card shows it.
+    pub film_key: crate::video_settings::FilmKey,
     pub mirror: crate::mirror_ui::MirrorUi,
     /// The journal's part of the app (M14).
     pub journal: crate::journal_ui::JournalUi,
@@ -223,6 +250,8 @@ pub struct Workspace {
     pub(crate) rename_skip: HashSet<PathBuf>,
     /// The window is in front (no notification for the session on screen).
     pub window_active: bool,
+    /// Which session the person looks at, and what they missed of it (`catch_up_ui`).
+    pub(crate) visits: glasscode_core::video::catch_up::Visits,
     /// Notifications on screen, by session.
     pub popups: Vec<(String, gpui::AnyWindowHandle)>,
     /// Notifications that wait their turn: one goes on the screen at a time (`notify_ui.rs`).
@@ -230,6 +259,8 @@ pub struct Workspace {
     /// When a notification last went on the screen.
     pub(crate) popup_shown: Option<std::time::Instant>,
     pub main_window: Option<gpui::AnyWindowHandle>,
+    /// The screen the main window is on: its notifications go there.
+    pub(crate) main_display: Option<gpui::DisplayId>,
     /// A sidebar edge being dragged: which, where the mouse started, its width then.
     pub(crate) resizing: Option<(Side, f32, f32)>,
     pub pairing: Option<crate::pair_ui::Pairing>,
@@ -254,6 +285,10 @@ pub struct Workspace {
     pub chat: crate::chat_ui::ChatUi,
     /// The session header's ⋯ menu is open.
     pub session_more: bool,
+    /// The ⋯ menu of a file's header is open.
+    pub(crate) file_more: bool,
+    /// The list of all tabs is open, at the end of a tab strip that scrolls.
+    pub(crate) tab_list_open: bool,
     /// The `glasscode` command: its socket, waiting requests, what agents did.
     pub control: crate::control_ui::ControlUi,
     /// The brain runtime's host (M50), with the engine at v2: what the manager's lanes (M51) and
@@ -321,6 +356,9 @@ impl Workspace {
             history: Default::default(),
             popover: None,
             window_width: f32::from(window.viewport_size().width),
+            drawer: None,
+            drawer_fades: false,
+            drawer_focus: cx.focus_handle(),
             rail_tip: None,
             edge_focus: [cx.focus_handle(), cx.focus_handle(), cx.focus_handle()],
             env,
@@ -344,6 +382,10 @@ impl Workspace {
             modal: None,
             row_menu: None,
             menu_open: false,
+            menu_shut: None,
+            new_session_waits: None,
+            dialog: crate::dialog_frame::Keeps::new(cx),
+            unsaved_dialog: crate::dialog_frame::Keeps::new(cx),
             toast: None,
             cli_status: Vec::new(),
             cli_contracts: HashMap::new(),
@@ -355,6 +397,10 @@ impl Workspace {
             center: crate::center::Center::Session,
             server: crate::server_ui::ServerUi::new(),
             update: crate::update_ui::UpdateUi::new(),
+            video: Default::default(),
+            film_tabs: Default::default(),
+            films: crate::films_view::FilmsPage::new(cx),
+            film_key: crate::video_settings::FilmKey::new(cx),
             mirror: crate::mirror_ui::MirrorUi::new(),
             journal: Default::default(),
             trust: Default::default(),
@@ -381,10 +427,12 @@ impl Workspace {
             titles_running: false,
             rename_skip: HashSet::new(),
             window_active: window.is_window_active(),
+            visits: Default::default(),
             popups: Vec::new(),
             popup_queue: Default::default(),
             popup_shown: None,
             main_window: Some(window.window_handle()),
+            main_display: window.display(cx).map(|display| display.id()),
             resizing: None,
             pairing: None,
             phones: None,
@@ -398,6 +446,8 @@ impl Workspace {
             themes: Default::default(),
             chat: Default::default(),
             session_more: false,
+            file_more: false,
+            tab_list_open: false,
             control: crate::control_ui::ControlUi::new(),
             brain_host: None,
             lanes: Default::default(),
@@ -437,6 +487,19 @@ impl Workspace {
                     this.dismiss_popups_for(&id, cx);
                 }
             }
+            this.visit_look(cx);
+        })
+        .detach();
+        cx.observe_window_display(window, |this, window, cx| this.main_display = window.display(cx).map(|display| display.id())).detach();
+        // Whatever puts another session on the screen says so to the window, or it would not show.
+        cx.observe_self(Self::visit_look).detach();
+        // Esc closes what is open over the page before a field, a terminal or the page feels it.
+        let (own, workspace) = (window.window_handle(), cx.weak_entity());
+        cx.intercept_keystrokes(move |event, window, cx| {
+            let key = &event.keystroke;
+            if key.key == "escape" && !key.modifiers.modified() && window.window_handle() == own && workspace.update(cx, |this, cx| this.escape(window, cx)).unwrap_or(false) {
+                cx.stop_propagation();
+            }
         })
         .detach();
         // Sessions start as their project's GitHub account (from the first one on).
@@ -475,6 +538,7 @@ impl Workspace {
         this.keep_subscription(wake);
         // However the app quits (menu, Dock, last window), a waiting update goes in place.
         cx.on_app_quit(|this: &mut Workspace, cx| {
+            this.visits_end();
             this.journal_quit();
             this.update_on_quit();
             // A quit that could not ask (U20) leaves a copy of each unsaved editor's text.
@@ -541,6 +605,11 @@ impl Workspace {
         })
         .detach();
 
+        // A session's strip and a pull request's film need the list, also with the Films page shut.
+        this.films_look(cx);
+        // A control that had the keyboard went from the screen: the page keeps it, or the window.
+        cx.on_focus_lost(window, |this, window, cx| this.films_keep_keys(window, cx)).detach();
+
         // Developer aid for screenshots and UI tests: open a dialog at startup.
         let debug_open = std::env::var("GLASSCODE_DEBUG_OPEN").ok().filter(|_| cfg!(debug_assertions));
         match debug_open.as_deref() {
@@ -565,6 +634,8 @@ impl Workspace {
             Some("themes") => this.open_appearance(cx),
             Some(mode) if mode.starts_with("kit") => this.open_kit(mode, cx),
             Some(mode) if mode.starts_with("backdrop") => this.open_backdrop_page(mode, cx),
+            Some(mode) if mode == "films" || mode.starts_with("films:") => this.open_films_hook(mode, window, cx),
+            Some(mode) if mode == "video" || mode.starts_with("video:") => this.open_film_hook(mode, window, cx),
             Some(mode) if mode.starts_with("voice") => this.open_voice_hook(mode, cx),
             Some("manager") => this.show_manager(window, cx),
             Some("manager-memory") => {
@@ -608,12 +679,12 @@ impl Workspace {
                     let comment = how == "tickets-comment";
                     cx.spawn_in(window, async move |this, cx| {
                         cx.background_executor().timer(Duration::from_secs(3)).await;
-                        let _ = this.update_in(cx, |this, window, cx| {
+                        let _ = this.update_in(cx, |this, _, cx| {
                             if comment {
                                 this.tickets.comment.update(cx, |c, cx| c.set_text("Tested on a Workspace site with a visitor account: the button is hidden.", cx));
                                 this.ticket_comment(cx);
                             } else {
-                                this.open_start_ticket(key, None, window, cx);
+                                this.open_start_ticket(key, None, cx);
                             }
                         });
                         if go {
@@ -699,7 +770,7 @@ impl Workspace {
                                             mode: None,
                                             held: None,
                                         };
-                                        this.create_server_session(create, window, cx);
+                                        this.create_server_session(create, None, window, cx);
                                     }
                                 }
                             }
@@ -709,48 +780,16 @@ impl Workspace {
                 .detach();
             }
             Some(other) if other.starts_with("build-pr:") => {
-                // "build-pr:<words>": New session → Build → A pull request, searching for <words>.
+                // "build-pr:<words>": New session, from a pull request, searching for <words>.
                 let words = other.trim_start_matches("build-pr:").to_string();
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.open_new_session(None, None, window, cx);
-                        if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                            form.from_pr = true;
-                            form.pr_query.update(cx, |q, cx| q.set_text(words.clone(), cx));
+                        this.new_session_do(Do::Tab(From::PullRequest), None, window, cx);
+                        if let Some(query) = this.new_session().map(|form| form.pr_query.clone()) {
+                            query.update(cx, |q, cx| q.set_text(words.clone(), cx));
                         }
-                        this.pr_search_now(cx);
-                    });
-                })
-                .detach();
-            }
-            Some(other) if other.starts_with("review-new") => {
-                // "review-new[-server][:<number>]": the New session dialog in Review mode; with a
-                // number it also picks that PR and starts the review.
-                let on_server = other.starts_with("review-new-server");
-                let number: Option<u64> = other.split(':').nth(1).and_then(|n| n.parse().ok());
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(if on_server { 4 } else { 1 })).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if on_server {
-                            this.open_new_server_session(None, None, window, cx);
-                        } else {
-                            this.open_new_session(None, None, window, cx);
-                        }
-                        if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                            form.review_mode = true;
-                        }
-                        this.pr_search_now(cx);
-                    });
-                    let Some(number) = number else { return };
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        let hit = match this.modal.as_ref() {
-                            Some(Modal::NewSession(form)) => form.pr_hits.as_ref().and_then(|h| h.iter().find(|p| p.number == number).cloned()),
-                            _ => None,
-                        };
-                        this.pick_pr(hit, cx);
-                        this.create_session_from_form(window, cx);
                     });
                 })
                 .detach();
@@ -764,25 +803,15 @@ impl Workspace {
                         let Some(session) = this.state.sessions.iter().find(|s| s.worktree.to_string_lossy().ends_with(&parts[0])).cloned() else { return };
                         this.open_new_session(Some(session.project_id.clone()), Some(session.worktree.clone()), window, cx);
                         if parts.get(1).map(String::as_str) == Some("codex") {
-                            let account = this.state.default_account(AgentKind::Codex).map(|a| a.id.clone());
-                            if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                                form.agent = AgentKind::Codex;
-                                form.account_id = account;
-                            }
-                            this.load_resume_list(cx);
+                            this.new_session_do(Do::Agent(AgentKind::Codex), None, window, cx);
                         }
                     });
                     cx.background_executor().timer(Duration::from_secs(2)).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if parts.get(2).map(String::as_str) == Some("pick") {
-                            if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                                if let Some(first) = form.history.as_ref().and_then(|h| h.first()).cloned() {
-                                    form.account_id = Some(first.account_id.clone());
-                                    form.resume = Some(first);
-                                }
-                            }
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let first = this.new_session().and_then(|form| form.history.as_ref()?.first().cloned()).filter(|_| parts.get(2).map(String::as_str) == Some("pick"));
+                        if first.is_some() {
+                            this.new_session_do(Do::Conversation(first), None, window, cx);
                         }
-                        cx.notify();
                     });
                 })
                 .detach();
@@ -854,7 +883,8 @@ impl Workspace {
         // (GLASSCODE_DEBUG_TYPE, `session send`) never counts as the person's. A line
         // `chat:<text>` is typed in the Manager page's chat box instead (a "yes" there approves
         // the one card that waits; an answer in the "Moving in" topic answers its question), and a
-        // line `op:<name> <json>` runs that op as the person's click on its button does.
+        // line `op:<name> <json>` runs that op as the person's click on its button does; `key:<keys>`
+        // presses those keys in the window.
         // Debug builds only: in a release build none of it is compiled.
         #[cfg(debug_assertions)]
         if let Some(file) = std::env::var_os("GLASSCODE_DEBUG_KEYS").map(PathBuf::from) {
@@ -879,6 +909,22 @@ impl Workspace {
                                     let _ = this.update(cx, |this, cx| this.with_main_window(cx, move |ws, window, cx| ws.run_op_named(&name, args, window, cx)));
                                 }
                                 Err(err) => log::warn!("GLASSCODE_DEBUG_KEYS: the arguments of {name} are no JSON: {err}"),
+                            }
+                            continue;
+                        }
+                        // `key:<keys>` (`key:ctrl-enter`): those keys, as the window gets them.
+                        if let Some(keys) = line.strip_prefix("key:") {
+                            match gpui::Keystroke::parse(keys) {
+                                Ok(keys) => {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.with_main_window(cx, move |_, window, cx| {
+                                            window.defer(cx, move |window, cx| {
+                                                window.dispatch_keystroke(keys, cx);
+                                            })
+                                        })
+                                    });
+                                }
+                                Err(err) => log::warn!("GLASSCODE_DEBUG_KEYS: {keys} are no keys: {err}"),
                             }
                             continue;
                         }
@@ -1307,6 +1353,7 @@ impl Workspace {
     pub fn remove_session_quietly(&mut self, session_id: &str) {
         let Some(index) = self.state.sessions.iter().position(|s| s.id == session_id) else { return };
         let removed = self.state.sessions.remove(index);
+        self.video.stop_undecided(session_id);
         self.stop_terminal(session_id);
         agents::remove_session_files(session_id);
         self.state.pr_of.remove(session_id);
@@ -1328,6 +1375,8 @@ impl Workspace {
         self.tails.remove(session_id);
         self.activity.remove(session_id);
         self.finishes.forget(session_id);
+        // A turn that was cut off ends without a word: the next one's end is news again.
+        self.film_not_told(session_id);
         self.rollouts.remove(session_id);
         if crate::platform::chat_status_fixes() {
             self.hooked.remove(session_id);
@@ -1368,7 +1417,7 @@ impl Workspace {
         self.state.active_session = Some(session_id.to_string());
         self.attention.remove(session_id);
         self.finish_seen(session_id);
-        self.menu_open = false;
+        self.close_menus();
         if let Some(worktree) = self.state.session(session_id).map(|s| s.worktree.clone()) {
             self.last_in_worktree.insert(worktree, session_id.to_string());
         }
@@ -1423,6 +1472,7 @@ impl Workspace {
         let closed = self.state.sessions.remove(index);
         self.stop_terminal(session_id);
         agents::remove_session_files(session_id);
+        self.film_session_closed(&closed, cx);
         if self.state.active_session.as_deref() == Some(session_id) {
             let next = self
                 .state
@@ -1475,6 +1525,7 @@ impl Workspace {
             model: None,
             mode: None,
             review: None,
+            film: None,
             created_at: now(),
         };
         self.state.active_session = Some(session.id.clone());
@@ -1519,24 +1570,37 @@ impl Workspace {
         .detach();
     }
 
+    /// Add the folder `path`, and pick it in the New session dialog: in the one that is open, with
+    /// all that is in it, else in a new one.
     pub fn add_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // A folder without git is fine too: its sessions work in the folder itself, until
         // "Set up git" (the project's ⋯ menu) gives them worktrees of their own.
-        let (root, plain) = match git::main_checkout(&path).or_else(|_| git::repo_root(&path)) {
-            Ok(root) => (root, false),
-            Err(_) if path.is_dir() => (path.canonicalize().unwrap_or(path.clone()), true),
-            Err(_) => {
-                self.show_toast(format!("{} is not a folder.", path.display()), cx);
-                return;
+        let folder = path.clone();
+        let task = cx.background_spawn(async move {
+            match git::main_checkout(&path).or_else(|_| git::repo_root(&path)) {
+                Ok(root) => Some((root, false)),
+                Err(_) if path.is_dir() => Some((path.canonicalize().unwrap_or(path), true)),
+                Err(_) => None,
             }
-        };
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match found {
+                Some((root, plain)) => this.add_project_at(root, plain, window, cx),
+                None => this.show_toast(format!("{} is not a folder.", folder.display()), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn add_project_at(&mut self, root: PathBuf, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if plain {
             self.show_toast("Added without git: sessions work in the folder itself. Set up git from the project's ⋯ menu to give each session its own worktree.", cx);
         }
         if let Some(existing) = self.state.projects.iter().find(|p| p.root == root) {
             let id = existing.id.clone();
             self.show_toast(format!("{} is already in your projects", existing.name), cx);
-            self.open_new_session(Some(id), None, window, cx);
+            self.new_session_for(id, window, cx);
             return;
         }
         let name = root
@@ -1554,20 +1618,18 @@ impl Workspace {
         self.save();
         self.configure_github(cx);
         self.refresh_worktrees(cx);
-        self.open_new_session(Some(id), None, window, cx);
+        self.new_session_for(id, window, cx);
     }
 
     /// Ask before removing a project from Glasscode (the ⋯ menu's "Remove project").
-    pub fn confirm_remove_project(&mut self, project_id: String, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn confirm_remove_project(&mut self, project_id: String, cx: &mut Context<Self>) {
         // Its files with unsaved changes come first (U20); this question follows the answer.
         if self.ask_before_removing_project(&project_id, true, cx) {
             return;
         }
         let Some(name) = self.state.project(&project_id).map(|p| p.name.clone()) else { return };
         let sessions = self.state.sessions.iter().filter(|s| s.project_id == project_id).count();
-        self.modal = Some(crate::dialogs::Modal::ConfirmRemoveProject { project_id, name, sessions });
-        let _ = window;
-        cx.notify();
+        self.open_modal(crate::dialogs::Modal::ConfirmRemoveProject { project_id, name, sessions }, cx);
     }
 
     pub fn remove_project(&mut self, project_id: &str, cx: &mut Context<Self>) {
@@ -1589,7 +1651,10 @@ impl Workspace {
             self.state.pr_of.remove(id);
             self.state.custom_titles.remove(id);
         }
-        self.state.sessions.retain(|s| s.project_id != project_id);
+        let closed: Vec<Session> = self.state.sessions.extract_if(.., |s| s.project_id == project_id).collect();
+        for session in &closed {
+            self.film_session_closed(session, cx);
+        }
         self.state.projects.retain(|p| p.id != project_id);
         // Its folds in the sidebar go with it.
         let projects: Vec<&str> = self.state.projects.iter().map(|p| p.id.as_str()).collect();
@@ -1813,6 +1878,7 @@ impl Workspace {
         }
         if crate::platform::chat_status_fixes() {
             redraw |= self.claude_start_tick(cx);
+            redraw |= self.codex_start_tick(cx);
         }
         // Work that starts again with no hook, and the finishes whose report is due.
         redraw |= self.finish_tick(cx);
@@ -1850,7 +1916,7 @@ impl Workspace {
         for id in ids {
             let (running, asking) = self.terminals.get(&id).map(|t| {
                 let t = t.read(cx);
-                (t.exit_code.is_none(), glasscode_core::prompt::parse(&t.text_tail(60)).is_some())
+                (t.exit_code.is_none(), glasscode_core::prompt::codex_asks(&t.text_tail(60)))
             }).unwrap_or_default();
             let Some(rollout) = self.rollouts.get_mut(&id) else { continue };
             rollout.poll();
@@ -1898,26 +1964,58 @@ impl Workspace {
             };
             let since_launch = self.launched_at.get(&id).and_then(|at| at.elapsed().ok()).unwrap_or_default();
             let waits = agents::ClaudeStart { since_launch, running, hooked: false, screen_drawn: drawn, message_box, waiting: self.startup_waits.contains(&id) }.waits();
-            // Once each time: the "needs you" notification too.
-            if waits && self.startup_waits.insert(id.clone()) {
-                if self.state.active_session.as_deref() != Some(id.as_str()) {
-                    self.attention.insert(id.clone());
-                }
-                let previous = self.activity.insert(id.clone(), AgentActivity::NeedsInput);
-                self.activity_changed(&id, previous, AgentActivity::NeedsInput, cx);
-                changed = true;
-            } else if !waits && self.startup_waits.remove(&id) {
-                // Started with hooks that do not report, or gone: no activity, as before.
-                if self.activity.get(&id) == Some(&AgentActivity::NeedsInput) {
-                    self.activity.remove(&id);
-                }
-                changed = true;
-            }
+            changed |= self.set_startup_wait(&id, waits, cx);
         }
         changed
     }
 
-    /// The session's Claude waits on a question before it starts (see `claude_start_tick`).
+    /// A Codex session that asks before its conversation starts (trust this folder, new hooks)
+    /// needs the person too: no conversation file tells of it yet. True when one changed.
+    fn codex_start_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let mut changed = false;
+        let starting: Vec<(String, bool)> = self
+            .state
+            .sessions
+            .iter()
+            .filter(|s| s.agent == AgentKind::Codex)
+            .map(|s| (s.id.clone(), s.agent_session_id.is_none()))
+            .filter(|(id, starting)| *starting || self.startup_waits.contains(id))
+            .collect();
+        for (id, starting) in starting {
+            let Some(asks) = self.terminals.get(&id).map(|terminal| {
+                let t = terminal.read(cx);
+                t.exit_code.is_none() && glasscode_core::prompt::codex_asks(&t.text_tail(60))
+            }) else {
+                continue;
+            };
+            changed |= self.set_startup_wait(&id, starting && asks, cx);
+        }
+        changed
+    }
+
+    /// The session `waits` on a question before its agent starts, or no longer. True: that is new.
+    fn set_startup_wait(&mut self, id: &str, waits: bool, cx: &mut Context<Self>) -> bool {
+        // Once each time: the "needs you" notification too.
+        if waits && self.startup_waits.insert(id.to_string()) {
+            if self.state.active_session.as_deref() != Some(id) {
+                self.attention.insert(id.to_string());
+            }
+            let previous = self.activity.insert(id.to_string(), AgentActivity::NeedsInput);
+            self.activity_changed(id, previous, AgentActivity::NeedsInput, cx);
+            return true;
+        }
+        if waits || !self.startup_waits.remove(id) {
+            return false;
+        }
+        // Started with hooks that do not report, or gone: no activity, as before.
+        if self.activity.get(id) == Some(&AgentActivity::NeedsInput) {
+            self.activity.remove(id);
+        }
+        true
+    }
+
+    /// The session's agent waits on a question before it starts (see `claude_start_tick`,
+    /// `codex_start_tick`).
     pub(crate) fn waits_to_start(&self, id: &str) -> bool {
         crate::platform::chat_status_fixes() && self.startup_waits.contains(id)
     }
@@ -2033,16 +2131,13 @@ impl Workspace {
     ) {
         let project_id = project_id
             .or_else(|| self.active_session().map(|s| s.project_id.clone()))
-            .or_else(|| self.state.projects.first().map(|p| p.id.clone()));
+            .or_else(|| self.state.visible_projects().next().map(|p| p.id.clone()));
         let Some(project_id) = project_id else {
             self.prompt_add_project(window, cx);
             return;
         };
-        self.menu_open = false;
-        self.modal = Some(Modal::new_session(self, project_id, worktree, window, cx));
-        self.load_resume_list(cx);
-        self.new_session_fetch_base(cx);
-        cx.notify();
+        let form = NewSessionForm::new(self, project_id, worktree, window, cx);
+        self.show_new_session(form, window, cx);
     }
 
     /// Settings › Agents and accounts (the Accounts button).
@@ -2058,15 +2153,18 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         let Some(session) = self.active_session().cloned() else { return };
-        self.menu_open = false;
         let modal = Modal::handoff(self, &session, to_agent, to_account, window, cx);
-        self.modal = Some(modal);
-        cx.notify();
+        self.open_modal(modal, cx);
     }
 
     pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.modal = None;
-        self.focus_active(window, cx);
+        let waits = self.new_session_waits.take();
+        self.leave_modal();
+        if let Some(form) = waits {
+            self.new_session_returns(form, window, cx);
+            return;
+        }
+        self.keyboard_back(window, cx);
         cx.notify();
     }
 
@@ -2096,7 +2194,7 @@ impl Workspace {
         self.restart_session(&session.id, window, cx);
         self.show_toast(
             format!(
-                "Switched to {} · {} — same conversation.",
+                "Switched to {} · {}. It is the same conversation.",
                 session.agent.name(),
                 to.label
             ),
@@ -2212,6 +2310,7 @@ impl Render for Workspace {
             // Esc ends the voice screen from anywhere in the window while it shows.
             .when(self.voice_shows(), |d| d.on_key_down(cx.listener(Self::voice_escape)))
             .on_action(cx.listener(Self::on_new_session))
+            .on_action(cx.listener(Self::on_dialog_go))
             .on_action(cx.listener(Self::on_close_session))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_previous))

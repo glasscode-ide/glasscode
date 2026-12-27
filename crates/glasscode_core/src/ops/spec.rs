@@ -26,6 +26,8 @@ pub enum OpGroup {
     Message,
     Browser,
     Manager,
+    /// Drawing, filming and showing films (Show me how).
+    Video,
 }
 
 /// What running it does to the world.

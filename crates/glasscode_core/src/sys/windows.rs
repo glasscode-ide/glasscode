@@ -28,6 +28,20 @@ impl FileLock {
         file.lock().with_context(|| format!("could not lock {}", path.display()))?;
         Ok(FileLock(file))
     }
+
+    /// The lock when nobody holds it, without waiting: for one who has more to look at meanwhile.
+    pub fn try_take(path: &Path) -> anyhow::Result<Option<FileLock>> {
+        use anyhow::Context as _;
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir)?;
+        }
+        let file = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(path)?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(FileLock(file))),
+            Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+            Err(std::fs::TryLockError::Error(error)) => Err(error).with_context(|| format!("could not lock {}", path.display())),
+        }
+    }
 }
 
 impl Drop for FileLock {
@@ -472,6 +486,13 @@ pub fn command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
     command
 }
 
+/// The `tar` that unpacks what Glasscode fetched or exported: Windows' own (there since Windows 10
+/// 1803), by its place. Another `tar` first on the PATH (the one of Git's shell) reads `C:` in a
+/// path as the name of a computer.
+pub fn tar() -> std::path::PathBuf {
+    std::env::var_os("SystemRoot").map(|root| Path::new(&root).join("System32").join("tar.exe")).filter(|tar| tar.is_file()).unwrap_or_else(|| "tar".into())
+}
+
 /// PowerShell 7 when it is installed, else the Windows PowerShell that each Windows has. It is a
 /// full path: Windows looks for a bare name in the current folder too, and a file `pwsh.exe` in
 /// a worktree must not start in place of the shell.
@@ -855,6 +876,159 @@ pub(crate) fn sound_alias(sound: super::Sound) -> windows::core::PCWSTR {
     }
 }
 
+// ----- a file of a folder that others write ------------------------------------------------------
+
+/// Open the file `below` the folder `root` to read it. No link is followed on the way down from
+/// `root`, and the file has no second name: whoever writes below `root` cannot make it another
+/// file, not even while this looks. While it is open, none of its names can be taken away.
+pub fn open_inside(root: &Path, below: &Path) -> std::io::Result<std::fs::File> {
+    hold_inside(root, below)?.read()
+}
+
+/// Write the file `below` the folder `root` whole, in a folder that is there. No link is followed on
+/// the way; one that has the file's name, and a file with a second name, is replaced and what it
+/// leads to stays as it is.
+pub fn write_inside(root: &Path, below: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    hold_inside(root, below)?.write(bytes)
+}
+
+/// Look at what has the name itself, not at what it leads to.
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+/// Others may read and write what is open, and not move or delete it: `FILE_SHARE_DELETE` is left out.
+const STAYS: u32 = 0x1 | 0x2;
+
+/// The way to a file below a folder. Windows moves and deletes no folder that is open as these are.
+///
+/// That does not keep a folder what it is: an empty one can become a junction while it is held, and
+/// what is opened through it then lies somewhere else. So the system is asked where an open file
+/// really is ([`Way::leads_to`]), and only then is it used.
+struct Way {
+    /// The folder at the top, then each one on the way.
+    held: Vec<std::fs::File>,
+    below: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
+/// Hold the way to `below` in `root`. `root` itself may be reached through a link, which is the
+/// person's.
+fn hold_inside(root: &Path, below: &Path) -> std::io::Result<Way> {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::path::Component;
+    const FILE_LIST_DIRECTORY: u32 = 0x1;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    let hold = |folder: &Path, more: u32| std::fs::OpenOptions::new().access_mode(FILE_LIST_DIRECTORY).share_mode(STAYS).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | more).open(folder);
+    let mut way = Way { held: vec![hold(root, 0)?], below: std::path::PathBuf::new(), path: root.to_path_buf() };
+    let mut names = below.components().peekable();
+    while let Some(name) = names.next() {
+        // A `:` names another stream of a file. A space or a dot at the end is dropped from the last
+        // name of a path and can be kept in one before it, so the folder that is held here would not
+        // be the one that the file is opened in.
+        let Component::Normal(name) = name else { break };
+        if name.to_string_lossy().contains(':') || name.to_string_lossy().ends_with([' ', '.']) {
+            break;
+        }
+        way.below.push(name);
+        way.path.push(name);
+        if names.peek().is_none() {
+            return Ok(way);
+        }
+        let folder = hold(&way.path, FILE_FLAG_OPEN_REPARSE_POINT)?;
+        let meta = folder.metadata()?;
+        if is_link(&meta) || !meta.is_dir() {
+            return Err(super::not_its_own(&way.path));
+        }
+        way.held.push(folder);
+    }
+    Err(super::not_its_own(&root.join(below)))
+}
+
+impl Way {
+    fn read(&self) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let file = std::fs::OpenOptions::new().read(true).share_mode(STAYS).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&self.path)?;
+        let meta = file.metadata()?;
+        if is_link(&meta) || !meta.is_file() || names_of(&file)? != 1 || !self.leads_to(&file, &self.below)? { Err(super::not_its_own(&self.path)) } else { Ok(file) }
+    }
+
+    fn write(&self, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let _pin = self.pin()?;
+        let part = self.path.with_file_name(format!("{}.part", random_name()));
+        let write = || {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(&part)?;
+            file.write_all(bytes)?;
+            drop(file);
+            std::fs::rename(&part, &self.path)
+        };
+        write().inspect_err(|_| {
+            let _ = std::fs::remove_file(&part);
+        })
+    }
+
+    /// An empty file in the last folder, which goes when it is dropped. A folder with a file in it
+    /// cannot become a junction, and nobody can take this one out: once it is known to lie where it
+    /// should, what is written beside it does too, by whichever call.
+    fn pin(&self) -> std::io::Result<std::fs::File> {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let name = format!("{}.pin", random_name());
+        let pin = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .access_mode(DELETE)
+            .share_mode(STAYS)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(self.path.with_file_name(&name))?;
+        if self.leads_to(&pin, &self.below.with_file_name(&name))? { Ok(pin) } else { Err(super::not_its_own(&self.path)) }
+    }
+
+    /// Whether the open `file` lies at `below` in the folder at the top, wherever its path led.
+    fn leads_to(&self, file: &std::fs::File, below: &Path) -> std::io::Result<bool> {
+        let at = real_path(&self.held[0])?.join(below);
+        Ok(real_path(file)?.to_string_lossy().to_lowercase() == at.to_string_lossy().to_lowercase())
+    }
+}
+
+fn random_name() -> String {
+    let mut number = [0; 8];
+    super::random_bytes(&mut number);
+    format!("{:016x}", u64::from_ne_bytes(number))
+}
+
+/// Where an open file or folder is, with every link on the way to it resolved, and by the names it
+/// was opened by. Under the device's own name: not every disk has a letter.
+fn real_path(file: &std::fs::File) -> std::io::Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{FILE_NAME_OPENED, GETFINALPATHNAMEBYHANDLE_FLAGS, GetFinalPathNameByHandleW, VOLUME_NAME_NT};
+    let form = GETFINALPATHNAMEBYHANDLE_FLAGS(FILE_NAME_OPENED.0 | VOLUME_NAME_NT.0);
+    let mut path = vec![0; 512];
+    loop {
+        // SAFETY: the handle is open for as long as `file`, and the call gets the buffer's length.
+        let length = unsafe { GetFinalPathNameByHandleW(HANDLE(file.as_raw_handle()), &mut path, form) } as usize;
+        match length {
+            0 => return Err(std::io::Error::last_os_error()),
+            length if length < path.len() => return Ok(std::ffi::OsString::from_wide(&path[..length]).into()),
+            // The length it needs.
+            length => path.resize(length + 1, 0),
+        }
+    }
+}
+
+/// How many names an open file has: more than one is a hard link.
+fn names_of(file: &std::fs::File) -> std::io::Result<u32> {
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle};
+    let mut about = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for as long as `file`, and `about` is a struct of ours to fill.
+    unsafe { GetFileInformationByHandle(HANDLE(file.as_raw_handle()), &mut about) }.map_err(control::io_error)?;
+    Ok(about.nNumberOfLinks)
+}
+
 // ----- agent browser (S17) ---------------------------------------------------------------------
 
 /// Start `command` as a program of its own, as `open` starts one on the Mac: without a console,
@@ -984,6 +1158,99 @@ fn environment_block(command: &std::process::Command) -> Option<Vec<u16>> {
     Some(block)
 }
 
+// ----- a program and what it starts --------------------------------------------------------------
+
+/// All that one program starts ([`start_family`]), to be ended together: a job object, which also
+/// has a program whose own parent has ended, where the process list no longer says whose it is.
+/// The system ends what is left in it when its last handle closes: when this is dropped, and when
+/// Glasscode itself dies.
+pub struct Family(Option<std::os::windows::io::OwnedHandle>);
+
+/// Start `command`, with all that it will start in one [`Family`]. Without a job (the system
+/// refused one) it runs all the same, and `end_tree` alone stops it.
+pub fn start_family(command: &mut std::process::Command) -> std::io::Result<(std::process::Child, Family)> {
+    let child = command.spawn()?;
+    // What it starts before it is in the job is not in it: a few microseconds, in which a program
+    // is still being loaded.
+    let job = job::with(&child).inspect_err(|error| log::info!("{} runs in no job: {error}", command.get_program().to_string_lossy())).ok();
+    Ok((child, Family(job)))
+}
+
+impl Family {
+    /// End every program in it, at once.
+    pub fn end(&self) -> std::io::Result<()> {
+        self.0.as_ref().map_or(Ok(()), job::end)
+    }
+}
+
+/// Job objects. The windows crate has these calls behind a feature that Glasscode's crates do not
+/// turn on, so the four are declared here.
+mod job {
+    use std::ffi::c_void;
+    use std::io;
+    use std::os::windows::io::{AsRawHandle as _, FromRawHandle as _, OwnedHandle, RawHandle};
+
+    /// `JOBOBJECT_EXTENDED_LIMIT_INFORMATION`, of which only the flags are set.
+    #[repr(C)]
+    #[derive(Default)]
+    #[allow(dead_code)] // The system reads them.
+    pub(super) struct Limits {
+        process_time: i64,
+        job_time: i64,
+        flags: u32,
+        working_set: [usize; 2],
+        processes: u32,
+        affinity: usize,
+        priority: u32,
+        scheduling: u32,
+        io: [u64; 6],
+        memory: [usize; 4],
+    }
+
+    /// The size the system's own header gives it.
+    #[cfg(target_pointer_width = "64")]
+    const _: () = assert!(size_of::<Limits>() == 144);
+
+    /// `JobObjectExtendedLimitInformation`.
+    const EXTENDED_LIMITS: i32 = 9;
+    /// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`.
+    const END_WHEN_CLOSED: u32 = 0x2000;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn CreateJobObjectW(attributes: *const c_void, name: *const u16) -> RawHandle;
+        fn SetInformationJobObject(job: RawHandle, class: i32, information: *const c_void, length: u32) -> i32;
+        fn AssignProcessToJobObject(job: RawHandle, process: RawHandle) -> i32;
+        fn TerminateJobObject(job: RawHandle, code: u32) -> i32;
+    }
+
+    fn check(ok: i32) -> io::Result<()> {
+        if ok == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    }
+
+    /// A job of its own for `child`.
+    pub(super) fn with(child: &std::process::Child) -> io::Result<OwnedHandle> {
+        // SAFETY: no attributes (so no program inherits the handle) and no name; the new handle is
+        // the OwnedHandle's to close.
+        let job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if job.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        let job = unsafe { OwnedHandle::from_raw_handle(job) };
+        let limits = Limits { flags: END_WHEN_CLOSED, ..Limits::default() };
+        // SAFETY: both handles are open, and `limits` has the layout and the length of its class.
+        check(unsafe { SetInformationJobObject(job.as_raw_handle(), EXTENDED_LIMITS, (&raw const limits).cast(), size_of::<Limits>() as u32) })?;
+        check(unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) })?;
+        Ok(job)
+    }
+
+    pub(super) fn end(job: &OwnedHandle) -> io::Result<()> {
+        // SAFETY: the handle is open and may end its programs, as this process made it. The exit
+        // code is that of Task Manager's "End task".
+        check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })
+    }
+}
+
 /// `std::fs::remove_dir_all`, for a folder that a program had open until a moment ago: Windows
 /// lets a file go only when each process that had it has ended (a browser's profile; once Edge
 /// took more than ten seconds to end after it closed), so it tries again for half a minute.
@@ -1000,6 +1267,35 @@ pub fn remove_dir_all(dir: &Path) -> std::io::Result<()> {
         }
         tried = true;
     }
+}
+
+// ----- Ctrl-C ----------------------------------------------------------------------------------
+
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// From now on the first Ctrl-C at the terminal is only noted, for [`interrupted`]; the second one
+/// ends this program, as the first does without this.
+pub fn note_interrupt() {
+    const CTRL_C: u32 = 0;
+    // The windows crate has this call behind a feature that is not on, as with job objects above.
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
+    }
+    /// The system calls it on a thread of its own. 0 leaves the event to the next handler, which
+    /// ends the program.
+    unsafe extern "system" fn note(event: u32) -> i32 {
+        i32::from(event == CTRL_C && !INTERRUPTED.swap(true, std::sync::atomic::Ordering::SeqCst))
+    }
+    // SAFETY: the handler is a function of this program and only sets a flag.
+    if unsafe { SetConsoleCtrlHandler(Some(note), 1) } == 0 {
+        log::info!("Ctrl-C ends the program at once: {}", std::io::Error::last_os_error());
+    }
+}
+
+/// Whether Ctrl-C was pressed since [`note_interrupt`].
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 // ----- resources and ports (U08) ---------------------------------------------------------------
@@ -1118,6 +1414,133 @@ fn start_time(handle: windows::Win32::Foundation::HANDLE) -> std::io::Result<u64
     // In 100 ns steps since 1601, which is 11 644 473 600 seconds before 1970.
     let since_1601 = ((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime)) / 10_000_000;
     Ok(since_1601.saturating_sub(11_644_473_600))
+}
+
+/// Make the empty `folder` a junction to `target`, as any program that may write it can, also while
+/// it is held open. For the tests: `mklink` only makes a new one, and none whose name ends in a space.
+#[cfg(test)]
+pub(crate) fn become_a_junction(folder: &Path, target: &Path) -> std::io::Result<()> {
+    use std::os::windows::ffi::OsStrExt as _;
+    use std::os::windows::fs::OpenOptionsExt as _;
+    use std::os::windows::io::AsRawHandle as _;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::IO::DeviceIoControl;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FSCTL_SET_REPARSE_POINT: u32 = 0x0009_00A4;
+    let name: Vec<u16> = r"\??\".encode_utf16().chain(target.as_os_str().encode_wide()).collect();
+    let bytes = name.len() as u16 * 2;
+    // REPARSE_DATA_BUFFER for IO_REPARSE_TAG_MOUNT_POINT: the tag, the length of what follows, then
+    // where the name and the shown name (none) are in the text after these numbers.
+    let mut data = vec![0x0003, 0xA000, 8 + bytes + 4, 0, 0, bytes, bytes + 2, 0];
+    data.extend(name);
+    data.extend([0, 0]);
+    let folder = std::fs::OpenOptions::new().write(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT).open(folder)?;
+    // SAFETY: the handle is open, `data` lives past the call and its length is given in bytes.
+    unsafe { DeviceIoControl(HANDLE(folder.as_raw_handle()), FSCTL_SET_REPARSE_POINT, Some(data.as_ptr().cast()), data.len() as u32 * 2, None, 0, Some(&mut 0), None) }.map_err(control::io_error)
+}
+
+#[cfg(test)]
+mod inside_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// A folder that a session writes, and one of the person's with a file in it.
+    fn folders() -> (tempfile::TempDir, PathBuf, PathBuf) {
+        let home = tempfile::tempdir().unwrap();
+        let [theirs, mine] = ["theirs", "mine"].map(|name| home.path().join(name));
+        std::fs::create_dir_all(theirs.join("a")).unwrap();
+        std::fs::create_dir(&mine).unwrap();
+        std::fs::write(mine.join("notes.txt"), "mine").unwrap();
+        (home, theirs, mine)
+    }
+
+    fn refused<T>(result: std::io::Result<T>) -> bool {
+        result.err().unwrap().to_string().contains("is not a plain file of its own folder")
+    }
+
+    /// Windows reads `a ` as `a` where a path ends in it, and as itself in the middle of one: a look
+    /// at the folder and a look at a file in it are then looks at two folders.
+    #[test]
+    fn a_name_that_ends_in_a_space_or_a_dot_leads_nowhere() {
+        let (_home, theirs, mine) = folders();
+        for name in ["a ", "a.."] {
+            let trap = PathBuf::from(format!(r"\\?\{}\{name}", theirs.display()));
+            std::fs::create_dir(&trap).unwrap();
+            become_a_junction(&trap, &mine).unwrap();
+            let is_link = |path: &Path| is_link(&std::fs::symlink_metadata(path).unwrap());
+            assert!(is_link(&trap) && !is_link(&theirs.join(name)));
+            assert_eq!(std::fs::read_to_string(theirs.join(name).join("notes.txt")).unwrap(), "mine");
+
+            assert!(refused(open_inside(&theirs, &Path::new(name).join("notes.txt"))), "{name:?}");
+            assert!(refused(write_inside(&theirs, &Path::new(name).join("new.txt"), b"x")), "{name:?}");
+            assert!(refused(write_inside(&theirs, &Path::new("a").join(name), b"x")), "{name:?}");
+            std::fs::remove_dir(&trap).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1);
+    }
+
+    /// An empty folder can become a junction while it is held. The file is then another one, and it is
+    /// known by where it really is.
+    #[test]
+    fn a_folder_that_becomes_a_junction_while_it_is_held_leads_nowhere() {
+        let (_home, theirs, mine) = folders();
+        let read = hold_inside(&theirs, Path::new("a/notes.txt")).unwrap();
+        let write = hold_inside(&theirs, Path::new("A/new.txt")).unwrap();
+        become_a_junction(&theirs.join("a"), &mine).unwrap();
+        assert_eq!(std::fs::read_to_string(&read.path).unwrap(), "mine", "the way leads to the person's file");
+        assert!(refused(read.read()) && refused(write.write(b"x")));
+        assert_eq!(std::fs::read_dir(&mine).unwrap().count(), 1, "nothing stays there");
+    }
+
+    /// From the look at the way until the new file has its name.
+    #[test]
+    fn a_folder_that_is_written_in_cannot_become_a_junction() {
+        let (_home, theirs, mine) = folders();
+        let way = hold_inside(&theirs, Path::new("a/new.txt")).unwrap();
+        let pin = way.pin().unwrap();
+        let file = std::fs::read_dir(theirs.join("a")).unwrap().next().unwrap().unwrap().path();
+        assert!(std::fs::remove_file(&file).is_err() && std::fs::rename(&file, mine.join("pin")).is_err());
+        assert!(become_a_junction(&theirs.join("a"), &mine).is_err());
+        drop(pin);
+        assert!(!file.exists());
+        way.write(b"new").unwrap();
+        let left: Vec<_> = std::fs::read_dir(theirs.join("a")).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(left, ["new.txt"]);
+    }
+
+    /// Another case, the other slash, a short name, and a folder that is reached through the person's
+    /// own link: it is the same file.
+    #[test]
+    fn a_file_is_itself_by_each_of_its_paths() {
+        let (home, theirs, _) = folders();
+        for name in ["Größe.txt", "the whole text.txt"] {
+            std::fs::write(theirs.join("a").join(name), "it").unwrap();
+        }
+        let named = home.path().join("named");
+        std::fs::create_dir(&named).unwrap();
+        become_a_junction(&named, &theirs).unwrap();
+        for root in [theirs.clone(), named, home.path().join("THEIRS"), PathBuf::from(format!(r"\\?\{}", theirs.display()))] {
+            for below in ["a/Größe.txt", r"A\GRÖßE.TXT", "a/the whole text.txt"] {
+                assert!(open_inside(&root, Path::new(below)).is_ok(), "{} {below}", root.display());
+            }
+            // Not every disk gives short names.
+            let short = Path::new("a").join("THEWHO~1.TXT");
+            assert_eq!(open_inside(&root, &short).is_ok(), root.join(&short).is_file(), "{}", root.display());
+        }
+    }
+
+    /// Its second name would be gone when the names are counted.
+    #[test]
+    fn a_file_that_is_being_read_keeps_its_names() {
+        let (_home, theirs, _) = folders();
+        let [one, two] = ["one.txt", "two.txt"].map(|name| theirs.join("a").join(name));
+        std::fs::write(&one, "one").unwrap();
+        let file = open_inside(&theirs, Path::new("a/one.txt")).unwrap();
+        assert!(std::fs::remove_file(&one).is_err() && std::fs::rename(&one, &two).is_err());
+        assert_eq!(std::io::read_to_string(&file).unwrap(), "one");
+        drop(file);
+        std::fs::rename(&one, &two).unwrap();
+    }
 }
 
 #[cfg(test)]
