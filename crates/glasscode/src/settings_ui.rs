@@ -462,9 +462,9 @@ pub struct SettingsUi {
     query: String,
     scroll: ScrollHandle,
     menu_scroll: ScrollHandle,
-    /// The open menu of the page: the sections in a narrow window (`menus::SETTINGS_SECTIONS`), or
-    /// whose settings Git and projects shows (`menus::SETTINGS_SCOPE`).
-    pub(crate) menu: Option<&'static str>,
+    /// The name of the open list of the page ([`Workspace::settings_list`]): the sections in a narrow
+    /// window, whose settings Git and projects shows, and those of Manager.
+    pub(crate) menu: Option<SharedString>,
     /// Each project's folder: in git or not, and its GitHub repository. `repo_slug` runs git, so
     /// it never runs in the render (the backdrop draws the page ten times a second); Settings
     /// reads the folders in the background when it opens and when the projects change.
@@ -1232,42 +1232,46 @@ impl Workspace {
         if narrow(self.window_width, theme::scale()) { centre } else { centre - self.settings_menu_width() }
     }
 
+    /// Whether the list `name` of the page is open.
+    pub(crate) fn settings_lists(&self, name: &str) -> bool {
+        self.settings.menu.as_deref() == Some(name)
+    }
+
+    /// A button of the page with the list it opens and shuts, under its left edge or its right one.
+    /// One is open at a time (`menus.rs`); a row of the list shuts it, or what it does.
+    pub(crate) fn settings_list(&self, name: SharedString, button: gpui::Stateful<Div>, right: bool, cx: &mut Context<Self>, list: impl FnOnce(&mut Context<Self>) -> gpui::Stateful<Div>) -> Div {
+        let open = self.settings_lists(&name);
+        let list = open.then(|| list(cx).role(gpui::Role::Menu).on_mouse_down_out(cx.listener(Workspace::press_beside_menu)).into_any_element());
+        let button = button.border_color(theme::border()).role(gpui::Role::Button).aria_expanded(open).on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
+            let opens = this.menu_opens(&name, click);
+            this.settings.menu = opens.then(|| name.clone());
+            cx.notify();
+        }));
+        ui::below(button, list, ui::MenuPlace { right, up: false })
+    }
+
     /// The bar over the cards in a narrow window: the way back, the section with the list of all of
     /// them behind it, and the search.
     fn settings_bar(&self, current: Section, browsing: bool, search: Entity<TextInput>, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.settings.menu == Some(SETTINGS_SECTIONS);
         let back = ui::quiet_icon("settings-back", icons::BACK, "Back to work").border_color(theme::border()).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.leave_settings(window, cx)));
         // As the name of a page: the section is what this page is.
-        let button = ui::value_pill("settings-section", Some(icons::icon(current.icon(), theme::sz(15.), theme::sz(15.), theme::text_soft()).into_any_element()), current.label(), open)
+        let button = ui::value_pill("settings-section", Some(icons::icon(current.icon(), theme::sz(15.), theme::sz(15.), theme::text_soft()).into_any_element()), current.label(), self.settings_lists(SETTINGS_SECTIONS))
             .h(theme::sz(32.))
-            .border_color(theme::border())
             .text_size(theme::sz(14.))
             .font_weight(FontWeight::SEMIBOLD)
-            .text_color(theme::text())
-            .role(gpui::Role::Button)
-            .aria_expanded(open)
-            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
-                let opens = this.menu_opens(SETTINGS_SECTIONS, click);
-                this.settings.menu = opens.then_some(SETTINGS_SECTIONS);
-                cx.notify();
-            }));
-        let menu = open.then(|| {
-            ui::menu("settings-sections-menu", 236.)
-                .role(gpui::Role::Menu)
-                .aria_label("Sections")
-                .on_mouse_down_out(cx.listener(Workspace::press_beside_menu))
-                .children(SECTIONS.map(|(section, label, _, _)| {
-                    ui::menu_row(SharedString::from(format!("settings-pick-{label}")), label, self.settings_count(section).map(|n| n.to_string().into()), browsing && section == current, true)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(section, window, cx)))
-                }))
-                .into_any_element()
+            .text_color(theme::text());
+        let list = self.settings_list(SETTINGS_SECTIONS.into(), button, false, cx, |cx| {
+            ui::menu("settings-sections-menu", 236.).aria_label("Sections").children(SECTIONS.map(|(section, label, _, _)| {
+                ui::menu_row(SharedString::from(format!("settings-pick-{label}")), label, self.settings_count(section).map(|n| n.to_string().into()), browsing && section == current, true)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_settings(section, window, cx)))
+            }))
         });
         let head = div()
             .flex()
             .items_center()
             .gap(theme::sz(heads::HEAD_GAP))
             .child(back)
-            .child(ui::below(button, menu, ui::MenuPlace { right: false, up: false }).flex_none())
+            .child(list.flex_none())
             .child(div().flex_1())
             .child(div().flex_shrink(1.).w(theme::sz(FIELD_WIDTH)).min_w(theme::sz(140.)).child(search));
         div().flex_none().px(theme::sz(12.)).pt(theme::sz(12.)).child(heads::page_bar(head)).into_any_element()
@@ -2013,44 +2017,23 @@ impl Workspace {
                 p.name.clone(),
             )
         }));
-        let open = self.settings.menu == Some(SETTINGS_SCOPE);
         let shown = choices.iter().find(|(choice, _)| *choice == scope).map_or_else(|| "For me".to_string(), |(_, label)| label.clone());
-        let button = ui::value_pill("settings-scope", None, shown, open)
-            .max_w(theme::sz(FIELD_WIDTH))
-            .border_color(theme::border())
-            .role(gpui::Role::Button)
-            .aria_expanded(open)
-            .tooltip(ui::tip("Whose settings show here"))
-            .on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
-                let opens = this.menu_opens(SETTINGS_SCOPE, click);
-                this.settings.menu = opens.then_some(SETTINGS_SCOPE);
-                cx.notify();
-            }));
-        let menu = open.then(|| {
-            let rows: Vec<AnyElement> = choices
-                .into_iter()
-                .enumerate()
-                .map(|(i, (choice, label))| {
-                    ui::menu_row(SharedString::from(format!("settings-scope-{i}")), label, None, choice == scope, true)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.settings.menu = None;
-                            this.set_settings_scope(choice.clone(), cx)
-                        }))
-                        .into_any_element()
-                })
-                .collect();
-            let mut rows = rows.into_iter();
+        let button = ui::value_pill("settings-scope", None, shown, self.settings_lists(SETTINGS_SCOPE)).max_w(theme::sz(FIELD_WIDTH)).tooltip(ui::tip("Whose settings show here"));
+        let now = scope.clone();
+        let switch = self.settings_list(SETTINGS_SCOPE.into(), button, true, cx, |cx| {
+            let mut rows = choices.into_iter().enumerate().map(|(i, (choice, label))| {
+                ui::menu_row(SharedString::from(format!("settings-scope-{i}")), label, None, choice == now, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.settings.menu = None;
+                    this.set_settings_scope(choice.clone(), cx)
+                }))
+            });
             ui::menu("settings-scope-menu", FIELD_WIDTH)
-                .role(gpui::Role::Menu)
                 .aria_label("Whose settings show here")
-                .on_mouse_down_out(cx.listener(Workspace::press_beside_menu))
                 .children(rows.next())
                 .child(ui::menu_line())
                 .child(ui::menu_title("A project's own file"))
                 .children(rows)
-                .into_any_element()
         });
-        let switch = ui::below(button, menu, ui::MenuPlace { right: true, up: false });
         let Some(project) = self
             .state
             .project(match &scope {

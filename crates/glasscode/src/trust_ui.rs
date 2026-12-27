@@ -322,15 +322,25 @@ impl Workspace {
                 let id = project.id.clone();
                 move |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| this.trust_panel(id.clone(), panel, window, cx)
             };
+            // The three are one button: under each project they were a wall of small ones.
+            let adds: SharedString = format!("settings-trust-add-{}", project.id).into();
+            let add = add_pill(SharedString::from(format!("trust-add-{}", project.id)), "Add…", self.settings_lists(&adds) || open.is_some_and(|panel| panel != Panel::Allows));
+            let add = self.settings_list(adds, add, false, cx, |cx| {
+                ui::menu(SharedString::from(format!("trust-add-menu-{}", project.id)), 220.).aria_label("Add to this project").children([Panel::Condition, Panel::Delegation, Panel::Site].map(|panel| {
+                    let id = project.id.clone();
+                    ui::menu_row(SharedString::from(format!("trust-open-{}-{}", panel.key(), project.id)), panel.words().0, None, open == Some(panel), true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.settings.menu = None;
+                        this.trust_panel(id.clone(), panel, window, cx)
+                    }))
+                }))
+            });
             let actions = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(theme::sz(6.))
                 .child(disclosure(SharedString::from(format!("trust-allows-{}", project.id)), format!("What {} allows", current.level.label()), open == Some(Panel::Allows)).on_click(cx.listener(toggle(Panel::Allows))))
-                .children([Panel::Condition, Panel::Delegation, Panel::Site].map(|panel| {
-                    add_pill(SharedString::from(format!("trust-open-{}-{}", panel.key(), project.id)), panel.words().0, open == Some(panel)).on_click(cx.listener(toggle(panel)))
-                }));
+                .child(add.flex_none());
             let panel = open.map(|panel| match panel {
                 Panel::Allows => inset().children(trust::consequences(current.level).into_iter().map(|sentence| {
                     div().flex().items_start().gap(theme::sz(8.)).child(div().flex_none().mt(theme::sz(6.)).child(ui::dot(theme::faint()))).child(small(sentence).flex_1().min_w_0())
@@ -518,7 +528,7 @@ enum Mark {
 }
 
 /// The mark and the words of one of the gate's answers (`trust::cell_words`). "a card each
-/// time" is "card" in its cell, with the key under the table; the two long answers keep their
+/// time" is "card" in its cell, with the key over the table; the two long answers keep their
 /// words and wrap.
 fn mark_of(words: &str) -> (Mark, &str) {
     match words {
@@ -619,7 +629,7 @@ fn level_table(lines: &[trust::TableLine]) -> Div {
         .py(theme::sz(8.))
         .rounded(theme::sz(8.))
         .bg(theme::tint())
-        .child(what(div()).child(div().text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::card_soft_text()).child("WHAT IT DOES")))
+        .child(what(div()).child(div().text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::card_soft_text()).child("What it does")))
         .children(LEVEL_HEADS.map(|(level, whose)| {
             div()
                 .flex()
@@ -652,14 +662,13 @@ fn level_table(lines: &[trust::TableLine]) -> Div {
         .gap_x(theme::sz(16.))
         .gap_y(theme::sz(6.))
         .px(theme::sz(10.))
-        .pt(theme::sz(10.))
-        .border_t_1()
-        .border_color(theme::border())
+        .pb(theme::sz(10.))
         .children(
             [(Mark::Yes, "without asking"), (Mark::Asks, "asks; your words in chat may allow it"), (Mark::Card, "a card with everything, each time"), (Mark::Never, "never")]
                 .map(|(kind, words)| div().flex().items_center().gap(theme::sz(5.)).child(mark(kind)).child(small(words))),
         );
-    div().flex().flex_col().min_w_0().child(head).children(rows).child(key)
+    // The key comes first: the table is longer than most windows are high.
+    div().flex().flex_col().min_w_0().child(key).child(head).children(rows)
 }
 
 #[cfg(test)]

@@ -12,8 +12,9 @@ use glasscode_core::remote::Hello;
 use serde_json::json;
 use glasscode_core::model::AgentKind;
 
+use crate::menus::SETTINGS_ACCOUNT;
 use crate::scenes_ui::gold;
-use crate::settings_ui::{card, field, field_of, inset, row, titled_group};
+use crate::settings_ui::{FIELD_WIDTH, card, field, field_of, inset, row, titled_group};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::ui;
@@ -672,13 +673,20 @@ impl Workspace {
             .into_any_element();
         let mut accounts: Vec<(Option<String>, String)> = vec![(None, "Default".to_string())];
         accounts.extend(self.state.accounts.iter().filter(|a| a.agent == settings.brain).map(|a| (Some(a.id.clone()), a.display())));
-        let account = ui::segmented()
-            .children(accounts.into_iter().enumerate().map(|(i, (id, label))| {
-                ui::segment(SharedString::from(format!("manager-account-{i}")), settings.account == id, label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let id = id.clone();
-                    this.manager_set(|m| m.account = id, cx)
+        // A list: the names are the person's own, and as long as they like.
+        let shown = accounts.iter().find(|(id, _)| *id == settings.account).map_or_else(|| "Default".to_string(), |(_, label)| label.clone());
+        let button = crate::ui::value_pill("manager-account", None, shown.clone(), self.settings_lists(SETTINGS_ACCOUNT)).max_w(theme::sz(FIELD_WIDTH)).tooltip(crate::ui::tip(shown));
+        let now = settings.account.clone();
+        let account = self
+            .settings_list(SETTINGS_ACCOUNT.into(), button, true, cx, |cx| {
+                crate::ui::menu("manager-account-menu", 280.).aria_label("Account").children(accounts.into_iter().enumerate().map(|(i, (id, label))| {
+                    crate::ui::menu_row(SharedString::from(format!("manager-account-{i}")), label, None, id == now, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.settings.menu = None;
+                        let id = id.clone();
+                        this.manager_set(|m| m.account = id, cx)
+                    }))
                 }))
-            }))
+            })
             .into_any_element();
         let codex_blocked = self.codex_brain_blocked();
         let about_brain = if codex_blocked {

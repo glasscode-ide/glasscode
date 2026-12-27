@@ -141,6 +141,7 @@ pub const USAGE_ACCOUNTS: &str = "usage-accounts";
 pub const USAGE_DAYS: &str = "usage-days";
 pub const SETTINGS_SECTIONS: &str = "settings-sections";
 pub const SETTINGS_SCOPE: &str = "settings-scope";
+pub const SETTINGS_ACCOUNT: &str = "settings-manager-account";
 
 /// The press that closed a menu from outside it, and which one: a click on the button of that very
 /// menu starts with this press, and must not open it again.
@@ -191,7 +192,7 @@ impl Workspace {
             return self.usage.menu.map(String::from);
         }
         if self.view == View::Settings && self.settings.menu.is_some() {
-            return self.settings.menu.map(String::from);
+            return self.settings.menu.as_ref().map(ToString::to_string);
         }
         self.tickets.picker.map(String::from)
     }

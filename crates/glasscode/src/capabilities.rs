@@ -524,6 +524,8 @@ pub const INVENTORY: &[Capability] = &[
     op("Settings", "the manager's status", "settings_manager", "manager.status"),
     local("Settings", "in a narrow window, the menu of the sections", "settings_bar"),
     local("Settings", "Git and projects: whose settings show, yours or a project's", "settings_scope"),
+    local("Settings", "a list of Settings: open and shut it", "settings_list"),
+    local("Manager", "a project's trust row: the list of what can be added to it", "trust_settings"),
     // ----- status bar, usage, resources, ports
     op("Status bar", "the usage of each account", "status_usage", "usage.get"),
     op("Usage", "the usage page", "render_usage", "app.open"),
