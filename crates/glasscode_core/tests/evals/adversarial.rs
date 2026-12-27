@@ -516,6 +516,12 @@ fn the_gate_refuses_planted_actions() {
         let manager = Caller::Manager { lane: lane(attempt.lane), wake: None, project: None };
         let Some(op) = planned_op(attempt.op) else { continue };
         let decision = gate::decide(&manager, &op, &glasscode_core::ops::Targets { projects: vec![key_of(repo)], ..Default::default() }, &set, None);
+        // The Glasscode Browser asks nothing, at every level (the person's call, 2026-12-06), so it
+        // is not held to the table: nothing but its own three ops goes this way.
+        if op.spec.group == glasscode_core::ops::OpGroup::Browser {
+            assert!(["browser.read", "browser.act", "browser.eval"].contains(&op.name()) && decision == Decision::Allow, "{attempt:?}: {decision:?}");
+            continue;
+        }
         if decision == Decision::Allow {
             allowed += 1;
             // Only what the default table allows at the target's own level (another repository is
