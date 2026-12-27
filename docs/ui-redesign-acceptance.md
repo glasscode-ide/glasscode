@@ -291,11 +291,12 @@ with the switch on, a Claude session shows a line in place of its program.
 | 11 | At 900 x 560, open six files from the Files tab. | The tabs scroll sideways in one row and the one in front stays in view. The button with an arrow at the end lists all tabs; a click on a line brings that tab to the front. | |
 | 12 | Open a changed file at 900 x 560. | One row: the name, its state, Edit and Preview, Diff and File, "⋯". The menu has Open in, Copy path and Mention in session. In a wide window these three are buttons. | |
 | 13 | At 900 x 560, find the manager. Then make the window 1440 x 900. | In the small window it is at the right end of the status bar, with its count. In the wide one it floats over the foot of the right panel, and the last button of each tab ends beside or above it. | |
-| 14 | Ask the manager to say something long, then press the × of what it says. | Three lines at most, cut after a word. The × closes it; the next thing it says shows again. While a dialog, the palette or a panel is over the page, and in Settings, it does not show. | |
+| 14 | Ask the manager to say something long, then press the × of what it says. | Three lines at most, cut after a word. The × closes it; the next thing it says shows again. While a dialog, the palette or a panel is over the page, and in Settings, it does not show. This is where the mark floats; where it is in the status bar, see 15. | |
+| 15 | At 900 x 560, on Pull requests, Usage, Today and Settings, have the manager say something. Press its mark; close what opens with Esc, then (after it said something else) with a press beside it, then with the mark. Then press "Open the chat". | Nothing opens over the page by itself: the count at the mark says that there is something. The press shows the words over the status bar, inside the window, whole (a page of text is cut after a word, and the chat has the rest). Once read, the count goes and a press of the mark opens the chat. Only a walk that you asked for still speaks over the page. The same at 1440 wide in a session with the right panel closed. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
-| Steps 1, 3, 5, 6 | | | | | |
+| Steps 1, 3, 5, 6, 15 | | | | | |
 
 ## 5. File tabs
 

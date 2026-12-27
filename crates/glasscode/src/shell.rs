@@ -1015,7 +1015,7 @@ impl Workspace {
             saved: &saved,
         };
         // The bar counts the orb's room; it is free where the orb is not in the bar.
-        let orb = self.orb_shows() && self.orb_place() == crate::panels::OrbPlace::InBar;
+        let orb = self.orb_in_bar();
         let width = self.window_width / theme::scale() + if orb { 0. } else { crate::status_bar::ORB_ITEM };
         let fit = crate::status_bar::fit(self.window_logical(), width, &usage, &texts, self.status_summary().as_ref());
         // Each ends in an ellipsis at its width, or before where the bar has no room at all.

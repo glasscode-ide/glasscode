@@ -84,6 +84,11 @@ pub struct ManagerUi {
     pub caption_until: Option<Instant>,
     /// The words of the bubble that the person closed: it stays closed until it has others to say.
     pub(crate) bubble_shut: Option<String>,
+    /// The person has not read what it said last (`caption`): neither in the chat nor at the orb in the
+    /// status bar, which shows it at a press.
+    pub(crate) words_new: bool,
+    /// They are open there.
+    pub(crate) words_open: bool,
     pub tour: Option<Tour>,
     pub highlight: Option<Highlight>,
     pub scene: Option<ScenePlay>,
@@ -131,6 +136,8 @@ impl ManagerUi {
             speaking_until: None,
             caption_until: None,
             bubble_shut: None,
+            words_new: false,
+            words_open: false,
             tour: None,
             highlight: None,
             scene: None,
@@ -335,6 +342,7 @@ impl Workspace {
         let spoken = voice && self.manager_voice_speak(text, cx);
         let until = Instant::now() + say_time(text, spoken);
         self.manager.caption = text.to_string();
+        self.manager.words_new = true;
         self.manager.speaking_until = Some(until);
         self.manager.caption_until = Some(until + CAPTION_STAYS);
         cx.notify();
@@ -394,6 +402,8 @@ impl Workspace {
             manager.caption.clear();
             manager.speaking_until = None;
             manager.caption_until = None;
+            manager.words_new = false;
+            manager.words_open = false;
         }
         cx.notify();
     }

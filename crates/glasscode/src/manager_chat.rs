@@ -824,6 +824,7 @@ impl Workspace {
     /// The conversation is on screen: what is in it is seen (the count of the bubble and of
     /// Today's tab is of what came after).
     pub(crate) fn chat_seen(&mut self) {
+        self.manager.words_new = false;
         let newest = newest_ms(&self.mchat.conversation);
         if self.mchat.seen_ms != Some(newest) && (self.mchat.seen_ms.is_some() || newest > 0) {
             self.mchat.seen_ms = Some(newest);
@@ -1276,6 +1277,8 @@ impl Workspace {
     pub(crate) fn chat_overlay_set(&mut self, open: bool, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.chat_start(cx);
         self.mchat.seen_ms = Some(newest_ms(&self.mchat.conversation));
+        // What it said last is in the chat too.
+        (self.manager.words_new, self.manager.words_open) = (false, false);
         if self.view == crate::shell::View::Today {
             self.mchat.overlay = false;
             if open {

@@ -10,7 +10,8 @@
 //!   page the same panel opens over the window, from the bubble or its key.
 //! - **The bubble** (`render_manager_bubble`): the manager's mark in the bottom right corner of
 //!   the pages that do not show the panel, with a dot for its state, a count of what is new, and
-//!   its caption while it talks.
+//!   its caption while it talks. Where that corner is not free the mark is in the status bar, and
+//!   the caption waits there for a press (`render_words`).
 //! - **What it adds to Today's cards** (`manager_waits`, `manager_next`, `manager_session_lines`,
 //!   `manager_sentence`): the things only it knows about, in the cards that are already there.
 //! - **The picture it draws** (`render_scene_card`): a card of Today's centre, while it explains.
@@ -28,7 +29,7 @@ use glasscode_core::model::now;
 use crate::icons;
 use crate::manager_chat::ThreadView;
 use crate::manager_view::{Mode, Stage};
-use crate::panels::OrbPlace;
+use crate::panels::{OrbOpens, OrbPlace, orb_opens, words_open_themselves};
 use crate::scenes_ui::{gold, gold_bg, gold_line, text_lines};
 use crate::settings_ui::Section;
 use crate::shell::View;
@@ -76,6 +77,8 @@ const BUBBLE: f32 = 44.;
 const BUBBLE_WIDTH: f32 = 280.;
 const BUBBLE_LINES: usize = 3;
 const BUBBLE_CHARS: usize = 96;
+/// The same at a press of the orb in the status bar: there the person reads, and nothing is under it.
+const WORDS_CHARS: usize = 320;
 
 // ----- what it is doing --------------------------------------------------------------------
 
@@ -715,15 +718,73 @@ impl Workspace {
         self.state.manager.enabled && !(self.view == View::Today && self.side_shows(Side::Right))
     }
 
-    /// The orb `side` wide, as a button that opens the manager's panel (on Today: its tab), with a dot
-    /// for its state and a count of what is new. `ground`: what is under it.
+    /// What it said last, while the person has not read it and it does not show by itself: a press of
+    /// the orb in the status bar shows it.
+    pub(crate) fn words_to_read(&self) -> Option<String> {
+        let m = &self.manager;
+        let hangs = self.orb_in_bar() && orb_opens(OrbPlace::InBar, m.tour.is_some(), m.words_new) == OrbOpens::Words;
+        hangs.then(|| cut_after_word(&plain_line(&m.caption), WORDS_CHARS)).filter(|words| !words.is_empty())
+    }
+
+    /// The words at the orb in the status bar close: they are read. Where nothing else is new in the
+    /// chat, and it has no more of this either, the count goes too.
+    pub(crate) fn words_read(&mut self) {
+        if self.manager.words_new && self.chat_unread().0 <= 1 && tells_all(&self.manager.caption) {
+            self.chat_seen();
+        }
+        self.manager.words_new = false;
+        self.manager.words_open = false;
+    }
+
+    /// A press of the orb: what it says that is new, in the status bar, and else the chat, opened or
+    /// closed.
+    fn orb_press(&mut self, click: &ClickEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.notify();
+        // The press that closes the words does nothing else.
+        if !self.menu_opens(crate::menus::WORDS, click) {
+            return;
+        }
+        if self.words_to_read().is_some() {
+            self.close_drawer();
+            self.manager.words_open = true;
+            return;
+        }
+        self.run_op_named("ui.panel", serde_json::json!({ "side": "chat", "hide": self.view != View::Today && self.mchat.overlay }), window, cx);
+    }
+
+    /// What it said, hanging from the orb in the status bar, and under it the way to the chat.
+    fn render_words(&self, words: String, waiting: usize, cx: &mut Context<Self>) -> AnyElement {
+        let name = &self.state.manager.name;
+        let note = if waiting > 0 { format!("{waiting} waiting for you") } else { crate::keymap::label(&ToggleManagerChat).to_string() };
+        ui::menu("manager-words", BUBBLE_WIDTH)
+            .role(gpui::Role::Dialog)
+            .aria_label(format!("What {name} says"))
+            .on_mouse_down_out(cx.listener(Self::press_beside_menu))
+            .child(ui::menu_title(name.clone()))
+            .child(div().flex_none().px(theme::sz(8.)).pb(theme::sz(5.)).text_size(theme::sz(13.)).line_height(theme::sz(19.)).child(words))
+            .child(ui::menu_line())
+            .child(ui::menu_row("manager-words-chat", "Open the chat", Some(note.into()), false, true).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.close_menus();
+                this.run_op_named("ui.panel", serde_json::json!({ "side": "chat", "hide": false }), window, cx);
+            })))
+            .into_any_element()
+    }
+
+    /// The orb `side` wide, as a button that opens the manager's panel (on Today: its tab) or shows
+    /// what it says (`orb_press`), with a dot for its state and a count of what is new. `ground`: what
+    /// is under it.
     fn orb_button(&self, side: f32, ground: Hsla, cx: &mut Context<Self>) -> Div {
         let name = &self.state.manager.name;
         let look = self.manager_presence();
         let (unread, waiting) = self.chat_unread();
+        // What it said aloud is not in the chat, and is counted here all the same.
+        let to_read = self.words_to_read();
+        let unread = unread.max(usize::from(to_read.is_some()));
         let (_, signal) = state_word(look, self.manager.mode, waiting);
         let key = crate::keymap::label(&ToggleManagerChat);
         let words = match (waiting, unread) {
+            (w, _) if to_read.is_some() && w > 0 => format!("{name} has something to say, and {w} waiting for you"),
+            _ if to_read.is_some() => format!("{name} has something to say"),
             (w, _) if w > 0 => format!("Chat with {name}: {w} waiting for you ({key})"),
             (_, u) if u > 0 => format!("Chat with {name}: {u} new ({key})"),
             _ => format!("Chat with {name} ({key})"),
@@ -764,13 +825,14 @@ impl Workspace {
             .cursor_pointer()
             .occlude()
             .tooltip(ui::tip(words))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.run_op_named("ui.panel", serde_json::json!({ "side": "chat", "hide": this.view != View::Today && this.mchat.overlay }), window, cx);
-            }));
+            .on_click(cx.listener(|this, click: &ClickEvent, window, cx| this.orb_press(click, window, cx)));
         if small {
             // An item of the status bar, as the others are.
             let button = button.gap(theme::sz(4.)).h(theme::sz(22.)).px(theme::sz(4.)).rounded(theme::sz(5.)).hover(|s| s.bg(theme::hover())).active(|s| s.bg(theme::selected()));
-            return div().flex_none().child(button.when(self.mchat.overlay, |d| d.bg(theme::selected())).child(orb).children(count));
+            let open = to_read.is_some() && self.manager.words_open;
+            let words = to_read.filter(|_| open).map(|words| self.render_words(words, waiting, cx));
+            let button = button.when(self.mchat.overlay || open, |d| d.bg(theme::selected())).child(orb).children(count);
+            return ui::below(button, words, ui::MenuPlace { right: true, up: true }).flex_none();
         }
         let button = button.rounded_full().hover(|s| s.opacity(0.9)).active(|s| s.opacity(0.75)).child(orb);
         div().relative().flex_none().child(button).children(count.map(|count| div().absolute().top(theme::sz(-6.)).right(theme::sz(-6.)).p(theme::sz(2.)).rounded_full().bg(ground).child(count)))
@@ -778,7 +840,7 @@ impl Workspace {
 
     /// The orb at the right end of the status bar, where it would lie on something in its corner.
     pub(crate) fn status_orb(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        (self.orb_shows() && self.orb_place() == OrbPlace::InBar).then(|| self.orb_button(crate::status_bar::ORB, theme::chrome(), cx).into_any_element())
+        self.orb_in_bar().then(|| self.orb_button(crate::status_bar::ORB, theme::chrome(), cx).into_any_element())
     }
 
     /// The height of what stays at the foot of the page under the bubble: the message box of a chat,
@@ -797,15 +859,20 @@ impl Workspace {
     fn bubble_close(&mut self, says: String, cx: &mut Context<Self>) {
         self.manager_stop_tour(cx);
         self.manager.bubble_shut = Some(says);
+        self.manager.words_new = false;
         cx.notify();
     }
 
     /// The manager over the page: its orb in the bottom right corner where that is free
-    /// (`panels::orb_place`), and its words over the corner while it talks; or its panel, once that
-    /// is open.
+    /// (`panels::orb_place`), and its words over the corner while it talks (where the orb is in the
+    /// status bar, only those of a walk); or its panel, once that is open.
     pub fn render_manager_bubble(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.orb_shows() {
             return None;
+        }
+        // In a window that grew the words show by themselves: they do not wait open for a small one.
+        if self.manager.words_open && self.words_to_read().is_none() {
+            self.manager.words_open = false;
         }
         // Above the status bar, at any scale.
         let bottom = theme::sz(crate::status_bar::BAR_HEIGHT) + theme::sz(12.);
@@ -852,7 +919,8 @@ impl Workspace {
         // What lies over the page has the person's eyes, and a toast has this corner.
         // In Settings a control stands at the right end of each row, down to the foot of the page: only
         // a walk speaks there. The orb keeps its count.
-        let covered = (self.view == View::Settings && m.tour.is_none()) || self.modal.is_some() || self.palette.is_some() || self.drawer.is_some() || self.gh.files.tabs.ask.is_some() || self.toast.is_some();
+        let over_page = words_open_themselves(self.orb_place(), m.tour.is_some());
+        let covered = !over_page || (self.view == View::Settings && m.tour.is_none()) || self.modal.is_some() || self.palette.is_some() || self.drawer.is_some() || self.gh.files.tabs.ask.is_some() || self.toast.is_some();
         let card = (!says.is_empty() && m.bubble_shut.is_none() && !covered).then(|| {
             let dots = m.tour.as_ref().filter(|t| t.stops.len() > 1).map(|tour| {
                 div().flex().flex_wrap().items_center().gap(theme::sz(6.)).children((0..tour.stops.len()).map(|k| {
@@ -1743,17 +1811,31 @@ impl Workspace {
 /// What the bubble's caption shows of what the manager said: its first paragraph in plain words
 /// (an answer can be a page of Markdown; the whole of it is in the conversation).
 fn caption_line(text: &str) -> String {
-    let first = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
-    let plain: String = first.trim_start_matches(['#', '-', '*', ' ']).chars().filter(|c| !matches!(c, '*' | '`')).collect();
-    clip(&plain, 200)
+    clip(&plain_line(text), 200)
 }
 
-/// `text` as the bubble shows it: what fits in its lines, cut after a word.
+/// The first paragraph of what the manager said, without the marks of its Markdown.
+fn plain_line(text: &str) -> String {
+    let first = text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("");
+    first.trim_start_matches(['#', '-', '*', ' ']).chars().filter(|c| !matches!(c, '*' | '`')).collect::<String>().trim().to_string()
+}
+
+/// The words at the orb in the status bar are all of what it said: the chat has no more of it.
+fn tells_all(text: &str) -> bool {
+    text.lines().filter(|line| !line.trim().is_empty()).count() <= 1 && plain_line(text).chars().count() <= WORDS_CHARS
+}
+
+/// `text` as the bubble shows it: what fits in its lines.
 fn in_bubble(text: &str) -> String {
-    if text.chars().count() <= BUBBLE_CHARS {
+    cut_after_word(text, BUBBLE_CHARS)
+}
+
+/// The start of `text`, at most `max` letters, cut after a word.
+fn cut_after_word(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
         return text.to_string();
     }
-    let cut: String = text.chars().take(BUBBLE_CHARS).collect();
+    let cut: String = text.chars().take(max).collect();
     // A word that is longer than all of them is cut where it must be.
     let words = cut.rfind(char::is_whitespace).map_or(cut.as_str(), |at| &cut[..at]);
     format!("{}…", words.trim_end_matches(|c: char| c.is_whitespace() || c.is_ascii_punctuation()))
@@ -1810,6 +1892,18 @@ mod tests {
         let comma = format!("{}, and more words after it", "word ".repeat(19).trim_end());
         assert!(in_bubble(&comma).ends_with(" word…"), "{}", in_bubble(&comma));
         assert_eq!(in_bubble(&"x".repeat(200)), format!("{}…", "x".repeat(BUBBLE_CHARS)));
+    }
+
+    /// At the orb in the status bar the words are whole, unless they are a page.
+    #[test]
+    fn the_words_at_the_orb_say_whether_the_chat_has_more() {
+        let one = "Nothing waits for your answer. 4 things are blocked. First: Checks fail on PR 42 (Keep the price for an hour).";
+        assert_eq!(cut_after_word(&plain_line(one), WORDS_CHARS), one);
+        assert!(tells_all(one) && tells_all(&format!("\n{one}\n")));
+        assert_eq!(plain_line("## **Two** things\n\n- the first"), "Two things");
+        assert!(!tells_all("## **Two** things\n\n- the first"), "a second line");
+        let long = "word ".repeat(80);
+        assert!(!tells_all(&long) && cut_after_word(long.trim(), WORDS_CHARS).ends_with(" word…"));
     }
     use glasscode_core::manager::{Blocker, ReviewAsk};
 

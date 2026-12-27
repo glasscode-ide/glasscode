@@ -594,7 +594,10 @@ pub const INVENTORY: &[Capability] = &[
     // window on the other pages) and under the Today box.
     op("Manager", "a chip in the chat that opens a session or a pull request", "chat_open", "ui.open"),
     op("Manager", "Stop the answer being written", "chat_stop", "manager.stop"),
-    op("Manager", "the bubble: open or close the chat over the window", "render_manager_bubble", "ui.panel"),
+    op("Manager", "the bubble: open or close the chat over the window", "orb_press", "ui.panel"),
+    local("Manager", "the bubble in the status bar: what it says that is new, read there once", "orb_press"),
+    local("Manager", "the words at the bubble in the status bar: a press beside them closes them", "press_beside_menu"),
+    op("Manager", "Open the chat, under the words at the bubble in the status bar", "render_words", "ui.panel"),
     local("Manager", "the bubble's words: close them", "bubble_close"),
     op("Manager", "close the chat over the window", "assistant_header", "ui.panel"),
     op("Manager", "open the full conversation from the chat", "show_manager", "manager.show"),

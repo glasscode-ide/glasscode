@@ -148,6 +148,29 @@ pub fn orb_place(window: f32, view: View, right_beside: bool, reads: bool, free:
     }
 }
 
+/// Whether what the manager says opens over the page by itself. It does beside the orb that floats: its
+/// corner is free. With the orb in the status bar the words would lie on what the person works with:
+/// there the orb's count tells of them, and a press of it shows them. A walk (`walks`) speaks in both,
+/// as the person asked for it and it changes the page by itself: without its words nobody knows why.
+pub fn words_open_themselves(orb: OrbPlace, walks: bool) -> bool {
+    orb == OrbPlace::Floats || walks
+}
+
+/// What a press of the orb opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrbOpens {
+    /// What the manager said, hanging from the orb.
+    Words,
+    /// The chat over the window (on Today: its tab).
+    Chat,
+}
+
+/// `unread`: it said something that the person has not read. Where the words are on the screen by
+/// themselves, and where there are none, the press opens the chat.
+pub fn orb_opens(orb: OrbPlace, walks: bool, unread: bool) -> OrbOpens {
+    if unread && !words_open_themselves(orb, walks) { OrbOpens::Words } else { OrbOpens::Chat }
+}
+
 /// The size of the first window: `wanted`, no larger than the work area of its screen (a small
 /// laptop has less), and no smaller than the smallest the window gets.
 pub fn start_size(wanted: (f32, f32), work: Option<(f32, f32)>, smallest: (f32, f32)) -> (f32, f32) {
@@ -349,6 +372,10 @@ impl Workspace {
         self.orb_shows() && self.orb_place() == OrbPlace::Floats
     }
 
+    pub(crate) fn orb_in_bar(&self) -> bool {
+        self.orb_shows() && self.orb_place() == OrbPlace::InBar
+    }
+
     /// The space at the foot of a page or a panel that reaches into the orb's corner: `usual`, and
     /// enough for its last line to be scrolled out from under the orb.
     pub(crate) fn foot(&self, usual: f32) -> Pixels {
@@ -474,6 +501,28 @@ mod tests {
         // A page whose column is in its middle: the orb floats only beside it.
         let beside = |room: f32| orb_place(1440., View::Settings, false, false, Some(column_free(room, 800., 20.)));
         assert_eq!((beside(1100.), beside(876.), beside(875.), beside(700.)), (Floats, Floats, InBar, InBar));
+    }
+
+    /// What the manager says never opens by itself over a page of a small window: the orb is in the
+    /// status bar, and a press of it shows the words once, then the chat.
+    #[test]
+    fn the_words_wait_for_a_press_where_the_orb_is_in_the_bar() {
+        for view in [View::Sessions, View::Today, View::Board, View::PullRequests, View::Films, View::Usage, View::Settings] {
+            for window in [692., 900., 1019.] {
+                let orb = orb_place(window, view, false, false, None);
+                assert!(!words_open_themselves(orb, false), "{view:?} at {window}");
+                assert_eq!((orb_opens(orb, false, true), orb_opens(orb, false, false)), (OrbOpens::Words, OrbOpens::Chat), "{view:?} at {window}");
+                // A walk speaks at each of its stops, and the press leads to the chat.
+                assert!(words_open_themselves(orb, true));
+                assert_eq!(orb_opens(orb, true, true), OrbOpens::Chat);
+            }
+        }
+        // In a wide window too where the orb is in the bar: a terminal that reaches into the corner.
+        assert!(!words_open_themselves(orb_place(1440., View::Sessions, false, false, None), false));
+        // Over a free corner: as it was.
+        let floats = orb_place(1440., View::Today, false, false, None);
+        assert!(words_open_themselves(floats, false));
+        assert_eq!(orb_opens(floats, false, true), OrbOpens::Chat);
     }
 
     #[test]

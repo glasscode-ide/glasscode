@@ -34,7 +34,9 @@ pub struct Hangs {
 pub fn hangs(trigger: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, place: MenuPlace, top: Pixels, foot: Pixels) -> Hangs {
     let (edge, gap) = (px(EDGE), px(GAP));
     let under = (window.height - foot - trigger.bottom() - gap).max(px(0.));
-    let over = (trigger.top() - gap - top).max(px(0.));
+    // One in the status bar has its menu over the bar.
+    let head = trigger.top().min(window.height - foot + gap);
+    let over = (head - gap - top).max(px(0.));
     let fits = |room: Pixels| want.height <= room;
     let up = match (fits(under), fits(over)) {
         (true, true) => place.up,
@@ -43,7 +45,7 @@ pub fn hangs(trigger: Bounds<Pixels>, want: Size<Pixels>, window: Size<Pixels>, 
         (false, false) => over > under,
     };
     let height = want.height.min(if up { over } else { under });
-    let y = if up { trigger.top() - gap - height } else { trigger.bottom() + gap };
+    let y = if up { head - gap - height } else { trigger.bottom() + gap };
     // The page can scroll its trigger away.
     let y = y.min(window.height - foot - height).max(top);
     let x = if place.right { trigger.right() - want.width } else { trigger.left() };
@@ -139,6 +141,8 @@ pub const FILE_MORE: &str = "file-more";
 pub const TABS: &str = "tabs";
 pub const USAGE_ACCOUNTS: &str = "usage-accounts";
 pub const USAGE_DAYS: &str = "usage-days";
+/// What the manager says, at its orb in the status bar.
+pub const WORDS: &str = "manager-words";
 pub const SETTINGS_SECTIONS: &str = "settings-sections";
 pub const SETTINGS_SCOPE: &str = "settings-scope";
 pub const SETTINGS_ACCOUNT: &str = "settings-manager-account";
@@ -188,6 +192,9 @@ impl Workspace {
         if let Some(menu) = self.today.menu {
             return Some(menu.name().into());
         }
+        if self.manager.words_open && self.words_to_read().is_some() {
+            return Some(WORDS.into());
+        }
         if self.view == View::Usage && self.usage.menu.is_some() {
             return self.usage.menu.map(String::from);
         }
@@ -211,6 +218,9 @@ impl Workspace {
         self.tickets.picker = None;
         self.usage.menu = None;
         self.settings.menu = None;
+        if self.manager.words_open {
+            self.words_read();
+        }
         open
     }
 
@@ -412,6 +422,18 @@ mod tests {
         let want = size(px(200.), px(150.));
         assert!(!hangs(trigger, want, WINDOW, LEFT, px(EDGE), px(EDGE)).up);
         assert!(hangs(trigger, want, WINDOW, LEFT, px(EDGE), foot).up);
+    }
+
+    /// What hangs from the manager's orb, which is in the status bar itself, at its right end.
+    #[test]
+    fn what_hangs_from_the_status_bar_is_over_it() {
+        let foot = px(38.);
+        for height in [90., 240., 900.] {
+            let orb = at(846., 528., 40., 22.);
+            let words = hangs(orb, size(px(280.), px(height)), WINDOW, MenuPlace { right: true, up: true }, px(EDGE), foot);
+            assert!(words.up && words.at.y >= px(EDGE) && words.at.y + words.height <= WINDOW.height - foot, "{words:?}");
+            assert_eq!(words.at.x + px(280.), px(886.), "it ends where the orb does");
+        }
     }
 
     #[test]
