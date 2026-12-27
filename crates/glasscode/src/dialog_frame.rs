@@ -42,13 +42,23 @@ impl Width {
     fn margin(self) -> f32 {
         if self == Width::Large { 16. } else { 24. }
     }
+
+    /// What is in it changes its height at a press: it hangs from a place of its own, so that what
+    /// was pressed stays under the pointer.
+    fn hangs(self) -> bool {
+        self == Width::Large
+    }
 }
 
 /// The most a dialog is high, in a window that has more.
 const HEIGHT: f32 = 760.;
+/// Where one that hangs ([`Width::hangs`]) starts, as a part of the window's height, and how much it
+/// needs under that. A window that has not that much has it at its top.
+const HANGS_AT: f32 = 0.16;
+const HANGS_WITH: f32 = 640.;
 
 /// Where a dialog has its place: how wide it is and the most it is high, and how far from the top of
-/// the window the place starts. It is in the middle of what is under that.
+/// the window the place starts. It is in the middle of what is under that, or it hangs from there.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Room {
     pub size: Size<Pixels>,
@@ -62,6 +72,7 @@ pub fn room(window: Size<Pixels>, width: Width, scale: f32, caption: Size<Pixels
     let wide = px(width.at_100() * scale).min(window.width - margin * 2.).max(px(0.));
     let reaches = caption.width > px(0.) && (window.width + wide) / 2. > window.width - caption.width;
     let top = if reaches { margin.max(caption.height + px(4.)) } else { margin };
+    let top = if width.hangs() { top.max((window.height * HANGS_AT).min(window.height - margin - px(HANGS_WITH * scale))) } else { top };
     Room { size: size(wide, px(HEIGHT * scale).min(window.height - top - margin).max(px(0.))), top }
 }
 
@@ -112,6 +123,8 @@ pub struct Keeps {
     pub focus: FocusHandle,
     /// The list that is open in the dialog, by its name (`Workspace::toggle_list`).
     list: Rc<Cell<Option<&'static str>>>,
+    /// The field that gets the keyboard back from a list.
+    back: Cell<Option<FocusHandle>>,
     scroll: ScrollHandle,
     /// The field that had the keyboard at the last frame.
     typed_in: RefCell<Option<FocusHandle>>,
@@ -128,7 +141,7 @@ pub struct Keeps {
 
 impl Keeps {
     pub fn new(cx: &App) -> Self {
-        Keeps { focus: cx.focus_handle(), list: Rc::new(Cell::new(None)), scroll: ScrollHandle::new(), typed_in: RefCell::new(None), arrives: Cell::new(false), reveal: Rc::new(Cell::new(false)), first: Rc::new(Cell::new(false)), room: Cell::new(None) }
+        Keeps { focus: cx.focus_handle(), list: Rc::new(Cell::new(None)), back: Cell::new(None), scroll: ScrollHandle::new(), typed_in: RefCell::new(None), arrives: Cell::new(false), reveal: Rc::new(Cell::new(false)), first: Rc::new(Cell::new(false)), room: Cell::new(None) }
     }
 
     /// The list that is open in it.
@@ -141,6 +154,12 @@ impl Keeps {
         self.list.replace(name).is_some()
     }
 
+    /// A list that takes the keyboard opens: `field` has it again when the list goes, unless what
+    /// was picked put it elsewhere.
+    pub fn comes_back(&self, field: Option<FocusHandle>) {
+        self.back.set(field);
+    }
+
     /// The keyboard is on the box, or on the field that had it when the dialog was last drawn.
     pub fn has_keyboard(&self, window: &Window) -> bool {
         self.focus.is_focused(window) || self.typed_in.borrow().as_ref().is_some_and(|field| field.is_focused(window))
@@ -149,6 +168,7 @@ impl Keeps {
     /// Another dialog opens: from its top, and the keyboard goes to it.
     pub fn opens(&self) {
         self.list.set(None);
+        self.back.set(None);
         self.typed_in.take();
         self.scroll.set_offset(point(px(0.), px(0.)));
         self.arrives.set(true);
@@ -168,6 +188,9 @@ pub struct Answers {
     pub beside: Press,
     /// Enter while no field and no button has the keyboard.
     pub enter: Press,
+    /// A key without Ctrl, Alt or Cmd that the field with the keyboard does not take: whether it
+    /// was for something in the dialog (the rows of a list).
+    pub keys: Rc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) -> bool>,
 }
 
 pub struct Frame {
@@ -203,6 +226,9 @@ impl Frame {
         if gone {
             window.focus(&keeps.focus, cx);
         }
+        if keeps.list.get().is_none() && let Some(back) = keeps.back.take() && keeps.focus.is_focused(window) && handles.contains(&back) {
+            window.focus(&back, cx);
+        }
         *keeps.typed_in.borrow_mut() = handles.iter().find(|handle| handle.is_focused(window)).cloned();
         let room = room(window.viewport_size(), self.width, theme::scale(), caption());
         if keeps.room.replace(Some(room)).is_some_and(|before| before != room) {
@@ -212,7 +238,7 @@ impl Frame {
                 window.on_next_frame(|window, _| window.refresh());
             }
         }
-        let Answers { close, beside, enter } = answers;
+        let Answers { close, beside, enter, keys } = answers;
         let head = div()
             .flex()
             .flex_none()
@@ -274,7 +300,8 @@ impl Frame {
                 .left_0()
                 .size_full()
                 .flex()
-                .items_center()
+                .when(!self.width.hangs(), |d| d.items_center())
+                .when(self.width.hangs(), |d| d.items_start())
                 .justify_center()
                 .pt(room.top)
                 .pb(px(self.width.margin()))
@@ -291,6 +318,11 @@ impl Frame {
                         .on_key_down(move |event: &KeyDownEvent, window, cx| {
                             let key = &event.keystroke;
                             if key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
+                                return;
+                            }
+                            if keys(event, window, cx) {
+                                window.prevent_default();
+                                cx.stop_propagation();
                                 return;
                             }
                             match key.key.as_str() {
@@ -396,11 +428,13 @@ pub struct MainAction {
     enter: bool,
     /// The key that presses it from a field too, to show on it.
     key: Option<SharedString>,
+    /// It is at work, and cannot act until that is done.
+    working: bool,
 }
 
 impl MainAction {
     pub fn new(label: impl Into<SharedString>) -> Self {
-        MainAction { label: label.into(), danger: false, can: true, enter: true, key: None }
+        MainAction { label: label.into(), danger: false, can: true, enter: true, key: None, working: false }
     }
 
     /// Red, and for a click alone.
@@ -422,6 +456,11 @@ impl MainAction {
         MainAction { key: Some(key.into()), ..self }
     }
 
+    /// At work: an arc turns on it.
+    pub fn working(self, working: bool) -> Self {
+        MainAction { working, ..self }
+    }
+
     pub fn takes_enter(&self) -> bool {
         self.can && self.enter
     }
@@ -429,6 +468,7 @@ impl MainAction {
     pub fn button(&self, id: &'static str, go: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static) -> Stateful<gpui::Div> {
         let label = self.label.clone();
         match (self.can, self.danger) {
+            (false, _) if self.working => ui::disabled_button(id, label).flex_row_reverse().text_color(theme::muted()).child(crate::motion::spinner("main-working", 13., theme::muted())),
             (false, _) => ui::disabled_button(id, label),
             (true, true) => ui::danger_button(id, label).on_click(go),
             (true, false) => {
@@ -491,6 +531,10 @@ mod tests {
                 assert!(room.top + room.size.height <= window.height - px(16.), "{width:?} at {scale}: {room:?}");
             }
         }
+        // One that hangs has its place where there is the room, and never less height for it.
+        let hangs = room(size(px(1440.), px(900.)), Width::Large, 1., Size::default());
+        assert_eq!((hangs.top, hangs.size.height), (px(144.), px(740.)));
+        assert_eq!(room(window, Width::Large, 1., Size::default()).top, px(16.));
         // A narrow one has the height of the window.
         assert_eq!(room(window, Width::Confirm, 1., size(px(144.), px(50.))), Room { size: size(px(440.), px(512.)), top: px(24.) });
     }

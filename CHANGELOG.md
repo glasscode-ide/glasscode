@@ -41,6 +41,11 @@ becomes the text of the GitHub release.
 
 ### Changed
 
+- The New session dialog is new: pick the project and where it runs, then a new branch, a pull
+  request, a branch or a worktree to start from, and the agent with its account and model. A new
+  branch can start from another branch than the default, `#123` or a pull request's link finds that
+  pull request, "Create more" keeps the dialog for the next session, and Ctrl+Enter (Cmd+Enter on
+  macOS) creates from every field. Projects hidden in Settings are not listed.
 - Claude's reminder a minute after each turn ("Claude is waiting for your input") no longer turns
   the session orange or sends "needs you"; neither does its terminal bell. Messages to a finished
   session are typed in instead of waiting for you, and `session send` says "Sent" when it is typed
@@ -71,6 +76,10 @@ becomes the text of the GitHub release.
 
 ### Fixed
 
+- A session started from a stranger's pull request in the New session dialog is held to the same
+  limits as one from the command line or from a ticket.
+- New session: when the server's connection is gone, the dialog says so and can be used again, and a
+  start that ends after the dialog was closed no longer closes another one.
 - Windows: a notification is whole on one screen. With two screens of different scale it could come
   out too large, half on the one and half on the other. It also comes on the screen Glasscode's
   window is on, no longer always on the main one.

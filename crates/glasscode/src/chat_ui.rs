@@ -127,6 +127,13 @@ impl Workspace {
         self.chat.views.get(&session.id).copied().unwrap_or(self.state.appearance.session_view)
     }
 
+    /// A session that is about to open shows as `view`.
+    pub(crate) fn session_opens_as(&mut self, session: &Session, view: SessionView) {
+        if session.agent != AgentKind::Shell && view != self.state.appearance.session_view {
+            self.chat.views.insert(session.id.clone(), view);
+        }
+    }
+
     pub fn set_session_view(&mut self, id: &str, view: SessionView, window: &mut Window, cx: &mut Context<Self>) {
         if view == self.state.appearance.session_view {
             self.chat.views.remove(id);

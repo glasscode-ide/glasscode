@@ -196,6 +196,7 @@ impl Workspace {
                             s.branch = "main".into();
                         }
                         this.save();
+                        this.new_session_has_git(&id, cx);
                         this.show_toast(if secrets.is_empty() {
                             format!("{} uses git now (main, with a first commit). New sessions get their own worktree.", project.name)
                         } else {

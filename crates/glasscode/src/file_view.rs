@@ -1068,7 +1068,7 @@ impl Workspace {
             layer: 8,
         };
         // A press beside it is no answer: the text is the person's.
-        let answers = Answers { close: press(Answer::Cancel), beside: nothing.clone(), enter: if enters { press(Answer::Save) } else { nothing } };
+        let answers = Answers { close: press(Answer::Cancel), beside: nothing.clone(), enter: if enters { press(Answer::Save) } else { nothing }, keys: std::rc::Rc::new(|_, _, _| false) };
         Some(frame.render(&self.unsaved_dialog, Vec::new(), answers, window, cx))
     }
 

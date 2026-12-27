@@ -611,7 +611,7 @@ impl Workspace {
             held: None,
         };
         let server = self.server.name();
-        self.create_server_session(create, window, cx);
+        self.create_server_session(create, None, window, cx);
         self.reply(r, Reply::ok(format!("Starting it on {server}."), Value::Null));
     }
 }

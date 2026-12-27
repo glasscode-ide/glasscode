@@ -751,6 +751,20 @@ pub fn scroll_box(id: impl Into<ElementId>, handle: &ScrollHandle, content: impl
         .into_any_element()
 }
 
+/// [`scroll_box`] for the rows of a list: each is a child of what scrolls, so that
+/// `ScrollHandle::scroll_to_item` finds it.
+pub fn scroll_rows(id: impl Into<ElementId>, handle: &ScrollHandle, rows: Vec<AnyElement>) -> AnyElement {
+    div()
+        .id(id)
+        .relative()
+        .flex()
+        .flex_col()
+        .min_h_0()
+        .child(div().id("scroll-area-content").flex().flex_col().min_h_0().overflow_y_scroll().track_scroll(handle).p(theme::sz(4.)).children(rows))
+        .child(thumb_layer(handle))
+        .into_any_element()
+}
+
 fn thumb_layer(handle: &ScrollHandle) -> impl IntoElement + use<> {
     let handle = handle.clone();
     canvas(|bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal), move |bounds, hitbox, window, cx| {

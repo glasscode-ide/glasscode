@@ -47,6 +47,8 @@ mod scenes_ui;
 mod mirror_ui;
 mod device_door;
 mod motion;
+mod new_session;
+mod new_session_ui;
 mod orb;
 mod pair_ui;
 mod palette_ui;

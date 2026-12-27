@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::dialog_frame::{hint, section};
 use crate::dialogs::Modal;
+use crate::new_session::{NewSessionForm, Tried, server_problem};
 use crate::center::Center;
 use crate::sidebar::{self, RowActions, RowState, SessionLine, without_number};
 use crate::terminal::{SpawnSpec, TerminalEvent, TerminalView};
@@ -214,7 +215,10 @@ impl Workspace {
             let _ = this.update(cx, |this, cx| {
                 this.server.refreshing = false;
                 match result {
-                    Ok(state) => this.server.state = Some(state),
+                    Ok(state) => {
+                        this.server.state = Some(state);
+                        this.new_session_server_came(cx);
+                    }
                     Err(err) if !alive => {
                         this.server.client = None;
                         this.server.status = ServerStatus::Failed(format!("connection lost: {err}"));
@@ -384,23 +388,33 @@ impl Workspace {
         self.server_call("sessions.stop", json!({ "session_id": id }), window, cx, |_, _, _, _| {});
     }
 
-    pub fn create_server_session(&mut self, create: CreateSession, window: &mut Window, cx: &mut Context<Self>) {
+    /// Start a session on the server. `form`: the New session dialog that asked for it, which is told
+    /// how it went; nothing else that is open is touched.
+    pub fn create_server_session(&mut self, create: CreateSession, form: Option<u64>, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.server.name();
+        let tried = match create.start {
+            Some(remote::StartFrom::PullRequest { .. }) => Tried::PullRequest,
+            _ if create.worktree.is_none() => Tried::Worktree,
+            _ => Tried::Session,
+        };
+        // The connection may have gone since the dialog was drawn.
+        if self.server.client.is_none() {
+            self.new_session_failed(form, server_problem(tried, &name, "not connected"), cx);
+            return;
+        }
         self.server_call("sessions.create", serde_json::to_value(&create).unwrap_or_default(), window, cx, move |this, result, window, cx| {
             match result.and_then(|v| serde_json::from_value::<RemoteSession>(v).map_err(Into::into)) {
                 Ok(session) => {
-                    this.modal = None;
+                    let project = this.server.state.as_ref().and_then(|s| s.projects.iter().find(|p| p.id == session.session.project_id)).map(|p| p.name.clone()).unwrap_or_default();
+                    let what = if session.session.branch.is_empty() { session.session.title.clone() } else { session.session.branch.clone() };
                     if let Some(state) = this.server.state.as_mut() {
                         state.sessions.push(session.clone());
                     }
-                    this.open_server_session(&session.session.id, window, cx);
-                }
-                Err(err) => {
-                    if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                        form.busy = false;
-                        form.error = Some(format!("{name}: {err:#}"));
+                    if form.is_none_or(|token| this.new_session_done(token, format!("{project} / {what}"), window, cx)) {
+                        this.open_server_session(&session.session.id, window, cx);
                     }
                 }
+                Err(err) => this.new_session_failed(form, server_problem(tried, &name, &format!("{err:#}")), cx),
             }
         });
     }
@@ -683,20 +697,12 @@ impl Workspace {
             self.open_server_dialog(window, cx);
             return;
         };
-        let account = self.server.state.as_ref().and_then(|s| s.defaults.claude.clone());
-        let modal = Modal::new_session(self, project.clone(), None, window, cx);
-        self.open_modal(modal, cx);
-        if let Some(Modal::NewSession(form)) = self.modal.as_mut() {
-            crate::dialogs::aim_at_server(form, project, account);
-            // A server worktree from the sidebar's "+": that one, there.
-            if let Some(worktree) = worktree {
-                form.existing = Some(worktree);
-                form.choose_worktree = false;
-                form.new_worktree = false;
-            }
-        }
-        self.load_resume_list(cx);
-        cx.notify();
+        // The project here to come back to, should the person pick this computer after all.
+        let here = self.active_session().map(|s| s.project_id.clone()).or_else(|| self.state.visible_projects().next().map(|p| p.id.clone())).unwrap_or_default();
+        let mut form = NewSessionForm::new(self, here, None, window, cx);
+        // A worktree there, from the "+" of its row in the sidebar: that one.
+        form.on_server_in(self, project, worktree);
+        self.show_new_session(form, window, cx);
     }
 
     pub fn render_server_center(&mut self, id: &str, cx: &mut Context<Self>) -> AnyElement {

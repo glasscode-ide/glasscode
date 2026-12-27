@@ -100,9 +100,18 @@ pub const SAVE_COPY: &[u8] = include_bytes!("../assets/icons/save-copy.svg");
 pub const FILM_ADD: &[u8] = include_bytes!("../assets/icons/film-add.svg");
 /// Who reads it aloud.
 pub const VOLUME: &[u8] = include_bytes!("../assets/icons/volume.svg");
+/// Something new.
+pub const SPARKLE: &[u8] = include_bytes!("../assets/icons/sparkle.svg");
+/// This computer, and one that is elsewhere.
+pub const MONITOR: &[u8] = include_bytes!("../assets/icons/monitor.svg");
+pub const SERVER: &[u8] = include_bytes!("../assets/icons/server.svg");
+pub const WORKTREE: &[u8] = include_bytes!("../assets/icons/worktree.svg");
+pub const CHAT: &[u8] = include_bytes!("../assets/icons/chat.svg");
+/// A small control that opens a list.
+pub const CHEVRONS: &[u8] = include_bytes!("../assets/icons/chevrons.svg");
 
 /// Every icon with its name: the kit page shows them, the tests parse them.
-pub const ALL: [(&str, &[u8]); 66] = [
+pub const ALL: [(&str, &[u8]); 72] = [
     ("logo", LOGO),
     ("sessions", SESSIONS),
     ("tickets", TICKETS),
@@ -169,6 +178,12 @@ pub const ALL: [(&str, &[u8]); 66] = [
     ("save a copy", SAVE_COPY),
     ("film add", FILM_ADD),
     ("volume", VOLUME),
+    ("sparkle", SPARKLE),
+    ("monitor", MONITOR),
+    ("server", SERVER),
+    ("worktree", WORKTREE),
+    ("chat", CHAT),
+    ("chevrons", CHEVRONS),
 ];
 
 /// An icon `w`×`h` in `color`.

@@ -1006,7 +1006,7 @@ impl Workspace {
         // A server session the app has no record of may be in any project the server holds a copy
         // of (all of them, while the server's list is not here): the strictest decides (trust-3).
         let on_server: Vec<gate::ProjectKey> =
-            self.state.projects.iter().filter(|p| crate::dialogs::server_counterpart(self, &p.id).is_some()).filter_map(|p| self.control.project_keys.get(&p.id).cloned()).collect();
+            self.state.projects.iter().filter(|p| crate::new_session::server_counterpart(self, &p.id).is_some()).filter_map(|p| self.control.project_keys.get(&p.id).cloned()).collect();
         set.server_projects = if on_server.is_empty() { self.control.project_keys.values().cloned().collect() } else { on_server };
         set.manager_account = self.state.manager.account.clone();
         // What each project's forge enforces (M23, D29): Autopilot's forge writes only where it holds.

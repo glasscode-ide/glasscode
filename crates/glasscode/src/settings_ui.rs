@@ -2496,13 +2496,14 @@ fn shortcuts() -> Vec<(&'static str, String)> {
     use crate::keymap::label;
     use crate::workspace::{
         AddProject, CloseSession, GoBack, GoForward, Handoff, NewSession, NextSession,
-        OpenAccounts, OpenPalette, OpenSettings, PreviousSession, Quit, ToggleLeftPanel,
+        DialogGo, OpenAccounts, OpenPalette, OpenSettings, PreviousSession, Quit, ToggleLeftPanel,
         ToggleRightPanel,
     };
     let paste = label(&crate::composer::Paste);
     let mut keys = vec![
         ("Search and commands", label(&OpenPalette)),
         ("New session", label(&NewSession)),
+        ("The main button of a dialog", label(&DialogGo)),
         ("Close session", label(&CloseSession)),
         ("Next session", label(&NextSession)),
         ("Previous session", label(&PreviousSession)),

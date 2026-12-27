@@ -212,6 +212,7 @@ impl Workspace {
     /// dialog closes first. Also for a control of a dialog that leads to Settings.
     pub(crate) fn leave_modal(&mut self) {
         self.dialog.set_list(None);
+        self.new_session_waits = None;
         self.modal = None;
     }
 
@@ -240,6 +241,7 @@ impl Workspace {
     pub(crate) fn open_modal(&mut self, modal: Modal, cx: &mut Context<Self>) {
         self.close_menus();
         self.popover = None;
+        self.new_session_waits = None;
         self.modal = Some(modal);
         self.dialog.opens();
         cx.notify();

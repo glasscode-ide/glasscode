@@ -1,17 +1,13 @@
 //! Dialogs: new session, handoff and accounts.
 
-use std::path::PathBuf;
-
 use gpui::{AnyElement, App, ClickEvent, Context, Entity, FontWeight, SharedString, Window, div, prelude::*};
 use glasscode_core::agents;
-use glasscode_core::git;
-use glasscode_core::github::repo_of_pr_url;
 use glasscode_core::handoff::{self, HandoffOptions};
-use glasscode_core::history::{self, PastConversation};
 use glasscode_core::model::{Account, AgentKind, Session, new_id, now};
 
 use crate::dialog_frame::{self, Answers, Field, Frame, MainAction, Width, section};
 use crate::icons;
+use crate::new_session::NewSessionForm;
 use crate::terminal::{SpawnSpec, TerminalView};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
@@ -68,47 +64,6 @@ pub struct AddCliForm {
     pub version: Entity<TextInput>,
 }
 
-pub struct NewSessionForm {
-    pub project_id: String,
-    pub new_worktree: bool,
-    pub existing: Option<PathBuf>,
-    /// Show every worktree to pick from; when the dialog was opened from a worktree row, only
-    /// that one shows (with "Change").
-    pub choose_worktree: bool,
-    pub branch: Entity<TextInput>,
-    pub name: Entity<TextInput>,
-    pub agent: AgentKind,
-    pub account_id: Option<String>,
-    pub busy: bool,
-    pub error: Option<String>,
-    /// Earlier conversations of the chosen worktree and agent (`None` while looking).
-    pub history: Option<Vec<PastConversation>>,
-    /// What `history` was loaded for; a change starts a new search.
-    pub history_key: Option<(AgentKind, PathBuf)>,
-    pub history_all: bool,
-    /// The conversation to resume instead of starting a new one.
-    pub resume: Option<PastConversation>,
-    /// Run on the developer's server instead of this Mac.
-    pub on_server: bool,
-    /// Reserved for a review-session toggle; not used yet.
-    pub review_mode: bool,
-    /// Build: start from a pull request's branch instead of the latest main.
-    pub from_pr: bool,
-    /// The PR search box (number, title, branch or author).
-    pub pr_query: Entity<TextInput>,
-    /// What the search found (`None` while looking).
-    pub pr_hits: Option<Vec<glasscode_core::github::PrHit>>,
-    pub pr_error: Option<String>,
-    /// The hits are the PRs asking for your review.
-    pub pr_asked: bool,
-    /// What `pr_hits` was searched for (project and words).
-    pub pr_searched: Option<String>,
-    pub pr_picked: Option<glasscode_core::github::PrHit>,
-    /// The default branch, fetched when the dialog opened (this Mac).
-    pub fresh: Option<git::FreshBase>,
-    pub fresh_for: Option<PathBuf>,
-}
-
 pub struct HandoffForm {
     pub session_id: String,
     /// The agent the session has now.
@@ -153,94 +108,7 @@ pub struct SignIn {
     pub failed: Option<String>,
 }
 
-fn review_title(pr: &glasscode_core::github::PrHit) -> String {
-    format!("#{} {}", pr.number, pr.title.chars().take(56).collect::<String>())
-}
-
-fn default_branch_name() -> String {
-    format!("glasscode/session-{}", &new_id()[..4])
-}
-
 impl Modal {
-    pub fn new_session(
-        ws: &Workspace,
-        project_id: String,
-        worktree: Option<PathBuf>,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) -> Modal {
-        let branch = cx.new(|cx| TextInput::new("Branch name", cx).mono().with_text(default_branch_name()));
-        let name = cx.new(|cx| TextInput::new("Fix flaky login test", cx));
-        let pr_query = cx.new(|cx| TextInput::new("Find a pull request: number, title, branch or author", cx));
-        cx.subscribe_in(&pr_query, window, |this: &mut Workspace, _, event, window, cx| match event {
-            InputEvent::Submit => {
-                let first = match this.modal.as_ref() {
-                    Some(Modal::NewSession(f)) if f.pr_picked.is_none() => f.pr_hits.as_ref().and_then(|h| h.first().cloned()),
-                    _ => None,
-                };
-                match first {
-                    Some(hit) => this.pick_pr(Some(hit), cx),
-                    None => this.modal_go(window, cx),
-                }
-            }
-            // Esc closes the dialog before the field feels it (`Workspace::escape`).
-            InputEvent::Cancel => {}
-            InputEvent::Changed => {
-                with_new_session_form(this, |f| f.pr_picked = None);
-                this.pr_search_soon(cx);
-            }
-        })
-        .detach();
-        for input in [&branch, &name] {
-            cx.subscribe_in(input, window, |this: &mut Workspace, _, event, window, cx| match event {
-                InputEvent::Submit => this.modal_go(window, cx),
-                InputEvent::Cancel | InputEvent::Changed => {}
-            })
-            .detach();
-        }
-        crate::text_input::focus(&name, window, cx);
-        // The project's own default agent (its .glasscode/settings.json), else Claude.
-        let agent = ws.default_agent(&project_id, false).0;
-        let account_id = ws.state.default_account(agent).map(|a| a.id.clone());
-        // A folder without git: the session works in it.
-        let plain = !ws.is_git_project(&project_id);
-        let worktree = if plain { ws.state.project(&project_id).map(|p| p.root.clone()) } else { worktree };
-        // Where the person last chose to run: the server, when it is connected and the project
-        // is there too. Only without a worktree picked here (that one is on this Mac).
-        let server_target = (worktree.is_none() && ws.state.prefs.starts_on_server(ws.server.connected())).then(|| server_counterpart(ws, &project_id)).flatten();
-        let mut modal = Modal::NewSession(NewSessionForm {
-            project_id,
-            new_worktree: worktree.is_none(),
-            choose_worktree: worktree.is_none() && !plain,
-            existing: worktree,
-            branch,
-            name,
-            agent,
-            account_id,
-            busy: false,
-            error: None,
-            history: None,
-            history_key: None,
-            history_all: false,
-            resume: None,
-            on_server: false,
-            review_mode: false,
-            from_pr: false,
-            pr_query,
-            pr_hits: None,
-            pr_error: None,
-            pr_asked: false,
-            pr_searched: None,
-            pr_picked: None,
-            fresh: None,
-            fresh_for: None,
-        });
-        if let (Some((project, account)), Modal::NewSession(form)) = (server_target, &mut modal) {
-            aim_at_server(form, project, account);
-        }
-        modal
-    }
-
     pub fn handoff(
         ws: &Workspace,
         session: &Session,
@@ -362,12 +230,7 @@ impl Modal {
     fn fields(&self, ws: &Workspace) -> Vec<Field> {
         let line = |input: &Entity<TextInput>| Field::Line(input.clone());
         match self {
-            Modal::NewSession(f) => {
-                let branch = (f.new_worktree && !f.from_pr && !f.review_mode).then(|| line(&f.branch));
-                let search = (f.from_pr || f.review_mode).then(|| line(&f.pr_query));
-                let name = (!f.review_mode).then(|| line(&f.name));
-                branch.into_iter().chain(search).chain(name).collect()
-            }
+            Modal::NewSession(form) => form.fields(ws.dialog.list()).into_iter().map(Field::Line).collect(),
             Modal::Handoff(f) if f.to_agent != f.from_agent => vec![line(&f.note)],
             Modal::Rename(f) => vec![line(&f.input)],
             Modal::StartTicket(f) if f.reviewing => Vec::new(),
@@ -405,7 +268,12 @@ impl Modal {
     /// Whether a press beside it closes it: not while words of the person's own are in it, or what
     /// they ticked, and not when it is a question that came by itself.
     pub(crate) fn closes_beside(&self, ws: &Workspace, cx: &App) -> bool {
-        !self.keeps_answers() && !self.fields(ws).iter().any(|field| field.touched(cx))
+        let typed = match self {
+            // Also in a field that does not show now.
+            Modal::NewSession(form) => form.typed(cx),
+            _ => self.fields(ws).iter().any(|field| field.touched(cx)),
+        };
+        !self.keeps_answers() && !typed
     }
 
     /// What the person did in it, besides typing, is lost with it; or it came by itself.
@@ -422,7 +290,7 @@ impl Modal {
     pub(crate) fn main_action(&self, ws: &Workspace, cx: &App) -> Option<MainAction> {
         let written = |input: &Entity<TextInput>| !input.read(cx).text().trim().is_empty();
         Some(match self {
-            Modal::NewSession(form) => new_session_action(form),
+            Modal::NewSession(form) => crate::new_session_ui::action(ws, form, cx),
             Modal::Handoff(form) => handoff_action(ws, form),
             Modal::RemoveWorktrees(form) => crate::worktree_dialog::remove_action(form),
             Modal::Switch => crate::switch_ui::switch_action(ws, ws.switch.as_ref()?),
@@ -492,6 +360,7 @@ impl Modal {
                     this.modal_go(window, cx);
                 }
             }),
+            keys: std::rc::Rc::new(move |event, window, cx| weak.update(cx, |this, cx| this.new_session_key(event, window, cx)).unwrap_or(false)),
         };
         frame.render(&ws.dialog, self.fields(ws), answers, window, cx)
     }
@@ -516,8 +385,9 @@ impl Modal {
                 ..parts(crate::tickets_ui::start_title(form).into(), crate::tickets_ui::start_subtitle(ws, form).into(), Width::Form, crate::tickets_ui::render_start(ws, form, cx), vec![quiet("start-cancel", "Cancel", cx)])
             },
             Modal::NewSession(form) => Parts {
-                notice: problem(&form.error),
-                ..parts("New session".into(), "".into(), Width::Large, render_new_session(ws, form, cx), vec![quiet("ns-cancel", "Cancel", cx)])
+                notice: crate::new_session_ui::notice(form, cx),
+                aside: Some(crate::new_session_ui::aside(form, cx)),
+                ..parts("New session".into(), "".into(), Width::Large, crate::new_session_ui::render(ws, form, window, cx), Vec::new())
             },
             Modal::Handoff(form) => parts(
                 "Continue with another agent or account".into(),
@@ -705,6 +575,14 @@ impl Workspace {
         named.fold(text.to_string(), |text, (key, name)| text.replace(&key, &name))
     }
 
+    /// Ctrl+Enter (Cmd+Enter) in a dialog, from any of its fields: its main button, where Enter
+    /// alone presses it from the box.
+    pub(crate) fn on_dialog_go(&mut self, _: &crate::workspace::DialogGo, window: &mut Window, cx: &mut Context<Self>) {
+        if self.modal.as_ref().and_then(|modal| modal.main_action(self, cx)).is_some_and(|main| main.takes_enter()) {
+            self.modal_go(window, cx);
+        }
+    }
+
     /// The main button of the open dialog.
     fn modal_go(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = self.modal.as_ref().filter(|modal| modal.main_action(self, cx).is_some_and(|main| main.can)) else { return };
@@ -761,16 +639,6 @@ fn pick_account(ws: &Workspace, session: &Session, agent: AgentKind) -> Option<S
             .or(default)
     } else {
         default
-    }
-}
-
-/// A worktree as the New session dialog names it: its branch, or with no branch known (a folder
-/// without git, or one git has not listed yet) its folder's name.
-fn worktree_label(path: &std::path::Path, branch: &str) -> String {
-    if branch.is_empty() {
-        format!("⎇ {}", path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.display().to_string()))
-    } else {
-        format!("⎇ {branch}")
     }
 }
 
@@ -842,715 +710,10 @@ fn account_dropdown(
     ui::list_below(field, list).into_any_element()
 }
 
-fn with_new_session_form(ws: &mut Workspace, f: impl FnOnce(&mut NewSessionForm)) {
-    if let Some(Modal::NewSession(form)) = ws.modal.as_mut() {
-        f(form);
-    }
-}
-
-/// The dialog's project or machine changed: look again for the base and the PRs.
-fn after_target_change(this: &mut Workspace, cx: &mut Context<Workspace>) {
-    let searching = matches!(this.modal.as_ref(), Some(Modal::NewSession(f)) if f.review_mode || f.from_pr);
-    with_new_session_form(this, |f| {
-        f.pr_searched = None;
-        f.pr_hits = None;
-        f.pr_picked = None;
-        f.fresh = None;
-        f.fresh_for = None;
-    });
-    this.new_session_fetch_base(cx);
-    if searching {
-        this.pr_search_now(cx);
-    }
-    this.load_resume_list(cx);
-}
-
 fn with_handoff_form(ws: &mut Workspace, f: impl FnOnce(&mut HandoffForm)) {
     if let Some(Modal::Handoff(form)) = ws.modal.as_mut() {
         f(form);
     }
-}
-
-fn render_new_session(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Workspace>) -> AnyElement {
-    // Projects, worktrees and accounts come from this Mac or from the server.
-    let server = if form.on_server { ws.server.state.as_ref() } else { None };
-    let project_list: Vec<glasscode_core::model::Project> = match server {
-        Some(state) => state.projects.clone(),
-        None => ws.state.projects.clone(),
-    };
-    let worktree_list: Vec<(PathBuf, String)> = match server {
-        Some(state) => {
-            let repo = project_list.iter().find(|p| p.id == form.project_id).and_then(|p| p.root.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            state.worktrees.get(&form.project_id).map(|l| l.iter().map(|w| (w.path.clone(), w.label(&repo))).collect()).unwrap_or_default()
-        }
-        None => ws.project_worktrees(&form.project_id),
-    };
-    let run_on = ws.server.config.as_ref().map(|_| {
-        let name = ws.server.name();
-        let connected = ws.server.connected();
-        section("Run on").child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    ui::choice_card("ns-run-mac", !form.on_server, crate::platform::this_computer_label(), format!("Stops while the {} sleeps", crate::platform::computer()))
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            // The person chose: the next new session starts here too.
-                            if this.state.prefs.choose_run_on(false) {
-                                this.save();
-                            }
-                            let project = this.active_session().map(|s| s.project_id.clone()).or_else(|| this.state.projects.first().map(|p| p.id.clone()));
-                            let account = this.state.default_account(AgentKind::Claude).map(|a| a.id.clone());
-                            with_new_session_form(this, |f| {
-                                f.on_server = false;
-                                f.agent = AgentKind::Claude;
-                                f.account_id = account;
-                                f.existing = None;
-                                if let Some(project) = project {
-                                    f.project_id = project;
-                                }
-                            });
-                            after_target_change(this, cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    ui::choice_card(
-                        "ns-run-server",
-                        form.on_server,
-                        name.clone(),
-                        if connected { format!("Keeps running when {} is closed", crate::platform::this_computer()) } else { "Not connected".to_string() },
-                    )
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if !this.server.connected() {
-                            this.open_server_dialog(window, cx);
-                            return;
-                        }
-                        // The server's counterpart of the project picked here, else its first.
-                        let picked = match this.modal.as_ref() {
-                            Some(Modal::NewSession(f)) => f.project_id.clone(),
-                            _ => String::new(),
-                        };
-                        let target = server_counterpart(this, &picked).or_else(|| {
-                            let server = this.server.state.as_ref()?;
-                            Some((server.projects.first()?.id.clone(), server.defaults.claude.clone()))
-                        });
-                        let Some((project, account)) = target else {
-                            this.open_server_dialog(window, cx);
-                            return;
-                        };
-                        // The person chose: the next new session starts on the server too.
-                        if this.state.prefs.choose_run_on(true) {
-                            this.save();
-                        }
-                        with_new_session_form(this, |f| aim_at_server(f, project, account));
-                        after_target_change(this, cx);
-                        cx.notify();
-                    })),
-                ),
-        )
-    });
-
-    let projects: Vec<AnyElement> = project_list
-        .iter()
-        .map(|project| {
-            let id = project.id.clone();
-            ui::chip(
-                SharedString::from(format!("ns-project-{}", project.id)),
-                project.id == form.project_id,
-                project.name.clone(),
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let id = id.clone();
-                let plain_root = (!this.is_git_project(&id)).then(|| this.state.project(&id).map(|p| p.root.clone())).flatten();
-                with_new_session_form(this, |f| {
-                    f.project_id = id;
-                    f.existing = plain_root.clone();
-                    if plain_root.is_some() {
-                        f.new_worktree = false;
-                        f.from_pr = false;
-                        f.choose_worktree = false;
-                    }
-                });
-                after_target_change(this, cx);
-                cx.notify();
-            }))
-            .into_any_element()
-        })
-        .collect();
-
-    let worktrees: Vec<AnyElement> = worktree_list
-        .iter()
-        .cloned()
-        .map(|(path, branch)| {
-            let selected = form.existing.as_ref() == Some(&path);
-            ui::chip(SharedString::from(format!("ns-wt-{}", path.display())), selected, worktree_label(&path, &branch))
-                .font_family(theme::MONO_FONT)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    let path = path.clone();
-                    with_new_session_form(this, |f| f.existing = Some(path));
-                    this.load_resume_list(cx);
-                    cx.notify();
-                }))
-                .into_any_element()
-        })
-        .collect();
-
-    // Which GitHub account new work in this project pushes and uses `gh` as. Shown for a local
-    // GitHub project when there is more than one account, so it can be set the first time here.
-    let github_accounts: Vec<AnyElement> = if form.on_server || !ws.is_git_project(&form.project_id) {
-        Vec::new()
-    } else if let Some(list) = ws.github.list.as_ref().filter(|l| l.len() > 1) {
-        let chosen = ws.github_account_for(&form.project_id);
-        let default = ws.state.github.default.clone();
-        list.iter()
-            .map(|account| {
-                let login = account.login.clone();
-                let selected = chosen.as_deref() == Some(login.as_str());
-                let label = if default.as_deref() == Some(login.as_str()) { format!("{login}  · default") } else { login.clone() };
-                let project_id = form.project_id.clone();
-                ui::chip(SharedString::from(format!("ns-gh-{login}")), selected, label)
-                    .when(!account.ok, |c| c.opacity(0.6))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.set_project_github(&project_id, Some(login.clone()), cx);
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-
-    let agents: Vec<AnyElement> = [
-        (AgentKind::Claude, "Claude Code on one of your Claude plans"),
-        (AgentKind::Codex, "Codex CLI on one of your ChatGPT plans"),
-        (AgentKind::Shell, "Plain terminal, no agent"),
-    ]
-    .into_iter()
-    .filter(|(agent, _)| !(form.review_mode && *agent == AgentKind::Shell))
-    .map(|(agent, detail)| {
-        ui::choice_card(
-            SharedString::from(format!("ns-agent-{}", agent.name())),
-            form.agent == agent,
-            agent.name(),
-            detail,
-        )
-        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            let on_server = matches!(this.modal.as_ref(), Some(Modal::NewSession(f)) if f.on_server);
-            let account = if on_server {
-                this.server.state.as_ref().and_then(|s| s.defaults.for_agent(agent).cloned())
-            } else {
-                this.state.default_account(agent).map(|a| a.id.clone())
-            };
-            with_new_session_form(this, |f| {
-                f.agent = agent;
-                f.account_id = account;
-            });
-            this.load_resume_list(cx);
-            cx.notify();
-        }))
-        .into_any_element()
-    })
-    .collect();
-
-    let preview = {
-        let project = project_list.iter().find(|p| p.id == form.project_id);
-        let mut lines = Vec::new();
-        if form.on_server {
-            lines.push(format!("ssh {}   # glasscoded runs it in tmux, so it keeps running", ws.server.config.as_ref().map(|c| c.ssh_target.clone()).unwrap_or_default()));
-        }
-        let folder = project.map(|p| git::slug(&p.name)).unwrap_or_default();
-        let default = form.fresh.as_ref().map(|f| f.branch.clone()).unwrap_or_else(|| "main".into());
-        if form.review_mode {
-            match &form.pr_picked {
-                Some(pr) => {
-                    lines.push(format!("git fetch origin pull/{n}/head   # the PR's latest commit, forks too", n = pr.number));
-                    lines.push(format!("git worktree add ~/.glasscode/worktrees/{folder}/review-{n} review/{n}", n = pr.number));
-                }
-                None => lines.push("# pick the pull request to review".into()),
-            }
-        } else if form.from_pr {
-            match &form.pr_picked {
-                Some(pr) if pr.same_repo => {
-                    lines.push(format!("git fetch origin {}", pr.head));
-                    lines.push(format!("git worktree add ~/.glasscode/worktrees/{folder}/{} {}", git::slug(&pr.head), pr.head));
-                }
-                Some(pr) => {
-                    lines.push(format!("git fetch origin pull/{n}/head   # a fork's PR", n = pr.number));
-                    lines.push(format!("git worktree add ~/.glasscode/worktrees/{folder}/pr-{n} -b pr/{n}", n = pr.number));
-                }
-                None => lines.push("# pick the pull request to carry on with".into()),
-            }
-        } else if form.new_worktree {
-            let branch = form.branch.read(cx).text();
-            let base = if ws.state.prefs.fresh_main_off && !form.on_server {
-                form.fresh.as_ref().map(|f| f.base.clone()).unwrap_or_else(|| default.clone())
-            } else {
-                lines.push(format!("git fetch origin {default}"));
-                format!("origin/{default}")
-            };
-            // The folder the project's settings file names, as `add_worktree` makes it.
-            let template = project.and_then(|p| ws.project_file(&p.id)).and_then(|l| l.settings.worktree_folder.as_deref());
-            let rel = glasscode_core::project_settings::worktree_dir(std::path::Path::new(""), project.map(|p| p.name.as_str()).unwrap_or_default(), &branch, template);
-            lines.push(format!("git worktree add ~/.glasscode/worktrees/{} -b {} {base}", rel.to_string_lossy().replace('\\', "/"), branch));
-        } else if let Some(path) = &form.existing {
-            lines.push(format!("cd {}", path.display()));
-        }
-        let account = form.account_id.as_deref().and_then(|id| ws.state.account(id));
-        match form.agent {
-            // The server starts its own shell there.
-            AgentKind::Shell if form.on_server => lines.push("zsh -l".into()),
-            AgentKind::Shell => lines.push(shell_line()),
-            agent => {
-                let var = if agent == AgentKind::Claude { "CLAUDE_CONFIG_DIR" } else { "CODEX_HOME" };
-                let program = if agent == AgentKind::Claude { "claude" } else { "codex" };
-                let command = match (&form.resume, agent) {
-                    (Some(c), AgentKind::Claude) => format!("{program} --resume {}", c.id),
-                    (Some(c), _) => format!("{program} resume {}", c.id),
-                    (None, _) => program.to_string(),
-                };
-                match account.and_then(Account::config_dir) {
-                    Some(dir) => lines.push(format!("{var}={} {command}", dir.display())),
-                    None => lines.push(command),
-                }
-            }
-        }
-        lines
-    };
-
-    let compact_worktree = (!form.new_worktree && !form.choose_worktree)
-        .then(|| form.existing.clone())
-        .flatten()
-        .map(|path| {
-            let label = worktree_list
-                .iter()
-                .find(|(p, _)| *p == path)
-                .map(|(p, branch)| worktree_label(p, branch))
-                .unwrap_or_else(|| format!("⎇ {}", path.display()));
-            section("Worktree").child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .child(ui::chip("ns-wt-current", true, label).font_family(theme::MONO_FONT))
-                    .child(
-                        div()
-                            .id("ns-wt-change")
-                            .text_size(theme::sz(12.5))
-                            .text_color(theme::link())
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                                with_new_session_form(this, |f| f.choose_worktree = true);
-                                cx.notify();
-                            }))
-                            .child("Change…"),
-                    ),
-            )
-        });
-
-    let default_name = form.fresh.as_ref().map(|f| f.branch.clone()).unwrap_or_else(|| "main".into());
-    let server_name = form.on_server.then(|| ws.server.name());
-    let start_from = section("Start from")
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(
-                    ui::choice_card(
-                        "ns-new-wt",
-                        form.new_worktree && !form.from_pr,
-                        if ws.state.prefs.fresh_main_off { default_name.clone() } else { format!("Latest {default_name}") },
-                        if ws.state.prefs.fresh_main_off { format!("A new branch from it, as it is on {}", crate::platform::this_computer()) } else { "A new branch from it, fetched first".to_string() },
-                    ).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        with_new_session_form(this, |f| {
-                            f.new_worktree = true;
-                            f.from_pr = false;
-                        });
-                        this.load_resume_list(cx);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    ui::choice_card("ns-from-pr", form.from_pr, "A pull request", "Carry on with a PR on its latest code").on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        with_new_session_form(this, |f| {
-                            f.from_pr = true;
-                            f.new_worktree = true;
-                        });
-                        if let Some(Modal::NewSession(f)) = this.modal.as_ref() {
-                            crate::text_input::focus(&f.pr_query, window, cx);
-                        }
-                        this.pr_search_now(cx);
-                        cx.notify();
-                    })),
-                )
-                .child(
-                    ui::choice_card("ns-existing-wt", !form.new_worktree && !form.from_pr, "Existing worktree", "Reuse a folder already checked out").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        with_new_session_form(this, |f| {
-                            f.new_worktree = false;
-                            f.from_pr = false;
-                        });
-                        this.load_resume_list(cx);
-                        cx.notify();
-                    })),
-                ),
-        )
-        .when(form.new_worktree && !form.from_pr, |d| {
-            d.child(crate::session_start::base_note(form, server_name.clone(), !ws.state.prefs.fresh_main_off)).child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(dialog_frame::label("Branch name"))
-                    .child(form.branch.clone()),
-            )
-        })
-        .when(form.from_pr, |d| {
-            d.child(crate::session_start::render_pr_picker(form, cx)).when_some(form.pr_picked.as_ref(), |d, pr| {
-                d.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(if pr.same_repo {
-                    format!("Works on {} at its latest commit; pushing updates the PR. Uncommitted changes in a worktree already on it are kept.", pr.head)
-                } else {
-                    format!("A fork's PR: checked out as pr/{} at its latest commit (pushing goes to your own branch).", pr.number)
-                }))
-            })
-        })
-        .when(!form.new_worktree && !form.from_pr, |d| d.child(div().flex().flex_wrap().gap_1p5().children(worktrees)));
-    let review = section("Pull request to review")
-        .child(crate::session_start::render_pr_picker(form, cx))
-        .when_some(form.pr_picked.as_ref(), |d, pr| {
-            d.child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child(format!(
-                "Checked out as review/{} at the PR's latest commit, and refreshed when the author pushes. The agent never pushes here.",
-                pr.number
-            )))
-        });
-
-    div()
-        .flex()
-        .flex_col()
-        .gap_4()
-        .when_some(run_on, |d, run_on| d.child(run_on))
-        .child(section("Project").child(div().flex().flex_wrap().gap_1p5().children(projects)))
-        .when(!github_accounts.is_empty(), |d| d.child(section("GitHub account").child(div().flex().flex_col().gap_1().child(div().flex().flex_wrap().gap_1p5().children(github_accounts)).child(div().text_size(theme::sz(12.)).text_color(theme::muted()).child("Who this project's sessions push and use gh as. You can change it later in the project's ⋯ menu.")))))
-        .when(true, |d| {
-            let plain = !ws.is_git_project(&form.project_id);
-            let set_up = form.project_id.clone();
-            d.when(!plain, |d| d.when_some(compact_worktree, |d, compact| d.child(compact)).when(form.new_worktree || form.from_pr || form.choose_worktree || form.existing.is_none(), |d| d.child(start_from)))
-                .when(plain, |d| {
-                    d.child(
-                        section("Folder").child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(div().flex_1().text_size(theme::sz(12.5)).text_color(theme::muted()).child("This folder has no git, so the session works in the folder itself. Set up git to give each session its own worktree."))
-                                .child(ui::button("ns-set-up-git", "Set up git").on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.set_up_git(&set_up, cx);
-                                    with_new_session_form(this, |f| f.existing = None);
-                                    cx.notify();
-                                }))),
-                        ),
-                    )
-                })
-        })
-        .child(section("Who drives it").child(div().flex().gap_2().children(agents)))
-        .when(!form.review_mode && !form.new_worktree && !form.from_pr && form.agent.uses_accounts(), |d| d.child(render_resume_list(ws, form, cx)))
-        .when(form.agent.uses_accounts() && server.is_some(), |d| {
-            let agent = form.agent;
-            let state = server.expect("checked");
-            let chips: Vec<AnyElement> = state
-                .accounts
-                .iter()
-                .filter(|a| a.agent == agent)
-                .map(|account| {
-                    let id = account.id.clone();
-                    let signed = state.signed_in.get(&account.id).copied().unwrap_or(false);
-                    ui::chip(
-                        SharedString::from(format!("ns-server-account-{}", account.id)),
-                        form.account_id.as_deref() == Some(account.id.as_str()),
-                        if signed { account.display() } else { format!("{} (not signed in)", account.display()) },
-                    )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        let id = id.clone();
-                        with_new_session_form(this, |f| f.account_id = Some(id));
-                        cx.notify();
-                    }))
-                    .into_any_element()
-                })
-                .collect();
-            d.child(section(format!("{} account on {}", agent.name(), ws.server.name())).child(div().flex().flex_wrap().gap_1p5().children(chips)))
-        })
-        .when(form.agent.uses_accounts() && server.is_none(), |d| {
-            let agent = form.agent;
-            d.child(section(format!("{} account", agent.name())).child(account_dropdown(
-                ws,
-                agent,
-                form.account_id.as_ref(),
-                None,
-                |this, id| with_new_session_form(this, |f| f.account_id = Some(id)),
-                cx,
-            )))
-        })
-        .when(!form.review_mode, |d| {
-            d.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1p5()
-                    .child(dialog_frame::label("Session name (optional)"))
-                    .child(form.name.clone()),
-            )
-        })
-        .child(
-            // In one line: where it runs, who it pushes as and what comes with it.
-            div()
-                .px_3()
-                .py_2p5()
-                .rounded_full()
-                .bg(theme::hover())
-                .text_size(theme::sz(13.))
-                .text_color(theme::text_soft())
-                .child(new_session_note(ws, form, &project_list)),
-        )
-        .child(command_preview(preview))
-        .into_any_element()
-}
-
-/// The server's project for a project here, with the server's default account for Claude: the
-/// one at the same place under home, else the same name and folder (as the moves find it).
-pub fn server_counterpart(ws: &Workspace, project_id: &str) -> Option<(String, Option<String>)> {
-    let server = ws.server.state.as_ref()?;
-    let here = ws.state.project(project_id)?;
-    let server_home = ws.server.client.as_ref()?.hello.home.clone();
-    let root = glasscode_core::sync::map_path(&here.root, &glasscode_core::paths::home(), &server_home, &here.name, None);
-    let found = server.projects.iter().find(|p| p.root == root).or_else(|| server.projects.iter().find(|p| p.name == here.name && p.root.file_name() == here.root.file_name()))?;
-    Some((found.id.clone(), server.defaults.claude.clone()))
-}
-
-/// Aim the new-session form at the server: its project, its default account, Claude, and a new
-/// or chosen worktree there (a worktree picked on this Mac is not on the server).
-pub fn aim_at_server(form: &mut NewSessionForm, project: String, account: Option<String>) {
-    form.on_server = true;
-    form.agent = AgentKind::Claude;
-    form.account_id = account;
-    form.project_id = project;
-    form.existing = None;
-    form.choose_worktree = true;
-}
-
-/// "Runs on this Mac and stays in sync on devbox · GitHub: your-account · …"
-fn new_session_note(ws: &Workspace, form: &NewSessionForm, projects: &[glasscode_core::model::Project]) -> String {
-    let project = projects.iter().find(|p| p.id == form.project_id);
-    let mut parts = Vec::new();
-    parts.push(match (form.on_server, ws.server.config.is_some()) {
-        (true, _) => format!("Runs on {}, and keeps running while {} sleeps", ws.server.name(), crate::platform::this_computer()),
-        // The person last chose the server, but it is not connected: this Mac, and it says so.
-        (false, true) if ws.state.prefs.new_on_server && !ws.server.connected() => {
-            format!("Runs on {}: {} is not connected (new sessions start there again once it is)", crate::platform::this_computer(), ws.server.name())
-        }
-        (false, true) => format!("Runs on {} and stays in sync on {}", crate::platform::this_computer(), ws.server.name()),
-        (false, false) => format!("Runs on {}", crate::platform::this_computer()),
-    });
-    if let Some(login) = ws.github_account_for(&form.project_id) {
-        let whose = match project {
-            Some(p) if p.github_account.is_some() => format!("{}'s account", p.name),
-            _ => "the default".to_string(),
-        };
-        parts.push(format!("GitHub: {login} ({whose})"));
-    }
-    if form.agent != AgentKind::Shell && !form.on_server {
-        parts.push("the browser tools come with it".to_string());
-    }
-    parts.join(" · ")
-}
-
-fn ago(time: std::time::SystemTime) -> String {
-    let minutes = time.elapsed().map(|d| d.as_secs() / 60).unwrap_or(0);
-    match minutes {
-        0..=1 => "just now".into(),
-        2..=59 => format!("{minutes} min ago"),
-        60..=119 => "1 hour ago".into(),
-        120..=1439 => format!("{} hours ago", minutes / 60),
-        1440..=2879 => "yesterday".into(),
-        _ => format!("{} days ago", minutes / 1440),
-    }
-}
-
-/// Start fresh, or pick an earlier conversation of this worktree to resume.
-fn render_resume_list(ws: &Workspace, form: &NewSessionForm, cx: &mut Context<Workspace>) -> AnyElement {
-    let agent = form.agent;
-    let radio = |selected: bool| {
-        div()
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .mt(theme::sz(2.))
-            .size(theme::sz(14.))
-            .rounded_full()
-            .border_1()
-            .border_color(if selected { theme::accent() } else { theme::faint() })
-            .when(selected, |d| d.child(div().size(theme::sz(6.)).rounded_full().bg(theme::accent())))
-    };
-    let row = |id: SharedString, selected: bool| {
-        div()
-            .id(id)
-            .flex()
-            .items_start()
-            .gap_2p5()
-            .px_2p5()
-            .py_2()
-            .rounded_md()
-            .border_1()
-            .border_color(if selected { theme::accent() } else { theme::border() })
-            .bg(if selected { theme::hover() } else { theme::raised() })
-            .cursor_pointer()
-            .hover(|s| s.border_color(theme::faint()))
-            .child(radio(selected))
-    };
-    let mut rows: Vec<AnyElement> = vec![
-        row("resume-new".into(), form.resume.is_none())
-            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                with_new_session_form(this, |f| f.resume = None);
-                cx.notify();
-            }))
-            .child(div().text_color(theme::text_strong()).child("Start a new conversation"))
-            .into_any_element(),
-    ];
-    match &form.history {
-        None => rows.push(
-            div().px_1().text_size(theme::sz(12.)).text_color(theme::faint()).child(format!("Looking for earlier {} conversations in this worktree…", agent.name())).into_any_element(),
-        ),
-        Some(list) if list.is_empty() => rows.push(
-            div().px_1().text_size(theme::sz(12.)).text_color(theme::faint()).child(format!("No earlier {} conversations in this worktree.", agent.name())).into_any_element(),
-        ),
-        Some(list) => {
-            let shown = if form.history_all { list.len() } else { list.len().min(5) };
-            for (index, conversation) in list.iter().take(shown).enumerate() {
-                let selected = form.resume.as_ref().is_some_and(|r| r.id == conversation.id);
-                let (open_in, account) = if form.on_server {
-                    let state = ws.server.state.as_ref();
-                    (
-                        state.and_then(|s| s.sessions.iter().find(|r| r.session.agent_session_id.as_deref() == Some(conversation.id.as_str()))).map(|r| format!("server:{}", r.session.id)),
-                        state.and_then(|s| s.accounts.iter().find(|a| a.id == conversation.account_id)).map(|a| a.label.clone()).unwrap_or_else(|| conversation.account_id.clone()),
-                    )
-                } else {
-                    (
-                        ws.state.sessions.iter().find(|s| s.agent_session_id.as_deref() == Some(conversation.id.as_str())).map(|s| s.id.clone()),
-                        ws.state.account(&conversation.account_id).map(|a| a.label.clone()).unwrap_or_else(|| conversation.account_id.clone()),
-                    )
-                };
-                let picked = conversation.clone();
-                let is_open = open_in.is_some();
-                let mut meta = vec![ago(conversation.updated), account];
-                if is_open {
-                    meta.push("open in a tab".into());
-                }
-                rows.push(
-                    row(SharedString::from(format!("resume-{index}")), selected)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if let Some(session) = &open_in {
-                                // Two terminals on one conversation would write over each other.
-                                this.modal = None;
-                                match session.strip_prefix("server:") {
-                                    Some(id) => this.open_server_session(id, window, cx),
-                                    None => this.open_session(session, window, cx),
-                                }
-                                return;
-                            }
-                            let picked = picked.clone();
-                            with_new_session_form(this, |f| {
-                                f.account_id = Some(picked.account_id.clone());
-                                f.resume = Some(picked);
-                            });
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(theme::text_strong()).child(conversation.title.clone()))
-                                .when_some(conversation.last_prompt.clone(), |d, last| {
-                                    d.child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.)).text_color(theme::muted()).child(format!("Last: {last}")))
-                                }),
-                        )
-                        .child(div().flex_none().text_size(theme::sz(11.5)).text_color(if is_open { theme::codex() } else { theme::faint() }).child(meta.join(" · ")))
-                        .into_any_element(),
-                );
-            }
-            if list.len() > shown {
-                rows.push(
-                    div()
-                        .id("resume-more")
-                        .px_1()
-                        .text_size(theme::sz(12.))
-                        .text_color(theme::link())
-                        .cursor_pointer()
-                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            with_new_session_form(this, |f| f.history_all = true);
-                            cx.notify();
-                        }))
-                        .child(format!("Show {} more", list.len() - shown))
-                        .into_any_element(),
-                );
-            }
-        }
-    }
-    section("Conversation").child(div().flex().flex_col().gap_1p5().children(rows)).into_any_element()
-}
-
-/// What a shell session starts here, as the preview shows it: `zsh -l`, `powershell -NoLogo`.
-fn shell_line() -> String {
-    // Kept: on Windows the shell is found on PATH, which is too slow for each frame.
-    static LINE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
-        let shell = glasscode_core::sys::default_shell();
-        let program = std::path::Path::new(&shell.program);
-        let name = if program.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) { program.file_stem() } else { program.file_name() };
-        let name = name.map_or_else(|| shell.program.clone(), |n| n.to_string_lossy().into_owned());
-        std::iter::once(name).chain(shell.session_args).collect::<Vec<_>>().join(" ")
-    });
-    LINE.clone()
-}
-
-fn command_preview(lines: Vec<String>) -> AnyElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_0p5()
-        .p_3()
-        .rounded_md()
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::bg())
-        .child(dialog_frame::label("Glasscode will run"))
-        .children(lines.into_iter().map(|line| {
-            div()
-                .font_family(theme::MONO_FONT)
-                .text_size(theme::sz(11.5))
-                .text_color(theme::text_soft())
-                .child(format!("$ {line}"))
-        }))
-        .into_any_element()
-}
-
-fn new_session_action(form: &NewSessionForm) -> MainAction {
-    let pull_request = form.review_mode || form.from_pr;
-    if form.busy {
-        return MainAction::new(if pull_request { "Fetching the pull request…" } else { "Creating the worktree…" }).when(false);
-    }
-    let agent = form.agent.name();
-    let label = match (&form.pr_picked, pull_request) {
-        (None, true) => return MainAction::new("Pick a pull request").when(false),
-        (Some(pr), true) if form.review_mode => format!("Start review of #{}", pr.number),
-        (Some(pr), true) => format!("Start {agent} on #{}", pr.number),
-        _ if form.agent == AgentKind::Shell => "Open terminal".to_string(),
-        _ if form.resume.is_some() && !form.new_worktree => format!("Resume {agent} conversation"),
-        _ if form.on_server => format!("Start {agent} on the server"),
-        _ => format!("Start {agent} session"),
-    };
-    MainAction::new(label)
 }
 
 fn render_handoff(ws: &Workspace, form: &HandoffForm, cx: &mut Context<Workspace>) -> AnyElement {
@@ -2189,223 +1352,6 @@ pub(crate) fn cli_rows(ws: &Workspace, cx: &mut Context<Workspace>) -> Vec<gpui:
 // ----- workspace operations driven by dialogs ----------------------------------------
 
 impl Workspace {
-    /// Look up earlier conversations for the dialog's worktree and agent (when they changed).
-    pub fn load_resume_list(&mut self, cx: &mut Context<Self>) {
-        let Some(Modal::NewSession(form)) = self.modal.as_ref() else { return };
-        let on_server = form.on_server;
-        let root = if on_server {
-            self.server.state.as_ref().and_then(|s| s.projects.iter().find(|p| p.id == form.project_id)).map(|p| p.root.clone())
-        } else {
-            self.state.project(&form.project_id).map(|p| p.root.clone())
-        };
-        let folder = if form.new_worktree { None } else { form.existing.clone().or(root) };
-        let key = folder.filter(|_| form.agent.uses_accounts()).map(|f| (form.agent, f));
-        if key == form.history_key {
-            return;
-        }
-        let accounts = self.state.accounts.clone();
-        with_new_session_form(self, |f| {
-            f.history_key = key.clone();
-            f.history = None;
-            f.history_all = false;
-            f.resume = None;
-        });
-        let Some((agent, folder)) = key else { return };
-        let wanted = Some((agent, folder.clone()));
-        let client = if on_server { self.server.client.clone() } else { None };
-        let task = cx.background_spawn(async move {
-            match client {
-                // The server's own conversations, read by glasscoded there.
-                Some(client) => client
-                    .call::<Vec<PastConversation>>("history.list", serde_json::json!({ "agent": agent, "folder": folder }))
-                    .unwrap_or_default(),
-                None => history::conversations(agent, &accounts, &folder),
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let list = task.await;
-            let _ = this.update(cx, |this, cx| {
-                with_new_session_form(this, |f| {
-                    if f.history_key == wanted {
-                        f.history = Some(list);
-                    }
-                });
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub fn create_session_from_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Modal::NewSession(form)) = self.modal.as_mut() else { return };
-        if form.busy {
-            return;
-        }
-        let from_pr = form.from_pr;
-        let picked = form.pr_picked.clone();
-        if from_pr && picked.is_none() {
-            form.error = Some("Pick the pull request first.".into());
-            cx.notify();
-            return;
-        }
-        let Some(Modal::NewSession(form)) = self.modal.as_mut() else { return };
-        if form.on_server {
-            let name = form.name.read(cx).text();
-            let new_worktree = form.new_worktree && !from_pr;
-            let resume = if new_worktree || from_pr { None } else { form.resume.clone() };
-            let branch = form.branch.read(cx).text().trim().replace(' ', "-");
-            let repo = self.server.state.as_ref().and_then(|s| s.repos.get(&form.project_id).cloned());
-            let _ = &repo;
-            let mut create = glasscode_core::remote::CreateSession {
-                project_id: form.project_id.clone(),
-                worktree: if new_worktree || from_pr { None } else { form.existing.clone() },
-                new_branch: new_worktree.then_some(branch),
-                agent: form.agent,
-                account_id: form.agent.uses_accounts().then(|| form.account_id.clone()).flatten(),
-                title: Some(name.trim().to_string()).filter(|n| !n.is_empty()).or_else(|| resume.as_ref().map(|c| c.title.chars().take(48).collect())),
-                resume: resume.map(|c| c.id),
-                initial_prompt: None,
-                start: new_worktree.then_some(glasscode_core::remote::StartFrom::Main),
-                review: None,
-                review_files: Default::default(),
-                model: None,
-                mode: None,
-                held: None,
-            };
-            form.busy = true;
-            form.error = None;
-            if let (true, Some(pr)) = (from_pr, picked) {
-                create.title = create.title.or_else(|| Some(pr.title.chars().take(60).collect()));
-                create.start = Some(glasscode_core::remote::StartFrom::PullRequest { number: pr.number, head: pr.head.clone(), same_repo: pr.same_repo });
-            }
-            self.create_server_session(create, window, cx);
-            cx.notify();
-            return;
-        }
-        let Some(project) = self.state.project(&form.project_id).cloned() else { return };
-        let agent = form.agent;
-        let account_id = if agent.uses_accounts() { form.account_id.clone() } else { None };
-        if agent.uses_accounts() && account_id.is_none() {
-            form.error = Some(format!("Add a {} account first (Accounts → Add).", agent.name()));
-            cx.notify();
-            return;
-        }
-        let name = form.name.read(cx).text();
-        let plain = !project.root.join(".git").exists();
-        let new_worktree = form.new_worktree && !from_pr && !plain;
-        let resume = if new_worktree || from_pr { None } else { form.resume.clone() };
-
-        let branch = form.branch.read(cx).text().trim().replace(' ', "-");
-        let existing = form.existing.clone().unwrap_or(project.root.clone());
-        form.busy = true;
-        form.error = None;
-        cx.notify();
-
-        let root = project.root.clone();
-        let project_name = project.name.clone();
-        let env = self.env.clone();
-        // Resuming on another account: copy the conversation over first, as a switch does.
-        let copy = resume.as_ref().filter(|c| Some(&c.account_id) != account_id.as_ref()).and_then(|c| {
-            let from = self.state.account(&c.account_id).cloned()?;
-            let to = self.state.account(account_id.as_deref()?).cloned()?;
-            Some((from, to, c.id.clone()))
-        });
-        let fetch = !self.state.prefs.fresh_main_off;
-        let task = cx.background_spawn(async move {
-            if let Some((from, to, id)) = &copy {
-                agents::copy_conversation(agent, from, to, id)
-                    .map_err(|e| anyhow::anyhow!("could not copy the conversation to {}: {e}", to.label))?;
-            }
-            let no_review: Option<glasscode_core::model::ReviewRef> = None;
-            match (from_pr, picked) {
-                (true, Some(pr)) => {
-                    let checkout = git::checkout_pr_branch(&root, &project_name, pr.number, &pr.head, pr.same_repo)?;
-                    // Its author's association decides whether the session is quarantined (D27).
-                    let association = repo_of_pr_url(&pr.url).and_then(|repo| glasscode_core::github_api::pr_association(&repo, pr.number, &env));
-                    Ok::<_, anyhow::Error>((checkout.path, checkout.branch, Some(checkout.note), no_review, Some((pr, association))))
-                }
-                _ if new_worktree => {
-                    let fresh = git::start_base(&root, fetch);
-                    let note = (fetch && !fresh.fetched).then(|| format!("Could not fetch origin (offline?); the branch starts from {} as it is on {}.", fresh.base, crate::platform::this_computer()));
-                    let path = git::add_worktree(&root, &project_name, &branch, &fresh.base)?;
-                    Ok((path, branch, note, no_review, None))
-                }
-                _ => {
-                    let branch = if git::repo_root(&existing).is_ok() { git::current_branch(&existing) } else { String::new() };
-                    Ok((existing, branch, None, no_review, None))
-                }
-            }
-        });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            let _ = this.update_in(cx, |this, window, cx| match result {
-                Ok((worktree, branch, note, review, pr)) => {
-                    let (pr, association) = match pr {
-                        Some((pr, association)) => (Some(pr), association),
-                        None => (None, None),
-                    };
-                    let title = match (name.trim(), &resume, &review, &pr) {
-                        (_, _, Some(_), Some(pr)) => review_title(pr),
-                        ("", _, None, Some(pr)) => pr.title.chars().take(60).collect(),
-                        ("", Some(c), _, _) => c.title.chars().take(48).collect::<String>(),
-                        ("", None, _, _) if branch.is_empty() => format!("{} · {}", agent.name(), worktree.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()),
-                        ("", None, _, _) => format!("{} · {}", agent.name(), branch),
-                        (name, _, _, _) => name.to_string(),
-                    };
-                    let session = Session {
-                        id: if name.trim().is_empty() { new_id() } else { this.claim_custom_title(new_id()) },
-                        project_id: project.id.clone(),
-                        worktree,
-                        branch,
-                        title,
-                        agent,
-                        account_id: account_id.clone(),
-                        agent_session_id: resume.as_ref().map(|c| c.id.clone()).or_else(|| Workspace::new_session_id_for(agent)),
-                        transcript_path: None,
-                        lineage: vec![this.state.lineage_tag(agent, account_id.as_deref())],
-                        initial_prompt: None,
-                        team_task: None,
-                        model: None,
-                        mode: None,
-                        review: review.clone(),
-                        film: None,
-                        created_at: now(),
-                    };
-                    // Started to carry on with a pull request: its work is that pull request's (M32).
-                    if let (None, Some(pr)) = (&review, &pr)
-                        && let Some(repo) = repo_of_pr_url(&pr.url)
-                    {
-                        this.state.pr_of.insert(session.id.clone(), glasscode_core::model::pr_ref(&repo, pr.number));
-                    }
-                    this.modal = None;
-                    // A stranger's pull request is worked on quarantined (D27): before it starts.
-                    if let Some(pr) = &pr {
-                        this.control_quarantine_for(&session.id, &pr.author, association.as_deref());
-                    }
-                    this.add_and_open_session(session, window, cx);
-                    this.refresh_worktrees(cx);
-                    if let Some(note) = note {
-                        this.show_toast(note, cx);
-                    }
-                }
-                Err(err) => {
-                    with_new_session_form(this, |f| {
-                        f.busy = false;
-                        f.error = Some(if f.review_mode || f.from_pr {
-                            format!("Could not check out the pull request: {err}")
-                        } else if f.new_worktree {
-                            format!("Could not create the worktree: {err}")
-                        } else {
-                            format!("Could not start the session: {err}")
-                        });
-                    });
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
     pub fn perform_handoff(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(Modal::Handoff(form)) = self.modal.as_ref() else { return };
         let Some(session) = self.state.session(&form.session_id).cloned() else { return };
@@ -2975,17 +1921,6 @@ mod tests {
 
     /// Its author's text is what the session reads first: who that is decides its profile, and an
     /// agent that started before its session was marked would keep the person's.
-    #[test]
-    fn a_session_from_a_pull_request_is_quarantined_before_its_agent_starts() {
-        let source = include_str!("dialogs.rs");
-        let start = source.split("pub fn create_session_from_form(").nth(1).unwrap().split("\n    }\n").next().unwrap();
-        let at = |call: &str| start.find(call).unwrap_or_else(|| panic!("the start calls {call}"));
-        assert!(at("github_api::pr_association(") < at("cx.spawn_in("), "GitHub is asked off the UI thread");
-        assert!(at("control_quarantine_for(") < at("add_and_open_session("));
-        assert_eq!(start.matches("add_and_open_session(").count(), 1, "no way around it");
-        assert!(!start.contains("ensure_terminal(") && !start.contains("open_session(&"));
-    }
-
     #[test]
     fn esc_leaves_a_dialog_that_works() {
         assert!(removing(true, true, true).busy());

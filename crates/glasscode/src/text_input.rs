@@ -58,6 +58,7 @@ pub struct TextInput {
     placeholder: SharedString,
     mono: bool,
     bare: bool,
+    slim: bool,
     /// A secret: dots are drawn instead of the text, and it cannot be copied out.
     masked: bool,
     selected_range: Range<usize>,
@@ -92,6 +93,7 @@ impl TextInput {
             placeholder: placeholder.into(),
             mono: false,
             bare: false,
+            slim: false,
             masked: false,
             selected_range: 0..0,
             selection_reversed: false,
@@ -108,6 +110,13 @@ impl TextInput {
     /// No box of its own (it sits in one drawn around it), and a larger text.
     pub fn bare(mut self) -> Self {
         self.bare = true;
+        self
+    }
+
+    /// No box of its own, and the text of a field: for one that has an icon in its box, or that is
+    /// the search of a list.
+    pub fn slim(mut self) -> Self {
+        self.slim = true;
         self
     }
 
@@ -737,7 +746,7 @@ impl Render for TextInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
-            .when(!self.bare, |d| {
+            .when(!self.bare && !self.slim, |d| {
                 d.h(theme::sz(36.))
                     .px_3()
                     .rounded(theme::sz(8.))
@@ -748,6 +757,7 @@ impl Render for TextInput {
                     .line_height(theme::sz(20.))
             })
             .when(self.bare, |d| d.h(theme::sz(40.)).text_size(theme::sz(14.5)).line_height(theme::sz(22.)))
+            .when(self.slim, |d| d.h(theme::sz(28.)).text_size(theme::sz(13.)).line_height(theme::sz(20.)))
             .overflow_hidden()
             .child(TextElement { input: cx.entity() })
     }

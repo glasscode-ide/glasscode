@@ -17,6 +17,7 @@ use glasscode_core::{store, versions};
 
 use crate::dialogs::Modal;
 use crate::terminal::{SpawnSpec, TerminalEvent, TerminalView};
+use crate::new_session::{Do, From, NewSessionForm};
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 
@@ -41,7 +42,8 @@ actions!(
         OpenSettings,
         ToggleManagerChat,
         ChatMenuUp,
-        ChatMenuDown
+        ChatMenuDown,
+        DialogGo
     ]
 );
 
@@ -58,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
     crate::keymap::bind(cx, None);
     crate::keymap::bind(cx, Some("Palette"));
     crate::keymap::bind(cx, Some("ChatMenu"));
+    crate::keymap::bind(cx, Some("Dialog"));
 }
 
 /// Which sidebar edge is being dragged.
@@ -170,6 +173,8 @@ pub struct Workspace {
     pub menu_open: bool,
     /// The press that closed a menu from outside it (`menus`).
     pub(crate) menu_shut: Option<crate::menus::ShutBy>,
+    /// A New session dialog that the Server dialog was opened from: it comes back when that closes.
+    pub(crate) new_session_waits: Option<crate::new_session::NewSessionForm>,
     /// What the open dialog keeps from frame to frame, and what the question about unsaved files
     /// does, which can lie over a dialog.
     pub(crate) dialog: crate::dialog_frame::Keeps,
@@ -364,6 +369,7 @@ impl Workspace {
             row_menu: None,
             menu_open: false,
             menu_shut: None,
+            new_session_waits: None,
             dialog: crate::dialog_frame::Keeps::new(cx),
             unsaved_dialog: crate::dialog_frame::Keeps::new(cx),
             toast: None,
@@ -748,7 +754,7 @@ impl Workspace {
                                             mode: None,
                                             held: None,
                                         };
-                                        this.create_server_session(create, window, cx);
+                                        this.create_server_session(create, None, window, cx);
                                     }
                                 }
                             }
@@ -758,48 +764,16 @@ impl Workspace {
                 .detach();
             }
             Some(other) if other.starts_with("build-pr:") => {
-                // "build-pr:<words>": New session → Build → A pull request, searching for <words>.
+                // "build-pr:<words>": New session, from a pull request, searching for <words>.
                 let words = other.trim_start_matches("build-pr:").to_string();
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     let _ = this.update_in(cx, |this, window, cx| {
                         this.open_new_session(None, None, window, cx);
-                        if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                            form.from_pr = true;
-                            form.pr_query.update(cx, |q, cx| q.set_text(words.clone(), cx));
+                        this.new_session_do(Do::Tab(From::PullRequest), None, window, cx);
+                        if let Some(query) = this.new_session().map(|form| form.pr_query.clone()) {
+                            query.update(cx, |q, cx| q.set_text(words.clone(), cx));
                         }
-                        this.pr_search_now(cx);
-                    });
-                })
-                .detach();
-            }
-            Some(other) if other.starts_with("review-new") => {
-                // "review-new[-server][:<number>]": the New session dialog in Review mode; with a
-                // number it also picks that PR and starts the review.
-                let on_server = other.starts_with("review-new-server");
-                let number: Option<u64> = other.split(':').nth(1).and_then(|n| n.parse().ok());
-                cx.spawn_in(window, async move |this, cx| {
-                    cx.background_executor().timer(Duration::from_secs(if on_server { 4 } else { 1 })).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        if on_server {
-                            this.open_new_server_session(None, None, window, cx);
-                        } else {
-                            this.open_new_session(None, None, window, cx);
-                        }
-                        if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                            form.review_mode = true;
-                        }
-                        this.pr_search_now(cx);
-                    });
-                    let Some(number) = number else { return };
-                    cx.background_executor().timer(Duration::from_secs(3)).await;
-                    let _ = this.update_in(cx, |this, window, cx| {
-                        let hit = match this.modal.as_ref() {
-                            Some(Modal::NewSession(form)) => form.pr_hits.as_ref().and_then(|h| h.iter().find(|p| p.number == number).cloned()),
-                            _ => None,
-                        };
-                        this.pick_pr(hit, cx);
-                        this.create_session_from_form(window, cx);
                     });
                 })
                 .detach();
@@ -813,25 +787,15 @@ impl Workspace {
                         let Some(session) = this.state.sessions.iter().find(|s| s.worktree.to_string_lossy().ends_with(&parts[0])).cloned() else { return };
                         this.open_new_session(Some(session.project_id.clone()), Some(session.worktree.clone()), window, cx);
                         if parts.get(1).map(String::as_str) == Some("codex") {
-                            let account = this.state.default_account(AgentKind::Codex).map(|a| a.id.clone());
-                            if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                                form.agent = AgentKind::Codex;
-                                form.account_id = account;
-                            }
-                            this.load_resume_list(cx);
+                            this.new_session_do(Do::Agent(AgentKind::Codex), None, window, cx);
                         }
                     });
                     cx.background_executor().timer(Duration::from_secs(2)).await;
-                    let _ = this.update(cx, |this, cx| {
-                        if parts.get(2).map(String::as_str) == Some("pick") {
-                            if let Some(Modal::NewSession(form)) = this.modal.as_mut() {
-                                if let Some(first) = form.history.as_ref().and_then(|h| h.first()).cloned() {
-                                    form.account_id = Some(first.account_id.clone());
-                                    form.resume = Some(first);
-                                }
-                            }
+                    let _ = this.update_in(cx, |this, window, cx| {
+                        let first = this.new_session().and_then(|form| form.history.as_ref()?.first().cloned()).filter(|_| parts.get(2).map(String::as_str) == Some("pick"));
+                        if first.is_some() {
+                            this.new_session_do(Do::Conversation(first), None, window, cx);
                         }
-                        cx.notify();
                     });
                 })
                 .detach();
@@ -903,7 +867,8 @@ impl Workspace {
         // (GLASSCODE_DEBUG_TYPE, `session send`) never counts as the person's. A line
         // `chat:<text>` is typed in the Manager page's chat box instead (a "yes" there approves
         // the one card that waits; an answer in the "Moving in" topic answers its question), and a
-        // line `op:<name> <json>` runs that op as the person's click on its button does.
+        // line `op:<name> <json>` runs that op as the person's click on its button does; `key:<keys>`
+        // presses those keys in the window.
         // Debug builds only: in a release build none of it is compiled.
         #[cfg(debug_assertions)]
         if let Some(file) = std::env::var_os("GLASSCODE_DEBUG_KEYS").map(PathBuf::from) {
@@ -928,6 +893,22 @@ impl Workspace {
                                     let _ = this.update(cx, |this, cx| this.with_main_window(cx, move |ws, window, cx| ws.run_op_named(&name, args, window, cx)));
                                 }
                                 Err(err) => log::warn!("GLASSCODE_DEBUG_KEYS: the arguments of {name} are no JSON: {err}"),
+                            }
+                            continue;
+                        }
+                        // `key:<keys>` (`key:ctrl-enter`): those keys, as the window gets them.
+                        if let Some(keys) = line.strip_prefix("key:") {
+                            match gpui::Keystroke::parse(keys) {
+                                Ok(keys) => {
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.with_main_window(cx, move |_, window, cx| {
+                                            window.defer(cx, move |window, cx| {
+                                                window.dispatch_keystroke(keys, cx);
+                                            })
+                                        })
+                                    });
+                                }
+                                Err(err) => log::warn!("GLASSCODE_DEBUG_KEYS: {keys} are no keys: {err}"),
                             }
                             continue;
                         }
@@ -1573,24 +1554,37 @@ impl Workspace {
         .detach();
     }
 
+    /// Add the folder `path`, and pick it in the New session dialog: in the one that is open, with
+    /// all that is in it, else in a new one.
     pub fn add_project(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         // A folder without git is fine too: its sessions work in the folder itself, until
         // "Set up git" (the project's ⋯ menu) gives them worktrees of their own.
-        let (root, plain) = match git::main_checkout(&path).or_else(|_| git::repo_root(&path)) {
-            Ok(root) => (root, false),
-            Err(_) if path.is_dir() => (path.canonicalize().unwrap_or(path.clone()), true),
-            Err(_) => {
-                self.show_toast(format!("{} is not a folder.", path.display()), cx);
-                return;
+        let folder = path.clone();
+        let task = cx.background_spawn(async move {
+            match git::main_checkout(&path).or_else(|_| git::repo_root(&path)) {
+                Ok(root) => Some((root, false)),
+                Err(_) if path.is_dir() => Some((path.canonicalize().unwrap_or(path), true)),
+                Err(_) => None,
             }
-        };
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let found = task.await;
+            let _ = this.update_in(cx, |this, window, cx| match found {
+                Some((root, plain)) => this.add_project_at(root, plain, window, cx),
+                None => this.show_toast(format!("{} is not a folder.", folder.display()), cx),
+            });
+        })
+        .detach();
+    }
+
+    fn add_project_at(&mut self, root: PathBuf, plain: bool, window: &mut Window, cx: &mut Context<Self>) {
         if plain {
             self.show_toast("Added without git: sessions work in the folder itself. Set up git from the project's ⋯ menu to give each session its own worktree.", cx);
         }
         if let Some(existing) = self.state.projects.iter().find(|p| p.root == root) {
             let id = existing.id.clone();
             self.show_toast(format!("{} is already in your projects", existing.name), cx);
-            self.open_new_session(Some(id), None, window, cx);
+            self.new_session_for(id, window, cx);
             return;
         }
         let name = root
@@ -1608,7 +1602,7 @@ impl Workspace {
         self.save();
         self.configure_github(cx);
         self.refresh_worktrees(cx);
-        self.open_new_session(Some(id), None, window, cx);
+        self.new_session_for(id, window, cx);
     }
 
     /// Ask before removing a project from Glasscode (the ⋯ menu's "Remove project").
@@ -2121,16 +2115,13 @@ impl Workspace {
     ) {
         let project_id = project_id
             .or_else(|| self.active_session().map(|s| s.project_id.clone()))
-            .or_else(|| self.state.projects.first().map(|p| p.id.clone()));
+            .or_else(|| self.state.visible_projects().next().map(|p| p.id.clone()));
         let Some(project_id) = project_id else {
             self.prompt_add_project(window, cx);
             return;
         };
-        let modal = Modal::new_session(self, project_id, worktree, window, cx);
-        self.open_modal(modal, cx);
-        self.load_resume_list(cx);
-        self.new_session_fetch_base(cx);
-        cx.notify();
+        let form = NewSessionForm::new(self, project_id, worktree, window, cx);
+        self.show_new_session(form, window, cx);
     }
 
     /// Settings › Agents and accounts (the Accounts button).
@@ -2151,7 +2142,12 @@ impl Workspace {
     }
 
     pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let waits = self.new_session_waits.take();
         self.leave_modal();
+        if let Some(form) = waits {
+            self.new_session_returns(form, window, cx);
+            return;
+        }
         self.keyboard_back(window, cx);
         cx.notify();
     }
@@ -2298,6 +2294,7 @@ impl Render for Workspace {
             // Esc ends the voice screen from anywhere in the window while it shows.
             .when(self.voice_shows(), |d| d.on_key_down(cx.listener(Self::voice_escape)))
             .on_action(cx.listener(Self::on_new_session))
+            .on_action(cx.listener(Self::on_dialog_go))
             .on_action(cx.listener(Self::on_close_session))
             .on_action(cx.listener(Self::on_next))
             .on_action(cx.listener(Self::on_previous))

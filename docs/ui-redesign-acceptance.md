@@ -150,7 +150,6 @@ home, as Settings would save it.
 | `new` | The New session dialog. |
 | `new-in:<end of a worktree path>:<agent>[:pick]` | The New session dialog for that worktree. |
 | `build-pr:<words>` | The New session dialog, searching pull requests for the words (it asks `gh`). |
-| `review-new` | The New session dialog in Review mode. |
 | `handoff` | The Handoff dialog. |
 | `browser` | The Browser dialog. |
 | `menu` | The account menu of the session header. |
@@ -189,7 +188,6 @@ programs or need a server.
 | `GLASSCODE_DEBUG_OPEN=handoff-go` | Hands the active session to the other agent. |
 | `GLASSCODE_DEBUG_OPEN=tickets-start:<ticket>`, `tickets-go:<ticket>` | Opens the start dialog of a ticket; `go` also starts the session. |
 | `GLASSCODE_DEBUG_OPEN=tickets-comment:<ticket>` | Posts a comment on the ticket in Linear. |
-| `GLASSCODE_DEBUG_OPEN=review-new:<number>` | Starts a review session of that pull request. |
 | `GLASSCODE_DEBUG_OPEN=wt-remove-go:<path end>`, `wt-cleanup-go` | Removes worktrees (the clean-up also deletes their branches). |
 | `GLASSCODE_DEBUG_OPEN=server`, `server-new`, `server-session`, `pair`, `switch-to-server`, `switch-to-laptop`, `bring-first`, `move-first` | Need a server; open its dialogs, start a session there, pair a phone, or move sessions. |
 | `GLASSCODE_DEBUG_DECIDE=<answer>` | Answers each approval by itself after 1.5 s. |
