@@ -49,19 +49,25 @@ pub struct Subject {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Length {
-    Quick,
+    /// As long as the explanation needs: the agent sets it once it has planned the lesson.
     #[default]
+    Auto,
+    Quick,
     Standard,
     Long,
     Walkthrough,
 }
 
+/// The most seconds one film has: the engine takes no storyboard with a higher `length`.
+pub const MOST: u32 = 300;
+
 impl Length {
-    pub const ALL: [Length; 4] = [Length::Quick, Length::Standard, Length::Long, Length::Walkthrough];
+    pub const ALL: [Length; 5] = [Length::Auto, Length::Quick, Length::Standard, Length::Long, Length::Walkthrough];
 
     /// Its word on the command line.
     pub fn key(self) -> &'static str {
         match self {
+            Length::Auto => "auto",
             Length::Quick => "quick",
             Length::Standard => "standard",
             Length::Long => "long",
@@ -72,6 +78,7 @@ impl Length {
     /// Its name on a button.
     pub fn label(self) -> &'static str {
         match self {
+            Length::Auto => "As long as it needs",
             Length::Quick => "Quick",
             Length::Standard => "Standard",
             Length::Long => "Long",
@@ -83,17 +90,24 @@ impl Length {
         Length::ALL.into_iter().find(|length| length.key().eq_ignore_ascii_case(word.trim()))
     }
 
-    /// What the storyboard's `length` says for it, in seconds.
-    pub fn seconds(self) -> u32 {
+    /// What the storyboard's `length` says for it, in seconds; None when the agent decides.
+    pub fn seconds(self) -> Option<u32> {
         match self {
-            Length::Quick => 30,
-            Length::Standard => 60,
-            Length::Long => 120,
-            Length::Walkthrough => 300,
+            Length::Auto => None,
+            Length::Quick => Some(30),
+            Length::Standard => Some(60),
+            Length::Long => Some(120),
+            Length::Walkthrough => Some(MOST),
         }
     }
 
-    /// The one that is nearest to a film of so many seconds.
+    /// Whether nobody set one. A file leaves it out then: an earlier Glasscode does not know the word,
+    /// and would take the whole file for a damaged one.
+    pub fn is_auto(&self) -> bool {
+        *self == Length::Auto
+    }
+
+    /// The set one that is nearest to a film of so many seconds.
     pub fn of(seconds: f64) -> Length {
         match seconds {
             s if s <= 45.0 => Length::Quick,
@@ -776,8 +790,10 @@ mod tests {
     #[test]
     fn a_length_is_a_word_and_a_number_of_seconds() {
         for length in Length::ALL {
-            assert_eq!((Length::parse(length.key()), Length::of(length.seconds().into())), (Some(length), length));
+            assert_eq!(Length::parse(length.key()), Some(length));
+            assert_eq!(length.seconds().map(|seconds| Length::of(seconds.into())), Some(length).filter(|length| !length.is_auto()));
         }
-        assert_eq!((Length::parse(" Long "), Length::parse("short")), (Some(Length::Long), None));
+        assert_eq!((Length::parse(" Long "), Length::parse("AUTO"), Length::parse("short")), (Some(Length::Long), Some(Length::Auto), None));
+        assert_eq!((Length::default(), Length::Auto.seconds()), (Length::Auto, None), "the explanation decides unless someone says otherwise");
     }
 }

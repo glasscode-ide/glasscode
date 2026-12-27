@@ -142,7 +142,7 @@ pub(crate) fn ask(ws: &Workspace, caller: &Caller, op: &Op) -> Result<Ask, Reply
             agent => agent,
         },
         length: match op.text("length") {
-            Some(word) => Length::parse(word).ok_or_else(|| usage(format!("--length is quick, standard, long or walkthrough (not {word}).")))?,
+            Some(word) => Length::parse(word).ok_or_else(|| usage(format!("--length is auto, quick, standard, long or walkthrough (not {word}).")))?,
             None => defaults.length,
         },
         tone: match op.text("tone") {

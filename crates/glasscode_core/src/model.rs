@@ -170,7 +170,7 @@ pub struct FilmRef {
     /// The session it is about, or was asked for from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "crate::video::films::Length::is_auto")]
     pub length: crate::video::films::Length,
     /// The voice asked for by name; None: the default of Settings when the film is rendered.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -818,9 +818,16 @@ mod pr_link_tests {
             let back: State = serde_json::from_str(&serde_json::to_string(&State { sessions: vec![session.clone()], ..State::default() }).unwrap()).unwrap();
             assert_eq!(back.sessions[0].film, session.film);
         }
+        // As long as it needs is left out: an earlier Glasscode could not read the state with that word.
+        if let Some(film) = &mut session.film {
+            film.length = Length::Auto;
+        }
+        let kept = serde_json::to_value(&session).unwrap();
+        assert!(kept["film"].get("length").is_none(), "{kept}");
+        assert_eq!(serde_json::from_value::<Session>(kept).unwrap().film, session.film);
         // One that was started before it could be asked for.
         let older: FilmRef = serde_json::from_value(serde_json::json!({ "folder": "a-video", "subject": { "kind": "topic", "reference": "t" }, "length": "quick" })).unwrap();
-        assert!(!older.storyboard_first && !older.storyboard_waived);
+        assert!(!older.storyboard_first && !older.storyboard_waived && older.length == Length::Quick);
     }
 
     /// A state from before has no such moments, and a damaged one does not keep it from loading.

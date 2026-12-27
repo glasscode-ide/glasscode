@@ -50,14 +50,14 @@ pub(super) const OPS: &[OpSpec] = &[
             option("pr", ArgKind::Pr, &["pr"], "the pull request it is about"),
             option("project", ArgKind::Project, &["project"], "a project's name (else the session's own, or the only one)"),
             option("agent", ArgKind::Word, &["agent"], "claude or codex (else the session's own)"),
-            option("length", ArgKind::Word, &["length"], "quick (30 s), standard (60 s), long (2 min) or walkthrough (up to 5 min)"),
+            option("length", ArgKind::Word, &["length"], "auto (as long as the explanation needs), quick (30 s), standard (60 s), long (2 min) or walkthrough (up to 5 min); else as the settings say"),
             option("tone", ArgKind::Word, &["tone"], "sarcastic, documentary, noir, hype, corporate, bedtime or plain"),
             VOICE,
             option("since", ArgKind::Text, &["since"], "only what happened after this: 2h, 3d, or last-seen (when the person last looked at the session)"),
             option("storyboard_first", ArgKind::Switch, &["storyboard-first"], "show the person the storyboard before the film is recorded (else as their settings say)"),
             OPEN,
         ],
-        examples: &["video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open]"],
+        examples: &["video make [\"<topic>\"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length auto|quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open]"],
         ..OpSpec { host: OpHost::Window, v2_only: true, ..START }
     },
     OpSpec {
@@ -101,7 +101,7 @@ pub(super) const OPS: &[OpSpec] = &[
             storyboard("video render <storyboard> [--draft] [--voice gemini|system|none]"),
             option("draft", ArgKind::Switch, &["draft"], "half the size, drawn faster"),
             VOICE,
-            option("chapter", ArgKind::Word, &["chapter"], "which chapter of how many this is, such as 2/3, when a walkthrough has several films"),
+            option("chapter", ArgKind::Word, &["chapter"], "which chapter of how many this is, such as 2/3, when one story has several films"),
         ],
         examples: &["video render <storyboard> [--draft] [--voice gemini|system|none] [--chapter <n/of>]"],
         ..VIDEO

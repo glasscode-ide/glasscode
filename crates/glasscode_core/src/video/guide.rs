@@ -69,7 +69,7 @@ mod tests {
         use crate::control::Reply;
         let Reply::Done { text, .. } = crate::video::answers::asked("shorter") else { panic!() };
         assert!(STEPS.contains("`Not rendered, the person asks: …`") && text.starts_with("Not rendered, the person asks: shorter"));
-        assert!(STEPS.contains(&format!("at most {} seconds", crate::video::films::Length::Walkthrough.seconds())));
+        assert!(STEPS.contains(&format!("at most {} seconds", crate::video::films::MOST)));
         assert!(STEPS.contains("two to four storyboards") && crate::video::films::CHAPTERS == 4);
         let part = STEPS.split("--chapter ").nth(1).unwrap().split('`').next().unwrap();
         assert_eq!(crate::video::films::Part::parse(part).unwrap().words(), "chapter 2 of 3");

@@ -413,7 +413,7 @@ fn about(ws: &Workspace, caller: &Caller, storyboard: &Path, chapter: Option<Par
         });
     }
     if chapter.is_some() {
-        return Err(usage("--chapter is for a session that was started to make a film: start one with `glasscode video make --length walkthrough`."));
+        return Err(usage("--chapter is for a session that was started to make a film: start one with `glasscode video make`."));
     }
     let session = caller.session.as_deref().and_then(|id| ws.state.session(id));
     Ok(About { project: project_of(&ws.world(caller), storyboard, session), session: session.map(|session| session.id.clone()), ..About::default() })

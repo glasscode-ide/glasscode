@@ -93,7 +93,7 @@ pub struct About {
     pub project: Option<String>,
     pub session: Option<String>,
     pub film_session: Option<String>,
-    /// None: read from the storyboard, or from how long the film came out.
+    /// None, or as long as it needs: read from the storyboard, or from how long the film came out.
     pub length: Option<Length>,
     pub chapter: Option<Chapter>,
 }
@@ -465,7 +465,8 @@ fn film(order: &Order, engine: &Engine, tts: &Tts, films: &Films, id: &str, work
         project: about.project.clone(),
         session: about.session.clone(),
         film_session: about.film_session.clone(),
-        length: about.length.unwrap_or_else(|| Length::of(words.length.unwrap_or(made.seconds))),
+        // One that was to be as long as it needs has a length now.
+        length: about.length.filter(|length| !length.is_auto()).unwrap_or_else(|| Length::of(words.length.unwrap_or(made.seconds))),
         seconds: made.seconds,
         bytes: made.bytes,
         voice: made.backend,

@@ -173,7 +173,7 @@ Server mode
   worktree owner <worktree>             who owns a worktree now: { owner, epoch, moving }; the probe for a move that may have happened
 
 Videos
-  video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open] start a session that makes a film about a session, a pull request or a topic
+  video make ["<topic>"] [--session <s>] [--pr <n>] [--project <p>] [--agent claude|codex] [--length auto|quick|standard|long|walkthrough] [--tone <t>] [--voice gemini|system|none] [--since <when>] [--storyboard-first] [--open] start a session that makes a film about a session, a pull request or a topic
   video check                           what a film needs on this computer, there or not: Node.js, the film engine, ffmpeg and the Gemini key
   video guide                           how to make a film, step by step: read it before you write a storyboard
   video lint <storyboard>               check a storyboard for errors
