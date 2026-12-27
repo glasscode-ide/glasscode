@@ -57,6 +57,23 @@ fn starts_from_the_latest_main_and_checks_out_pull_requests() {
     // Not tracking origin/main, so its own `git push -u` decides where it goes.
     assert!(Command::new("git").arg("-C").arg(&path).args(["rev-parse", "--abbrev-ref", "@{upstream}"]).output().unwrap().stderr.len() > 0);
 
+    // A teammate's branch that is only on origin opens as it is now, and follows it.
+    sh(&author, &["checkout", "-q", "-b", "feat/theirs"]);
+    commit(&author, "c.txt", "one\n", "theirs");
+    sh(&author, &["push", "-q", "origin", "feat/theirs"]);
+    sh(&repo, &["fetch", "-q", "origin"]);
+    let theirs = commit(&author, "c.txt", "one\ntwo\n", "theirs, later");
+    sh(&author, &["push", "-q", "origin", "feat/theirs"]);
+    let listed = git::branches(&repo).unwrap().into_iter().find(|b| b.name == "feat/theirs").unwrap();
+    assert!(listed.remote && !listed.local && listed.worktree.is_none());
+    let path = git::open_branch(&repo, "repo", "feat/theirs").unwrap();
+    assert_eq!(sh(&path, &["rev-parse", "HEAD"]), theirs);
+    assert_eq!(sh(&path, &["rev-parse", "--abbrev-ref", "@{upstream}"]), "origin/feat/theirs");
+    let listed = git::branches(&repo).unwrap().into_iter().find(|b| b.name == "feat/theirs").unwrap();
+    assert!(listed.remote && listed.local && listed.worktree.is_some());
+    assert!(git::open_branch(&repo, "repo", "feat/nobody").is_err());
+    sh(&author, &["checkout", "-q", "main"]);
+
     // A pull request: branch fix/x, published as refs/pull/7/head like GitHub does.
     sh(&author, &["checkout", "-q", "-b", "fix/x"]);
     let head1 = commit(&author, "b.txt", "fix\n", "fix");
