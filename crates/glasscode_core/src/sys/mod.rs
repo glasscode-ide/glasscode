@@ -1251,6 +1251,19 @@ mod tests {
         let real = dir.path().canonicalize().unwrap();
         assert!(same_path(dir.path(), &real) && same_path(&real, dir.path()));
         assert!(!same_path(dir.path(), &dir.path().join("other")));
+        // Two links to one folder name it both; links to two folders do not.
+        #[cfg(unix)]
+        {
+            let (one, two, away) = (dir.path().join("one"), dir.path().join("two"), dir.path().join("away"));
+            for folder in ["shop", "elsewhere"] {
+                std::fs::create_dir(dir.path().join(folder)).unwrap();
+            }
+            for (link, target) in [(&one, "shop"), (&two, "shop"), (&away, "elsewhere")] {
+                std::os::unix::fs::symlink(dir.path().join(target), link).unwrap();
+            }
+            assert!(same_path(&one, &two) && same_path(&two, &one));
+            assert!(!same_path(&one, &away));
+        }
     }
 
     #[cfg(windows)]

@@ -19,7 +19,7 @@ use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::tty;
-use alacritty_terminal::vte::ansi::CursorShape;
+use alacritty_terminal::vte::ansi::{Color, CursorShape, NamedColor};
 use gpui::{
     App, AppContext, BorderStyle, Bounds, ClipboardItem, Context, ElementInputHandler,
     EntityInputHandler, EventEmitter, FocusHandle, Focusable, Font, FontWeight, Hsla,
@@ -409,41 +409,15 @@ impl TerminalView {
 
     /// Visible text plus scrollback, used for handoff summaries and search.
     pub fn text_tail(&self, max_lines: usize) -> String {
-        self.tail(max_lines, false, false)
+        grid_tail(&self.term.lock(), max_lines, false)
     }
 
     /// For reading what is typed in a program's input box: rows the terminal wrapped (a line
-    /// longer than the screen is wide) joined back into one, and dimmed text (a suggestion the
-    /// program shows in an empty box) left out.
+    /// longer than the screen is wide) joined back into one, dimmed text (a suggestion the
+    /// program shows in an empty box) left out, and nothing right of where the box's rules end
+    /// on its rows: Claude draws its companion (`/buddy`) there, beside the box.
     pub fn text_tail_typed(&self, max_lines: usize) -> String {
-        self.tail(max_lines, true, true)
-    }
-
-    fn tail(&self, max_lines: usize, unwrap: bool, skip_dim: bool) -> String {
-        let term = self.term.lock();
-        let grid = term.grid();
-        let top = grid.topmost_line().0;
-        let bottom = grid.bottommost_line().0;
-        let start = (bottom - max_lines as i32 + 1).max(top);
-        let mut out = String::new();
-        for line in start..=bottom {
-            let row = &grid[Line(line)];
-            let mut text = String::new();
-            for col in 0..grid.columns() {
-                let cell = &row[Column(col)];
-                if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
-                    text.push(if skip_dim && cell.flags.contains(Flags::DIM) { ' ' } else { cell.c });
-                }
-            }
-            let wrapped = unwrap && grid.columns() > 0 && row[Column(grid.columns() - 1)].flags.contains(Flags::WRAPLINE);
-            if wrapped {
-                out.push_str(&text);
-            } else {
-                out.push_str(text.trim_end());
-                out.push('\n');
-            }
-        }
-        out
+        grid_tail(&self.term.lock(), max_lines, true)
     }
 
     fn set_size(&mut self, size: GridSize) {
@@ -805,6 +779,191 @@ fn unwrap_lines(text: &str, cols: usize) -> String {
         }
     }
     out
+}
+
+/// The last `max_lines` rows of `term` as text, a line each ([`TerminalView::text_tail`]), or
+/// read as a program's input box is read (`typed`, [`TerminalView::text_tail_typed`]).
+fn grid_tail<T>(term: &Term<T>, max_lines: usize, typed: bool) -> String {
+    let grid = term.grid();
+    let top = grid.topmost_line().0;
+    let bottom = grid.bottommost_line().0;
+    let start = (bottom - max_lines as i32 + 1).max(top);
+    let columns = grid.columns();
+    // The input box's rows (its two rules and what is between them), and its last column.
+    let rows: Vec<i32> = (start..=bottom).collect();
+    let input_box = typed.then(|| input_box_span(rows.iter().map(|&line| (0..columns).map(move |col| grid[Line(line)][Column(col)].c)))).flatten();
+    // What stands right of the box on its rows is Claude's companion. It is drawn in one colour, and
+    // so is the small one that visits it, which stands over the end of the box and touches it.
+    let colour = |line: i32, col: usize| {
+        let cell = &grid[Line(line)][Column(col)];
+        (!cell.c.is_whitespace() && cell.fg != Color::Named(NamedColor::Foreground)).then_some(cell.fg)
+    };
+    let mut companion = Vec::new();
+    if let Some((first, end, last)) = input_box {
+        for (i, &line) in rows.iter().enumerate().take(end + 1).skip(first) {
+            companion.extend((last + 1..columns).filter_map(|col| colour(line, col)));
+            if first < i && i < end && last + 1 < columns && colour(line, last + 1).is_some() {
+                companion.extend(colour(line, last));
+            }
+        }
+    }
+    let mut out = String::new();
+    for (i, &line) in rows.iter().enumerate() {
+        let row = &grid[Line(line)];
+        // Right of the box on its rows is not the box: Claude's companion sits there.
+        let last = match input_box {
+            Some((first, end, last)) if (first..=end).contains(&i) => last + 1,
+            _ => columns,
+        };
+        let mut text = String::new();
+        for col in 0..last {
+            let cell = &row[Column(col)];
+            let of_companion = || matches!(input_box, Some((first, end, last)) if first < i && i < end && col + REACH > last) && companion.contains(&cell.fg);
+            if !cell.flags.contains(Flags::WIDE_CHAR_SPACER) {
+                text.push(if typed && (cell.flags.contains(Flags::DIM) || of_companion()) { ' ' } else { cell.c });
+            }
+        }
+        let wrapped = typed && columns > 0 && row[Column(columns - 1)].flags.contains(Flags::WRAPLINE);
+        if wrapped {
+            out.push_str(&text);
+        } else {
+            out.push_str(text.trim_end());
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// How many of the box's last columns Claude's companion and its visitor can stand over: 6 as seen.
+const REACH: usize = 12;
+
+/// Where a program's input box is among `rows` (each row's characters, a cell each): the indexes
+/// of its two rules (the last two rows with at least 20 cells of `─`, as `ci_fix::prompt_box` finds
+/// them) and the last column the box takes, where the rule that goes further ends. A rule is as long
+/// as its longest run: Claude writes a session's name into the upper one. Claude Code 2.1.355 draws
+/// its companion (`/buddy`) right of the box on the same rows, in a colour of its own, not dimmed.
+fn input_box_span(rows: impl Iterator<Item = impl Iterator<Item = char>>) -> Option<(usize, usize, usize)> {
+    // Each rule row, and the column its longest run of `─` ends at.
+    let rules: Vec<(usize, usize)> = rows
+        .enumerate()
+        .filter_map(|(i, row)| {
+            let (mut cells, mut run, mut longest, mut end) = (0, 0, 0, 0);
+            for (col, c) in row.enumerate() {
+                run = if c == '─' { run + 1 } else { 0 };
+                cells += usize::from(c == '─');
+                if run > longest {
+                    (longest, end) = (run, col);
+                }
+            }
+            (cells >= 20).then_some((i, end))
+        })
+        .collect();
+    let [.., (top, top_end), (bottom, bottom_end)] = rules[..] else { return None };
+    Some((top, bottom, top_end.max(bottom_end)))
+}
+
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+    use alacritty_terminal::event::VoidListener;
+    use alacritty_terminal::term::test::TermSize;
+    use alacritty_terminal::vte::ansi::Processor;
+
+    /// A 120 by 40 terminal that took `bytes`, read as an input box is read.
+    fn typed(bytes: &str) -> String {
+        let mut term = Term::new(Config::default(), &TermSize::new(120, 40), VoidListener);
+        Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new().advance(&mut term, bytes.as_bytes());
+        grid_tail(&term, 60, true)
+    }
+
+    /// Claude Code 2.1.355's box on a 120-column screen with its companion beside it, as captured
+    /// (the box's rows from `first`): a rule 106 cells long, then Stamp drawn by cursor moves in
+    /// plain green, its name in grey.
+    fn screen(first: usize, lines: &[&str]) -> String {
+        let rule = "─".repeat(106);
+        let mut out = format!("\x1b[{first};1H{rule}\r\n");
+        for line in lines {
+            out.push_str(&format!("\x1b[m{line}\r\n"));
+        }
+        out.push_str(&format!("{rule}\r\n  ⏵⏵ auto mode on (shift+tab to cycle)"));
+        let owl = 40 - 4;
+        out.push_str(&format!(
+            "\x1b[{owl};110H\x1b[38;2;78;186;101m.-----.\x1b[{};109H((◉)v(◉))\x1b[{};109H(\\\u{a0}'\u{a0}'\u{a0}/)\x1b[{};110H`-m-m-´\x1b[40;111H\x1b[38;2;168;168;168m\u{a0}Stamp\u{a0}\x1b[m",
+            owl + 1,
+            owl + 2,
+            owl + 3
+        ));
+        out
+    }
+
+    #[test]
+    fn the_companion_beside_claudes_box_is_not_in_it() {
+        // An empty box: its suggestion is dimmed; the owl is not.
+        let empty = typed(&screen(37, &["❯\u{a0}\x1b[2mTry \"refactor AppModel.swift\"\x1b[m"]));
+        // The owl's rows beside the box are cut; its name under the footer is not in the box.
+        assert!(!empty.contains("(◉)") && !empty.contains("/)") && !empty.contains("-m-m-"), "{empty}");
+        assert_eq!(crate::ci_fix::prompt_box(&empty).as_deref(), Some(""), "{empty}");
+        // Typed words, and two lines.
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&screen(37, &["❯ fix the token refresh"]))).as_deref(), Some("fix the token refresh"));
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&screen(36, &["❯ fix the token refresh", "  and run the tests"]))).as_deref(), Some("fix the token refresh and run the tests"));
+        // Wide letters take two cells each: the box ends at the same column.
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&screen(37, &["❯ 日本語のテストを直して"]))).as_deref(), Some("日本語のテストを直して"));
+        // The rows above the box are read whole.
+        let above = typed(&format!("\x1b[10;1H{}\x1b[10;110Hthe end of a line{}", "a".repeat(100), screen(37, &["❯ hi"])));
+        assert!(above.contains("the end of a line"), "{above}");
+    }
+
+    /// Claude writes a session's name into the box's upper rule: what is typed past the name is
+    /// still in the box, and the companion still is not.
+    #[test]
+    fn a_name_in_the_rule_does_not_cut_the_box() {
+        let words = "a message that is longer than the first part of the rule, which the name of the session ends";
+        for name in [(60, 36), (2, 94), (94, 2)] {
+            let rule = format!("{} my name {}", "─".repeat(name.0), "─".repeat(name.1 + 1));
+            let named = screen(37, &[&format!("❯ {words}")]).replacen(&"─".repeat(106), &rule, 1);
+            let read = typed(&named);
+            assert_eq!(crate::ci_fix::prompt_box(&read).as_deref(), Some(words), "{read}");
+        }
+    }
+
+    /// A small white one visits Stamp now and then. It stands over the end of the box, and Stamp
+    /// moves to the box's edge (as captured, in two places).
+    #[test]
+    fn a_visitor_over_the_box_is_not_in_it() {
+        let (white, green) = ("\x1b[38;2;255;255;255m", "\x1b[38;2;78;186;101m");
+        let visit = |body: usize, col: usize| {
+            format!(
+                "\x1b[{};{}H{white}.-.   {green}.-----.\x1b[{};{}H{white}((◉))\x1b[{};{}H{green}((◉)v(◉)) \x1b[{};{}H{white}`-´\\_{green}(\\\u{a0}'\u{a0}'\u{a0}/) \x1b[m",
+                body - 2,
+                col + 1,
+                body - 1,
+                col,
+                body - 1,
+                col + 6,
+                body,
+                col + 1
+            )
+        };
+        let read = |first: usize, lines: &[&str], col: usize| crate::ci_fix::prompt_box(&typed(&format!("{}{}", screen(first, lines), visit(first + lines.len(), col))));
+        for col in [101, 102] {
+            assert_eq!(read(37, &["❯ fix the token refresh"], col).as_deref(), Some("fix the token refresh"));
+            assert_eq!(read(37, &["❯\u{a0}\x1b[2mTry \"refactor AppModel.swift\"\x1b[m"], col).as_deref(), Some(""));
+            assert_eq!(read(34, &["❯ fix the token refresh", "  run the tests", "  then push", "  and tell me"], col).as_deref(), Some("fix the token refresh run the tests then push and tell me"));
+            // Words of the companion's colour are words, away from its reach.
+            assert_eq!(read(37, &["❯ \x1b[38;2;78;186;101m/compact\x1b[m the plan"], col).as_deref(), Some("/compact the plan"));
+        }
+    }
+
+    #[test]
+    fn a_box_without_a_companion_reads_as_before() {
+        let rule = "─".repeat(40);
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&format!("{rule}\r\n❯ half a sentence\r\n{rule}\r\n"))).as_deref(), Some("half a sentence"));
+        // An old Claude's framed box: its right side is past the rule's end and is no text anyway.
+        let framed = format!("╭{}╮\r\n│ > a framed box{}│\r\n╰{}╯\r\n", "─".repeat(40), " ".repeat(25), "─".repeat(40));
+        assert_eq!(crate::ci_fix::prompt_box(&typed(&framed)).as_deref(), Some("a framed box"));
+        // No box at all: nothing is cut.
+        assert!(typed("a line of output that runs on").contains("runs on"));
+    }
 }
 
 #[cfg(test)]

@@ -317,10 +317,10 @@ pub fn clean_path(path: &Path) -> std::path::PathBuf {
     path.components().collect()
 }
 
-/// Whether two paths name the same folder: the same path, or one is the real path of the other
-/// (a link resolved).
+/// Whether two paths name the same folder: the same path, or both lead to one real path. Both can
+/// go through a link: on macOS `/var` and `/tmp` are links themselves.
 pub fn same_path(a: &Path, b: &Path) -> bool {
-    a == b || b.canonicalize().is_ok_and(|real| a == real) || a.canonicalize().is_ok_and(|real| real == b)
+    a == b || a.canonicalize().is_ok_and(|real| b.canonicalize().is_ok_and(|other| real == other))
 }
 
 /// A command that runs `text` with `sh`, as the shell commands of Glasscode's Claude settings do.
