@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use gpui::{AnyElement, App, ClickEvent, Context, Entity, FontWeight, SharedString, Window, div, prelude::*};
 use glasscode_core::agents;
 use glasscode_core::git;
+use glasscode_core::github::repo_of_pr_url;
 use glasscode_core::handoff::{self, HandoffOptions};
 use glasscode_core::history::{self, PastConversation};
 use glasscode_core::model::{Account, AgentKind, Session, new_id, now};
@@ -2315,12 +2316,13 @@ impl Workspace {
                 agents::copy_conversation(agent, from, to, id)
                     .map_err(|e| anyhow::anyhow!("could not copy the conversation to {}: {e}", to.label))?;
             }
-            let _ = &env;
             let no_review: Option<glasscode_core::model::ReviewRef> = None;
             match (from_pr, picked) {
                 (true, Some(pr)) => {
                     let checkout = git::checkout_pr_branch(&root, &project_name, pr.number, &pr.head, pr.same_repo)?;
-                    Ok::<_, anyhow::Error>((checkout.path, checkout.branch, Some(checkout.note), no_review, Some(pr)))
+                    // Its author's association decides whether the session is quarantined (D27).
+                    let association = repo_of_pr_url(&pr.url).and_then(|repo| glasscode_core::github_api::pr_association(&repo, pr.number, &env));
+                    Ok::<_, anyhow::Error>((checkout.path, checkout.branch, Some(checkout.note), no_review, Some((pr, association))))
                 }
                 _ if new_worktree => {
                     let fresh = git::start_base(&root, fetch);
@@ -2338,6 +2340,10 @@ impl Workspace {
             let result = task.await;
             let _ = this.update_in(cx, |this, window, cx| match result {
                 Ok((worktree, branch, note, review, pr)) => {
+                    let (pr, association) = match pr {
+                        Some((pr, association)) => (Some(pr), association),
+                        None => (None, None),
+                    };
                     let title = match (name.trim(), &resume, &review, &pr) {
                         (_, _, Some(_), Some(pr)) => review_title(pr),
                         ("", _, None, Some(pr)) => pr.title.chars().take(60).collect(),
@@ -2367,11 +2373,15 @@ impl Workspace {
                     };
                     // Started to carry on with a pull request: its work is that pull request's (M32).
                     if let (None, Some(pr)) = (&review, &pr)
-                        && let Some(repo) = glasscode_core::github::repo_of_pr_url(&pr.url)
+                        && let Some(repo) = repo_of_pr_url(&pr.url)
                     {
                         this.state.pr_of.insert(session.id.clone(), glasscode_core::model::pr_ref(&repo, pr.number));
                     }
                     this.modal = None;
+                    // A stranger's pull request is worked on quarantined (D27): before it starts.
+                    if let Some(pr) = &pr {
+                        this.control_quarantine_for(&session.id, &pr.author, association.as_deref());
+                    }
                     this.add_and_open_session(session, window, cx);
                     this.refresh_worktrees(cx);
                     if let Some(note) = note {
@@ -2961,6 +2971,19 @@ mod tests {
         // One worktree is ticked by the app.
         assert!(!removing(true, true, false).keeps_answers());
         assert!(!Modal::Browser.keeps_answers() && !Modal::Switch.keeps_answers());
+    }
+
+    /// Its author's text is what the session reads first: who that is decides its profile, and an
+    /// agent that started before its session was marked would keep the person's.
+    #[test]
+    fn a_session_from_a_pull_request_is_quarantined_before_its_agent_starts() {
+        let source = include_str!("dialogs.rs");
+        let start = source.split("pub fn create_session_from_form(").nth(1).unwrap().split("\n    }\n").next().unwrap();
+        let at = |call: &str| start.find(call).unwrap_or_else(|| panic!("the start calls {call}"));
+        assert!(at("github_api::pr_association(") < at("cx.spawn_in("), "GitHub is asked off the UI thread");
+        assert!(at("control_quarantine_for(") < at("add_and_open_session("));
+        assert_eq!(start.matches("add_and_open_session(").count(), 1, "no way around it");
+        assert!(!start.contains("ensure_terminal(") && !start.contains("open_session(&"));
     }
 
     #[test]
