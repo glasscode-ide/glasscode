@@ -285,6 +285,10 @@ pub struct Workspace {
     pub chat: crate::chat_ui::ChatUi,
     /// The session header's ⋯ menu is open.
     pub session_more: bool,
+    /// The ⋯ menu of a file's header is open.
+    pub(crate) file_more: bool,
+    /// The list of all tabs is open, at the end of a tab strip that scrolls.
+    pub(crate) tab_list_open: bool,
     /// The `glasscode` command: its socket, waiting requests, what agents did.
     pub control: crate::control_ui::ControlUi,
     /// The brain runtime's host (M50), with the engine at v2: what the manager's lanes (M51) and
@@ -442,6 +446,8 @@ impl Workspace {
             themes: Default::default(),
             chat: Default::default(),
             session_more: false,
+            file_more: false,
+            tab_list_open: false,
             control: crate::control_ui::ControlUi::new(),
             brain_host: None,
             lanes: Default::default(),

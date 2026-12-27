@@ -655,6 +655,7 @@ fn head_button(id: &'static str, glyph: Option<&'static [u8]>, label: String) ->
         .text_color(theme::text_soft())
         .cursor_pointer()
         .hover(|s| s.bg(theme::hover()).text_color(theme::text()))
+        .active(|s| s.bg(theme::selected()))
         .when_some(glyph, |d, glyph| d.child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::text_soft())))
         .child(label)
 }
@@ -868,12 +869,12 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Edit and Preview: in the tab strip where it has room, else in the file's head.
-    pub(crate) fn edit_control(&self, full: &Path, cx: &mut Context<Self>) -> AnyElement {
+    /// Edit and Preview, with `pad` beside their words.
+    fn edit_control(&self, full: &Path, pad: Pixels, cx: &mut Context<Self>) -> AnyElement {
         let editing = self.gh.files.tabs.get(full).is_some_and(|t| t.editing);
         let choice = |id: &'static str, label: &'static str, on: bool, edit: bool| {
             let full = full.to_path_buf();
-            ui::segment(id, on, label).h(theme::sz(24.)).px_2p5().on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.file_tab_edit(&full, edit, Some(window), cx)))
+            ui::segment(id, on, label).h(theme::sz(24.)).px(pad).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.file_tab_edit(&full, edit, Some(window), cx)))
         };
         ui::segmented().flex_none().child(choice("file-edit", "Edit", editing, true)).child(choice("file-preview", "Preview", !editing, false)).into_any_element()
     }
@@ -1110,9 +1111,9 @@ impl Workspace {
 
     /// The file tab's content: its head (the path, git's status, Diff and File, what can be done
     /// with it), the limits that applied, and the lines on an opaque ground (long text stays sharp
-    /// over the backdrop, as in the terminal). In Edit, the editor takes the lines' place; Edit
-    /// and Preview are in the head unless the tab strip has them (`control_in_strip`).
-    pub(crate) fn render_file_view(&self, full: &Path, control_in_strip: bool, cx: &mut Context<Self>) -> AnyElement {
+    /// over the backdrop, as in the terminal). In Edit, the editor takes the lines' place. The head is
+    /// one row: `centre_head::file_fit` says what of it is in its "…" menu.
+    pub(crate) fn render_file_view(&self, full: &Path, cx: &mut Context<Self>) -> AnyElement {
         let Some(tab) = self.gh.files.tabs.get(full) else {
             return div().into_any_element();
         };
@@ -1126,9 +1127,13 @@ impl Workspace {
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
         let editing = self.gh.files.last_edit.as_ref().is_some_and(|(p, at)| *p == path && now - at < 120);
 
+        let open_label = format!("Open in {editor}");
+        let status = tab.change.map(|(status, _, _)| (status, crate::files_ui::status_name(status)));
+        let fit = crate::centre_head::file_fit(crate::centre_head::column(self.centre_width()), &path, status.map(|(_, name)| name), &open_label);
+        let pad = theme::sz(if fit.tight { 6. } else { 10. });
         let mode = |id: &'static str, label: &'static str, on: bool, pick: Mode| {
             let full = full.to_path_buf();
-            ui::segment(id, on, label).h(theme::sz(24.)).px_2p5().on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            ui::segment(id, on, label).h(theme::sz(24.)).px(pad).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 if let Some(tab) = this.gh.files.tabs.get_mut(&full) {
                     tab.mode = Some(pick);
                 }
@@ -1136,13 +1141,16 @@ impl Workspace {
             }))
         };
         let views = (tab.diff.is_some() && editor_shown.is_none()).then(|| ui::segmented().flex_none().child(mode("file-mode-diff", "Diff", show_diff, Mode::Diff)).child(mode("file-mode-file", "File", !show_diff, Mode::File)));
-        let edit_control = (!control_in_strip).then(|| self.edit_control(full, cx));
+        let edit_control = self.edit_control(full, pad, cx);
         let save = editor_shown.clone().map(|editor| {
-            let label = format!("Save  {}", crate::keymap::label(&crate::editor::Save));
-            head_button("file-save", None, label).on_click(cx.listener(move |_, _: &ClickEvent, _, cx| editor.update(cx, |editor, cx| editor.save(cx).detach())))
+            let key = crate::keymap::label(&crate::editor::Save);
+            let button = if fit.tight { head_button("file-save", None, "Save".into()).tooltip(ui::tip(format!("Save  {key}"))) } else { head_button("file-save", None, format!("Save  {key}")) };
+            button.on_click(cx.listener(move |_, _: &ClickEvent, _, cx| editor.update(cx, |editor, cx| editor.save(cx).detach())))
         });
-        let status = tab.change.map(|(status, _, _)| {
+        // Git's status: its name, or in a narrow head the letter that Changes has for it.
+        let status = status.map(|(status, name)| {
             div()
+                .id("file-status")
                 .flex_none()
                 .px_1p5()
                 .py_0p5()
@@ -1151,47 +1159,62 @@ impl Workspace {
                 .text_color(crate::files_ui::status_color(status))
                 .text_size(theme::sz(11.5))
                 .font_weight(FontWeight::SEMIBOLD)
-                .child(crate::files_ui::status_name(status))
+                .map(|d| if fit.tight { d.tooltip(ui::tip(name)).child(crate::files_ui::status_letter(status)) } else { d.child(name) })
         });
         let (p_open, p_copy, p_mention) = (path.clone(), path.clone(), path.clone());
+        let actions = div().flex().flex_none().items_center().gap(theme::sz(6.)).children(save);
+        let actions = if fit.folded {
+            let menu = self.file_more.then(|| {
+                ui::menu("file-more-menu", 220.)
+                    .on_mouse_down_out(cx.listener(Self::press_beside_menu))
+                    .child(ui::menu_row("file-more-open", open_label.clone(), None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.file_more = false;
+                        this.open_in_editor(Some(p_open.clone()), cx)
+                    })))
+                    .child(ui::menu_row("file-more-copy", "Copy path", None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.file_more = false;
+                        this.files_copy(&p_copy, true, cx)
+                    })))
+                    .child(ui::menu_row("file-more-mention", "Mention in session", None, false, true).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.file_more = false;
+                        this.files_mention(p_mention.clone(), window, cx)
+                    })))
+                    .into_any_element()
+            });
+            let button = crate::session_view::header_button("file-more", icons::MORE, "More", false).when(self.file_more, |d| d.bg(theme::tint())).on_click(cx.listener(|this, click: &ClickEvent, _, cx| {
+                this.file_more = this.menu_opens(crate::menus::FILE_MORE, click);
+                cx.notify();
+            }));
+            actions.child(ui::below(button, menu, ui::MenuPlace { right: true, up: false }).flex_none())
+        } else {
+            actions
+                .child(head_button("file-open", Some(icons::OPEN_OUTSIDE), open_label).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_in_editor(Some(p_open.clone()), cx))))
+                .child(head_button("file-copy", None, "Copy path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p_copy, true, cx))))
+                .child(head_button("file-mention", None, "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p_mention.clone(), window, cx))))
+        };
         let head = div()
             .flex()
             .flex_none()
-            .flex_wrap()
             .items_center()
-            .gap_x(theme::sz(8.))
-            .gap_y(theme::sz(6.))
-            .px(theme::sz(12.))
-            .py(theme::sz(8.))
+            .gap(theme::sz(if fit.tight { 6. } else { 8. }))
+            .h(theme::sz(42.))
+            .px(theme::sz(if fit.tight { 10. } else { 12. }))
             .border_b_1()
             .border_color(theme::border())
             .child(
                 div()
                     .flex()
                     .flex_1()
-                    .min_w(theme::sz(140.))
+                    .min_w_0()
                     .items_center()
                     .gap(theme::sz(8.))
-                    .child(icons::icon(icons::FILE, theme::sz(15.), theme::sz(15.), theme::muted()))
-                    // The middle gives way, so the folder's start and the file's name stay.
-                    .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis_middle().font_family(theme::MONO_FONT).text_size(theme::sz(12.5)).text_color(theme::text()).child(path.clone())),
+                    .when(!fit.tight, |d| d.child(icons::icon(icons::FILE, theme::sz(15.), theme::sz(15.), theme::muted())))
+                    .child(crate::centre_head::path("file-path", path.clone())),
             )
             .children(status)
-            .children(edit_control)
+            .child(edit_control)
             .children(views)
-            // The buttons go onto more lines rather than past the edge of a narrow centre.
-            .child(
-                div()
-                    .flex()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(theme::sz(6.))
-                    .children(save)
-                    .child(head_button("file-open", Some(icons::OPEN_OUTSIDE), format!("Open in {editor}")).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.open_in_editor(Some(p_open.clone()), cx))))
-                    .child(head_button("file-copy", None, "Copy path".into()).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.files_copy(&p_copy, true, cx))))
-                    .child(head_button("file-mention", None, "Mention in session".into()).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.files_mention(p_mention.clone(), window, cx)))),
-            );
+            .child(actions);
 
         let mut notes: Vec<String> = match content {
             Content::Text(lines) if editor_shown.is_none() => lines.notes.clone(),

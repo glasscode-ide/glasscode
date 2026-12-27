@@ -1373,7 +1373,7 @@ impl Workspace {
                 .child(div().w(theme::sz(34.)).h(theme::sz(6.)).rounded_full().bg(theme::hover()).overflow_hidden().child(div().h_full().w(theme::sz(34. * (p as f32 / 100.).clamp(0., 1.))).bg(if full { theme::attention() } else { theme::added() })))
         });
         // The hints only where the bar has the room for them on one line.
-        let roomy = crate::session_view::centre_fit(self.centre_width()).words;
+        let roomy = crate::centre_head::roomy(self.centre_width());
         let bar = div()
             .flex()
             .flex_wrap()

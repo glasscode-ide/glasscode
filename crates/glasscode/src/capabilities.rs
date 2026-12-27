@@ -373,6 +373,11 @@ pub const INVENTORY: &[Capability] = &[
     op("Session view", "it went on without you: Catch me up", "film_catch_up", "video.make"),
     local("Session view", "it went on without you: put the strip away", "catch_up_strip"),
     local("Session view", "the header's menu: Show me how…", "open_film_tab"),
+    // In a narrow centre the header's buttons are in its menu, and the tabs that do not fit in a list.
+    local("Session view", "the header's menu: Browser", "show_session_tab"),
+    op("Session view", "the header's menu: Hand off…", "open_handoff", "session.hand_off"),
+    local("Session view", "the tab strip's menu: open it", "render_tab_strip"),
+    local("Session view", "the tab strip's menu: bring a tab to the front", "render_tab_list"),
     planned("Session view", "tab: changes, stage a file", "toggle_stage", "git.stage"),
     planned("Session view", "tab: changes, unstage a file", "toggle_stage", "git.unstage"),
     planned("Session view", "tab: changes, stage all", "stage_all", "git.stage"),
@@ -383,6 +388,9 @@ pub const INVENTORY: &[Capability] = &[
     person("Session view", "tab: files, reveal in Finder", "reveal", "Only you can show a file in Finder.", Place::Tab(RightTab::Files)),
     // ----- file tabs and the editor
     planned("File tabs", "open a file at a line", "open_file_tab", "file.open"),
+    op("File tabs", "the header's menu: open in the editor", "open_in_editor", "worktree.open"),
+    local("File tabs", "the header's menu: Copy path", "files_copy"),
+    planned("File tabs", "the header's menu: Mention in session", "files_mention", "composer.attach"),
     planned("Editor", "key editor::Save", "file_tab_edit", "file.save"),
     local("Editor", "key editor::*", "file_tab_edit"),
     local("Text fields", "key text_input::*", "focus_handle_clone"),

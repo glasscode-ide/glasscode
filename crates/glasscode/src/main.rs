@@ -6,6 +6,7 @@ mod capabilities;
 mod catch_up_ui;
 mod browser_ui;
 mod center;
+mod centre_head;
 mod chat_select;
 mod chat_ui;
 mod ci_fix;

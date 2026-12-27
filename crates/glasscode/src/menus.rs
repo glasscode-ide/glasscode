@@ -127,6 +127,8 @@ impl Element for Hanging {
 /// The names of the menus with one button each ([`Workspace::menu_opens`]).
 pub const ACCOUNT: &str = "account";
 pub const MORE: &str = "more";
+pub const FILE_MORE: &str = "file-more";
+pub const TABS: &str = "tabs";
 
 /// The press that closed a menu from outside it, and which one: a click on the button of that very
 /// menu starts with this press, and must not open it again.
@@ -158,6 +160,12 @@ impl Workspace {
         if self.session_more && centre {
             return Some(MORE.into());
         }
+        if self.file_more && self.front_file().is_some() {
+            return Some(FILE_MORE.into());
+        }
+        if self.tab_list_open && header {
+            return Some(TABS.into());
+        }
         if let Some(row) = &self.row_menu {
             return Some(row.name());
         }
@@ -176,6 +184,8 @@ impl Workspace {
         let open = self.open_menu().is_some();
         self.menu_open = false;
         self.session_more = false;
+        self.file_more = false;
+        self.tab_list_open = false;
         self.row_menu = None;
         self.gh.files.menu = None;
         self.today.menu = None;
