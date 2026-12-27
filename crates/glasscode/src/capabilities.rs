@@ -539,6 +539,7 @@ pub const INVENTORY: &[Capability] = &[
     planned("Notifications", "the notifications", "notify_session", "notification.list"),
     planned("Notifications", "dismiss a notification", "dismiss_popups_for", "notification.dismiss"),
     local("Notifications", "a notification: snooze it for an hour (v2)", "snooze"),
+    local("Notifications", "a request for your OK: close it, unanswered; it waits in Inbox", "render"),
     op("Notifications", "a film is ready: Play", "notify_film", "video.open"),
     local("Notifications", "a storyboard is ready: Open shows it", "notify_storyboard"),
     person("Notifications", "allow or deny a request", "control_decide", "Only you can allow what waits for you.", Place::View(View::Today)),
