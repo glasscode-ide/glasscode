@@ -57,11 +57,11 @@ Do the steps in Dark at 100 % first. The steps use the Windows keys; the macOS k
 |---|---|---|---|---|---|---|
 | 1 | Shell and title bar | 10 | | | | |
 | 2 | Tree sidebar | 10 | | | | |
-| 3 | Today | 16 | | | | |
+| 3 | Today | 19 | | | | |
 | 4 | Session view and tabs | 10 | | | | |
 | 5 | File tabs | 9 | | | | |
 | 6 | Editor | 13 | | | | |
-| 7 | Board | 7 | | | | |
+| 7 | Board | 9 | | | | |
 | 8 | Pull requests | 5 | | | | |
 | 9 | Jump | 9 | | | | |
 | 10 | Settings | 17 | | | | |
@@ -247,13 +247,13 @@ the program from starting, or the stand-in agents on the `PATH` show one.
 | # | Do | Must see | P / F / – |
 |---|---|---|---|
 | 1 | Click Today in the sidebar (or `GLASSCODE_DEBUG_OPEN=today`). | The moving backdrop behind the page. The start box on glass: the message box, pills for agent and account, project and start point, and Send. No microphone button (Windows). | |
-| 2 | Look at the cards. | Needs you, Coming up, Usage, Activity (26 weeks and "Since <date>"), Recent sessions (5 at most), Pull requests (3 at most and "N more"), This month. Each text can be read on the glass. | |
+| 2 | Look at the cards. | Needs you, Coming up, Usage, Activity (26 weeks and "Since <date>"), Recent sessions (5 at most), Pull requests (3 at most and "N more"), This month. Each text can be read on the glass. Each card has one kind of head: a quiet name in sentence case and its count. The buttons in the rows (Open, Answer, Review) are quiet, with no filled one in a list. | |
 | 3 | Drag the left sidebar wider and narrower; hide it. | The cards change between 3, 2 and 1 columns. | |
 | 4 | Start on a home with no tasks, no activity and no limits. | Each card with nothing to show has one sentence. | |
 | 5 | Click a pill of the start box; click it again. Choose a project whose `.glasscode/settings.json` names a `default_agent`, then an account; type a few words, Send. | The list opens and closes. The agent pill begins at the project's default agent (Claude when it is the shell). A session starts with the words as its first message and shows (with the switch on, a line says that the agent does not start). | |
 | 6 | Scroll to "Your list". Add a task in its add box. Use its filters. | The task is in its section; the filters change the list. | |
 | 7 | Look at the right panel. Click Inbox, then Activity. | Inbox has what agents ask to do and what needs you now; Activity has what agents did. | |
-| 8 | Make a request that needs approval (as in test 11 of [`windows-acceptance.md`](windows-acceptance.md)). Answer it in Inbox: Allow; next time Deny; next time "Allow for the session". | A card in Inbox and a notification; each answer does what it says. | |
+| 8 | Make a request that needs approval (as in test 11 of [`windows-acceptance.md`](windows-acceptance.md)). Answer it in Inbox: Allow; next time Deny; next time "Allow for the session". | A card in Inbox and a notification; each answer does what it says. The card says in words who asks for what, where it comes from, how long it waits and why it has to ask. One filled button, Approve; Deny is quiet. The operation and its data show only after "Details". | |
 | 9 | Click another window, so that Glasscode is in the back. Look at Task Manager. Click Glasscode again. | In the back the backdrop stands still and Glasscode uses almost no processor time; in front it moves again. | |
 | 10 | Settings › Appearance › Backdrop: None. Open Today. | A plain ground; the cards are still cards and can be read. | |
 | 11 | Open the agent list of the start box where the left sidebar is under it, and click a part of the list that is over the sidebar. | The click chooses the entry; it does not reach the sidebar row below (U12 saw this defect with another menu). | |
@@ -262,10 +262,13 @@ the program from starting, or the stand-in agents on the `PATH` show one.
 | 14 | Open a session. Click the round mark at the bottom right, or press Ctrl+Shift+J. Type, Enter. Press Esc; open it again and click ×; click the "Open in Today" button of its header. | The manager's panel opens over the window: header (name, state, what the next message is about), the conversation, the box. Esc and × close it. "Open in Today" shows Today with the Manager tab and the cursor in its box. | |
 | 15 | In Jump, choose "Go to the manager". | Today, the Manager tab, the cursor in its box. | |
 | 16 | On a home with Claude or Codex conversations from before Glasscode counted (or with `GLASSCODE_DEBUG_DISCOVER_HOME` on a made-up home that has `.claude\projects\<folder>\<id>.jsonl` files). Look at Activity. | The heat map shows those days too, and "Since" names the first of them. A check home (`GLASSCODE_HOME` set) reads only its own accounts and the made-up home, never the real one. | |
+| 17 | Make the window 1440, 1100, then 900 wide, at 100 % and at 130 %. Look at the start box. | Its choices and "Start session" are one row at each width. Where they do not fit, one pill ("shop · New worktree") stands for the agent, the project and the start; its menu has the three lists, stays open after a choice, and closes with Esc or a click beside it. In the narrowest page "Start session" is its icon, with its name under the pointer. | |
+| 18 | At 900 x 560, at 100 % and 130 %, scroll Today to its end. | One column of cards. No text goes one or two letters to a line, a title is cut with "…", and the last row can be scrolled clear of the status bar and the orb. | |
+| 19 | With a request that waits (step 8), look at Inbox, and at the manager's Chat. | Inbox does not say "Nothing needs you" beside it. Over the box of the chat stands "1 request waits for your OK" with "Open Inbox", which opens it; it goes when the request is answered. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
-| Steps 1, 2, 6, 7, 12, 14 | | | | | |
+| Steps 1, 2, 6, 7, 8, 12, 14, 17, 18 | | | | | |
 
 ## 4. Session view and tabs
 
@@ -349,13 +352,15 @@ key file), or a real Linear account.
 | 2 | Look at the cards. | Each card has its source mark, the marks of its sessions' agents, and one button: Start workspace, Start in worktree, Start review or Open session. | |
 | 3 | Click a card. | Its reader in the right panel, on an opaque ground. | |
 | 4 | Drag a card to another column. With a real Linear account, look in Linear. | The card moves. In Linear the ticket has the new status. | |
-| 5 | Click Start workspace on a card with no session. | The start dialog for the ticket. | |
-| 6 | Use the list layout and the quick filters. | The list; the filters change it. | |
-| 7 | At 900 x 560. | The toolbar takes at most about 42 % of the height and scrolls. | |
+| 5 | Click Start workspace on a card with no session, of a Linear ticket, then of a GitHub issue. | The start dialog for the ticket. It names where the ticket is: nothing in it says Linear for a GitHub issue. With no worktree for the ticket, Where is one line of text and not a button. | |
+| 6 | Use the list layout and the quick filters. | The list; the filters change it. A row keeps its title: labels that do not fit are "+2", with their names under the pointer, and the avatar stays inside the row. | |
+| 7 | At 1440 wide, then 1100, then 900 x 560. | The toolbar is one row at 1440 and two at the others, never more. "Board" is always there. The search and the repository get narrower first; at 900 the service is its mark. | |
+| 8 | Click Filters; choose "No session yet"; open it again and choose "Everything". | The five filters with their counts, a tick at the one that is on. The button then says the name and the count of the filter. Esc and a click beside it close the menu. In a page wide enough (1920) the filters are chips in the row instead. | |
+| 9 | Scroll the board sideways to its end (the wheel between two columns, or Shift with the wheel). | The last column shows whole, and its last card can be scrolled clear of the orb. | |
 
 | Look again at | Dark | Light | 90 % | 130 % | 900 x 560 at 130 % |
 |---|---|---|---|---|---|
-| Steps 1, 2, 3 | | | | | |
+| Steps 1, 2, 3, 6, 7 | | | | | |
 
 ## 8. Pull requests
 
