@@ -850,7 +850,9 @@ impl Workspace {
         }
         let m = &self.manager;
         // What lies over the page has the person's eyes, and a toast has this corner.
-        let covered = self.modal.is_some() || self.palette.is_some() || self.drawer.is_some() || self.gh.files.tabs.ask.is_some() || self.toast.is_some();
+        // In Settings a control stands at the right end of each row, down to the foot of the page: only
+        // a walk speaks there. The orb keeps its count.
+        let covered = (self.view == View::Settings && m.tour.is_none()) || self.modal.is_some() || self.palette.is_some() || self.drawer.is_some() || self.gh.files.tabs.ask.is_some() || self.toast.is_some();
         let card = (!says.is_empty() && m.bubble_shut.is_none() && !covered).then(|| {
             let dots = m.tour.as_ref().filter(|t| t.stops.len() > 1).map(|tour| {
                 div().flex().flex_wrap().items_center().gap(theme::sz(6.)).children((0..tour.stops.len()).map(|k| {
