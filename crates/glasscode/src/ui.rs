@@ -284,6 +284,7 @@ pub fn pill(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Statefu
         .whitespace_nowrap()
         .cursor_pointer()
         .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
+        .active(|s| s.bg(theme::selected()))
         .child(label.into())
 }
 

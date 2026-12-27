@@ -46,6 +46,7 @@ use glasscode_core::model::AgentKind;
 use crate::backdrop;
 use crate::composer::{Composer, ComposerEvent};
 use crate::control_ui::{Approval, Responder};
+use crate::heads;
 use crate::icons;
 use crate::motion;
 use crate::shell::View;
@@ -85,6 +86,8 @@ pub enum StartMenu {
     Agent,
     Project,
     From,
+    /// The one pill that stands for the three in a narrow page, with the choices of each.
+    All,
 }
 
 impl StartMenu {
@@ -94,6 +97,7 @@ impl StartMenu {
             StartMenu::Agent => "today-agent",
             StartMenu::Project => "today-project",
             StartMenu::From => "today-from",
+            StartMenu::All => "today-start-all",
         }
     }
 }
@@ -1170,7 +1174,7 @@ impl Workspace {
     /// that session would start. The field is strong glass with an edge that takes the accent
     /// while the cursor is in it (`focused`), the words at a large size, and under them the
     /// pills, the microphone and Send.
-    fn today_start_box(&mut self, view: &TodayView, waiting: usize, focused: bool, managed: &[glasscode_core::manager::SessionInfo], cx: &mut Context<Self>) -> AnyElement {
+    fn today_start_box(&mut self, view: &TodayView, waiting: usize, needs: usize, focused: bool, managed: &[glasscode_core::manager::SessionInfo], cx: &mut Context<Self>) -> AnyElement {
         use glasscode_core::runtime::chat::StartMode;
         let today = day::today();
         let name = self.tickets.snapshot.as_ref().and_then(|s| s.viewer.name.split_whitespace().next().map(crate::control_ui::capitalize));
@@ -1180,29 +1184,26 @@ impl Workspace {
             _ => "Good evening",
         };
         // The day in one sentence: the board's, then what the manager adds to it.
-        let mut summary = view.summary_with(waiting, self.control.approvals.len());
+        let mut summary = day_words(view, waiting, self.control.approvals.len(), needs);
         let managers = self.manager_sentence(managed);
         if !managers.is_empty() {
             summary = format!("{summary} {managers}");
         }
+        let title = match name {
+            Some(n) => format!("{greeting}, {n}"),
+            None => greeting.to_string(),
+        };
+        let centre = self.panels().centre;
+        let date = day::long(today);
+        // In a narrow centre the date goes before the greeting is cut.
+        let date = cards::date_shows(centre, &title, &date)
+            .then(|| div().flex_1().min_w_0().flex().justify_end().whitespace_nowrap().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(date));
         let header = div()
             .flex()
             .flex_col()
             .gap(theme::sz(4.))
             .px(theme::sz(4.))
-            .child(
-                div()
-                    .flex()
-                    .flex_wrap()
-                    .items_baseline()
-                    .gap_x(theme::sz(12.))
-                    .child(div().flex_1().min_w_0().text_size(theme::sz(22.)).line_height(theme::sz(28.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child(match name {
-                        Some(n) => format!("{greeting}, {n}"),
-                        None => greeting.to_string(),
-                    }))
-                    // In a narrow centre the date is cut with an ellipsis, not by the card's edge.
-                    .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).child(day::long(today))),
-            )
+            .child(heads::page_head(None, title, None).children(date))
             .child(div().text_size(theme::sz(13.5)).line_height(theme::sz(19.)).text_color(theme::text_soft()).child(summary));
         let frame = backdrop::glass(theme::sz(18.)).flex().flex_col().gap(theme::sz(cards::GAP)).p(theme::sz(cards::GAP)).pt(theme::sz(16.)).when(theme::is_light(), |d| d.shadow_md()).child(header);
         // The field's edge at rest: the text colour, thin, which shows on glass in each theme
@@ -1248,15 +1249,21 @@ impl Workspace {
             _ => None,
         };
 
-        let pill = |id: &'static str, icon: AnyElement, label: String, which: Option<StartMenu>, cx: &mut Context<Self>| {
-            // A pill is as wide as its words, and no wider than its row: in a centre narrower
-            // than the pill, the words are cut with an ellipsis.
+        // The pills and the second action are one row at any width: first the agent's pill says its
+        // account alone (its mark says the agent), then one pill stands for the three.
+        let fit = cards::start_fit(cards::start_room(centre, crate::glasscode_ui::VOICE), &agent_label, &project_name, &from_label, other.as_ref().map(|(_, label, _)| label.as_str()));
+        // An open list belongs to a pill that shows.
+        if self.today.menu.is_some_and(|menu| (menu == StartMenu::All) != fit.folded) {
+            self.today.menu = None;
+        }
+        let pill = |id: &'static str, icon: AnyElement, label: String, words: String, which: Option<StartMenu>, cx: &mut Context<Self>| {
+            // A pill is as wide as its words, and no wider than its row: past that its words end in "…".
             let list = which.filter(|which| self.today.menu == Some(*which)).map(|which| self.today_start_menu(which, cx));
             let pill = div()
                 .id(id)
                 .flex()
                 .min_w_0()
-                .max_w(theme::sz(240.))
+                .max_w(theme::sz(cards::PILL_MOST))
                 .items_center()
                 .gap(theme::sz(6.))
                 .h(theme::sz(30.))
@@ -1266,12 +1273,16 @@ impl Workspace {
                 .border_color(theme::border())
                 .text_size(theme::sz(12.5))
                 .text_color(theme::text_soft())
+                .aria_label(words.clone())
+                .tooltip(ui::tip(words))
                 .child(icon)
                 .child(div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(label))
                 // One choice: the pill only says what it is.
                 .when_some(which, |d, which| {
-                    d.cursor_pointer()
+                    d.role(gpui::Role::Button)
+                        .cursor_pointer()
                         .hover(|s| s.bg(theme::tint()).text_color(theme::text()))
+                        .active(|s| s.bg(theme::selected()))
                         .child(icons::icon(icons::CHEVRON_DOWN, theme::sz(12.), theme::sz(12.), theme::card_soft_text()))
                         .on_click(cx.listener(move |this, click: &ClickEvent, _, cx| {
                             this.today.menu = this.menu_opens(which.name(), click).then_some(which);
@@ -1279,6 +1290,19 @@ impl Workspace {
                         }))
                 });
             ui::below(pill, list, ui::MenuPlace::default())
+        };
+        let brand = icons::brand(icons::agent_brand(agent), 14.);
+        let soft = |glyph: &'static [u8]| icons::icon(glyph, theme::sz(14.), theme::sz(14.), theme::card_soft_text()).into_any_element();
+        let places = if fit.folded {
+            let some = agents.len() > 1 || projects > 1 || froms.len() > 1;
+            vec![pill("today-start-all", brand, cards::folded_words(&project_name, &from_label), format!("Where a session starts: {agent_label}, in {project_name}, {from_label}"), some.then_some(StartMenu::All), cx)]
+        } else {
+            let account = if fit.short { cards::short_agent(&agent_label).to_string() } else { agent_label.clone() };
+            vec![
+                pill("today-start-agent", brand, account, format!("Agent: {agent_label}"), (agents.len() > 1).then_some(StartMenu::Agent), cx),
+                pill("today-start-project", soft(icons::FOLDER), project_name.clone(), format!("Project: {project_name}"), (projects > 1).then_some(StartMenu::Project), cx),
+                pill("today-start-from", soft(icons::BRANCH), from_label.clone(), format!("Starts from: {from_label}"), (froms.len() > 1).then_some(StartMenu::From), cx),
+            ]
         };
         let other_button = other.map(|(glyph, label, words)| {
             div()
@@ -1290,20 +1314,25 @@ impl Workspace {
                 .items_center()
                 .gap(theme::sz(6.))
                 .h(theme::sz(30.))
-                .px(theme::sz(10.))
+                .px(theme::sz(if fit.words { 10. } else { 8. }))
                 .rounded(theme::sz(8.))
                 .text_size(theme::sz(12.5))
                 .font_weight(FontWeight::MEDIUM)
                 .tooltip(ui::tip(words))
                 .map(|d| {
                     if can_send {
-                        d.bg(theme::tint()).text_color(theme::text()).cursor_pointer().hover(|s| s.bg(theme::hover())).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.today_other(window, cx)))
+                        d.bg(theme::tint())
+                            .text_color(theme::text())
+                            .cursor_pointer()
+                            .hover(|s| s.bg(theme::hover()))
+                            .active(|s| s.bg(theme::selected()))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.today_other(window, cx)))
                     } else {
                         d.text_color(theme::card_soft_text())
                     }
                 })
                 .child(icons::icon(glyph, theme::sz(14.), theme::sz(14.), if can_send { theme::text_soft() } else { theme::card_soft_text() }))
-                .child(label)
+                .when(fit.words, |d| d.child(label))
         });
         // Send is the one filled thing of the page: the accent, paler until there are words.
         let mut send_fill = theme::accent();
@@ -1311,26 +1340,14 @@ impl Workspace {
             send_fill.a *= 0.38;
         }
         let send_words = if asking { format!("Ask {manager_name} (Enter)") } else { "Start a session (Enter)".to_string() };
-        // The pills wrap in a narrow centre; Send stays at the right end.
+        // One row at any width; Send stays at its right end.
         let pills = div()
             .flex()
             .items_end()
             .gap(theme::sz(8.))
             .px(theme::sz(12.))
             .pb(theme::sz(12.))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .flex_wrap()
-                    .items_center()
-                    .gap(theme::sz(6.))
-                    .child(pill("today-start-agent", icons::brand(icons::agent_brand(agent), 14.), agent_label, (agents.len() > 1).then_some(StartMenu::Agent), cx))
-                    .child(pill("today-start-project", icons::icon(icons::FOLDER, theme::sz(14.), theme::sz(14.), theme::card_soft_text()).into_any_element(), project_name, (projects > 1).then_some(StartMenu::Project), cx))
-                    .child(pill("today-start-from", icons::icon(icons::BRANCH, theme::sz(14.), theme::sz(14.), theme::card_soft_text()).into_any_element(), from_label, (froms.len() > 1).then_some(StartMenu::From), cx))
-                    .children(other_button),
-            )
+            .child(div().flex().flex_1().min_w_0().items_center().gap(theme::sz(cards::PILL_GAP)).children(places).children(other_button))
             .when(crate::glasscode_ui::VOICE, |d| d.child(cards::mic_button().on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.voice_open(window, cx)))))
             .child(
                 div()
@@ -1345,7 +1362,7 @@ impl Workspace {
                     .rounded_full()
                     .bg(send_fill)
                     .tooltip(ui::tip(send_words))
-                    .when(can_send, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.today_enter(false, window, cx))))
+                    .when(can_send, |d| d.cursor_pointer().hover(|s| s.opacity(0.88)).active(|s| s.opacity(0.76)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.today_enter(false, window, cx))))
                     .child(icons::icon(icons::SEND, theme::sz(17.), theme::sz(17.), theme::on_accent())),
             );
         let why_not = enter.why_not.clone();
@@ -1418,10 +1435,36 @@ impl Workspace {
         motion::fade_in("today-start", frame.child(field).children(tries).children(thread)).into_any_element()
     }
 
+    /// A choice of the start box's list is made. The list of one pill closes; the one of all three
+    /// stays, as there may be more to choose in it.
+    fn today_start_picked(&mut self, cx: &mut Context<Self>) {
+        if self.today.menu != Some(StartMenu::All) {
+            self.today.menu = None;
+        }
+        cx.notify();
+    }
+
     /// The open list of a pill of the start box.
     fn today_start_menu(&self, which: StartMenu, cx: &mut Context<Self>) -> AnyElement {
+        let rows = match which {
+            // Each part that has a choice, under its name.
+            StartMenu::All => [("Agent", StartMenu::Agent), ("Project", StartMenu::Project), ("Starts from", StartMenu::From)]
+                .into_iter()
+                .map(|(name, part)| (name, self.today_start_rows(part, cx)))
+                .filter(|(_, rows)| rows.len() > 1)
+                .enumerate()
+                .flat_map(|(i, (name, rows))| (i > 0).then(|| ui::menu_line().into_any_element()).into_iter().chain([ui::menu_title(name).into_any_element()]).chain(rows).collect::<Vec<_>>())
+                .collect(),
+            which => self.today_start_rows(which, cx),
+        };
+        ui::menu("today-start-menu", 280.).max_h(theme::sz(if which == StartMenu::All { 420. } else { 320. })).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(rows).into_any_element()
+    }
+
+    /// The choices of one pill of the start box.
+    fn today_start_rows(&self, which: StartMenu, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let choice = |id: String, label: String, on: bool| ui::menu_row(SharedString::from(id), label, None, on, true);
-        let rows: Vec<AnyElement> = match which {
+        match which {
+            StartMenu::All => Vec::new(),
             StartMenu::Agent => {
                 let (agent_now, account_now, _) = self.start_agent();
                 self.start_agents()
@@ -1432,8 +1475,7 @@ impl Workspace {
                         choice(format!("today-agent-{i}"), label, on)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.today.start_agent = Some((agent, account.clone()));
-                                this.today.menu = None;
-                                cx.notify();
+                                this.today_start_picked(cx);
                             }))
                             .into_any_element()
                     })
@@ -1453,15 +1495,14 @@ impl Workspace {
                                 // the agent is the new project's default until it is changed.
                                 this.today.start_from = None;
                                 this.today.start_agent = None;
-                                this.today.menu = None;
-                                cx.notify();
+                                this.today_start_picked(cx);
                             }))
                             .into_any_element()
                     })
                     .collect()
             }
             StartMenu::From => {
-                let Some((project_id, _)) = self.start_project() else { return div().into_any_element() };
+                let Some((project_id, _)) = self.start_project() else { return Vec::new() };
                 let now = self.start_from(&project_id).0;
                 self.start_froms(&project_id)
                     .into_iter()
@@ -1471,15 +1512,13 @@ impl Workspace {
                         choice(format!("today-from-{i}"), label, on)
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 this.today.start_from = path.clone();
-                                this.today.menu = None;
-                                cx.notify();
+                                this.today_start_picked(cx);
                             }))
                             .into_any_element()
                     })
                     .collect()
             }
-        };
-        ui::menu("today-start-menu", 280.).max_h(theme::sz(320.)).on_mouse_down_out(cx.listener(Self::press_beside_menu)).children(rows).into_any_element()
+        }
     }
 
     // ----- the page --------------------------------------------------------------------------------
@@ -1497,10 +1536,12 @@ impl Workspace {
         let focused = self.today.start.read(cx).focus_handle_clone().is_focused(window);
         // What the manager knows of the sessions it manages, read once for this frame.
         let managed = self.manager_session_lines();
-        let start = part(Part::Start, || self.today_start_box(&view, waiting_sessions, focused, &managed, cx));
+        let needs: Vec<cards::Need> =
+            if self.today.debug_sample { sample::needs() } else { self.today_needs().into_iter().map(|n| cards::Need { title: n.title, what: n.what, agent: n.agent, failing: n.failing, open: n.open }).collect() };
+        let start = part(Part::Start, || self.today_start_box(&view, waiting_sessions, needs.len(), focused, &managed, cx));
         // The picture the manager explains, while it explains one: between its box and the cards.
         let picture = self.render_scene_card(cx);
-        let grid = part(Part::Cards, || self.today_grid(&view, columns, &managed, cx));
+        let grid = part(Part::Cards, || self.today_grid(&view, &needs, columns, &managed, cx));
         let list = part(Part::List, || self.today_list(&view, cx));
         let content = div().w_full().flex().justify_center().child(
             div().w_full().max_w(theme::sz(1000.)).flex().flex_col().gap(theme::sz(cards::GAP)).px(theme::sz(22.)).pt(theme::sz(28.)).pb(self.foot(40.)).child(start).children(picture).child(grid).child(list),
@@ -1553,12 +1594,11 @@ impl Workspace {
     /// The cards, in a grid of three, two or one columns. The cards of a row are as high as each
     /// other, and a list scrolls in its card. Each card fades in when Today first shows, one
     /// after the other.
-    fn today_grid(&self, view: &TodayView, columns: usize, managed: &[glasscode_core::manager::SessionInfo], cx: &mut Context<Self>) -> AnyElement {
+    fn today_grid(&self, view: &TodayView, needs: &[cards::Need], columns: usize, managed: &[glasscode_core::manager::SessionInfo], cx: &mut Context<Self>) -> AnyElement {
         let today = day::today();
         let today_iso = day::iso(today);
         let (sample, waits) = (self.today.debug_sample, self.today.debug_loading);
-        let needs: Vec<cards::Need> = if sample { sample::needs() } else { self.today_needs().into_iter().map(|n| cards::Need { title: n.title, what: n.what, agent: n.agent, failing: n.failing, open: n.open }).collect() };
-        let needs = cards::needs(&needs, self.control.approvals.len());
+        let needs = cards::needs(needs, self.control.approvals.len());
         let items: Vec<Item> = view.items().cloned().collect();
         let mut upcoming = if sample { sample::coming_up() } else { cards::coming_up(&items, today) };
         if !sample {
@@ -1769,9 +1809,9 @@ impl Workspace {
                         div()
                             .id(SharedString::from(format!("today-section-{}", section.key())))
                             .flex()
-                            .items_baseline()
-                            .gap_2()
-                            .pb_2()
+                            .items_center()
+                            .gap(theme::sz(8.))
+                            .pb(theme::sz(8.))
                             .border_b_1()
                             .border_color(theme::border())
                             .cursor_pointer()
@@ -1781,9 +1821,8 @@ impl Workspace {
                                 }
                                 cx.notify();
                             }))
-                            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(theme::sz(14.)).text_color(theme::text()).child(s.title.clone()))
-                            .child(div().text_size(theme::sz(13.)).text_color(theme::card_soft_text()).child(s.items.len().to_string()))
-                            .child(div().ml_auto().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).hover(|st| st.text_color(theme::text())).child(if open { "Hide" } else { "Show" })),
+                            .child(heads::card_head(None, s.title.clone(), Some(s.items.len().to_string().into())).flex_1())
+                            .child(div().flex_none().text_size(theme::sz(12.5)).text_color(theme::card_soft_text()).hover(|st| st.text_color(theme::text())).child(if open { "Hide" } else { "Show" })),
                     )
                     .when(open && s.items.is_empty(), |d| {
                         d.child(div().py_3().px_1().text_size(theme::sz(13.)).text_color(theme::card_soft_text()).child(if section == Section::Focus { "Star up to three tasks to keep them here." } else { "Nothing here." }))
@@ -1801,7 +1840,7 @@ impl Workspace {
             .pt(theme::sz(16.))
             .pb(theme::sz(20.))
             .when(theme::is_light(), |d| d.shadow_md())
-            .child(div().text_size(theme::sz(15.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::text()).child("Your list"))
+            .child(heads::card_head(Some(heads::mark(icons::LIST, theme::card_soft_text())), "Your list", None))
             .child(filters)
             .child(add)
             .children(sections)
@@ -1902,6 +1941,8 @@ impl Workspace {
             .gap(theme::sz(2.))
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
+            // In a narrow page they lie over the end of the row, and the words keep its width.
+            .when(cards::actions_over(self.panels().centre), |d| d.absolute().top(theme::sz(4.)).right(theme::sz(4.)).p(theme::sz(2.)).rounded(theme::sz(10.)).border_1().border_color(theme::border()).bg(theme::dialog()))
             .when(!done && !is_recurring, |row| {
                 row.child(
                     icon_button(format!("today-star-{index}"), if b.focus { icons::STAR_FILLED } else { icons::STAR }, if b.focus { crate::sidebar::attention() } else { theme::card_soft_text() })
@@ -1948,6 +1989,7 @@ impl Workspace {
         div()
             .id(SharedString::from(format!("today-item-{index}")))
             .group(group)
+            .relative()
             .flex()
             .items_start()
             .gap_3()
@@ -2066,19 +2108,12 @@ impl Workspace {
             TodayTab::Activity => self.today_agent_log(cx),
             _ => self.today_inbox(needs, cx),
         };
-        panel.child(ui::scroll_area("today-right", &self.today.side_scroll, div().flex().flex_col().gap(theme::sz(22.)).p(theme::sz(14.)).child(content))).into_any_element()
+        panel.child(ui::scroll_area("today-right", &self.today.side_scroll, div().flex().flex_col().gap(theme::sz(22.)).p(theme::sz(14.)).pb(self.foot(14.)).child(content))).into_any_element()
     }
 
+    /// The head of a part of the panel, with a line under it.
     fn panel_heading(title: &str, count: Option<usize>) -> gpui::Div {
-        div()
-            .flex()
-            .items_baseline()
-            .gap_2()
-            .pb_2()
-            .border_b_1()
-            .border_color(theme::border())
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_size(theme::sz(14.)).text_color(theme::text_strong()).child(title.to_string()))
-            .when_some(count, |d, n| d.child(div().text_size(theme::sz(13.)).text_color(theme::faint()).child(n.to_string())))
+        heads::card_head(None, title.to_string(), count.map(|n| n.to_string().into())).pb(theme::sz(8.)).border_b_1().border_color(theme::border())
     }
 
     /// Inbox: the requests that wait for an OK, then the sessions that wait for an answer and
@@ -2120,15 +2155,18 @@ impl Workspace {
             .flex_col()
             .gap(theme::sz(22.))
             .when(!approvals.is_empty(), |d| d.child(div().flex().flex_col().gap(theme::sz(12.)).child(Self::panel_heading("Asks for your OK", Some(approvals.len()))).children(approvals)))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(theme::sz(2.))
-                    .child(Self::panel_heading("Needs you", Some(count)))
-                    .when(needs_rows.is_empty(), |d| d.child(div().py_3().px_1().text_size(theme::sz(13.)).text_color(theme::faint()).child(cards::NEEDS_EMPTY)))
-                    .children(needs_rows),
-            )
+            // With requests above and nothing else, the panel does not say that nothing waits.
+            .when(count > 0 || self.control.approvals.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(theme::sz(2.))
+                        .child(Self::panel_heading("Needs you", (count > 0).then_some(count)))
+                        .when(needs_rows.is_empty(), |d| d.child(div().py_3().px_1().text_size(theme::sz(13.)).text_color(theme::muted()).child(cards::NEEDS_EMPTY)))
+                        .children(needs_rows),
+                )
+            })
             .into_any_element()
     }
 
@@ -2233,24 +2271,23 @@ impl Workspace {
                     .into_any_element()
             })
             .collect();
+        // The count beside it is of the lines, so the head says how many of them are turns.
         let heading = match (all, turns) {
             (true, _) => "Every event today".to_string(),
-            (false, 1) => "Turns and work today: 1 turn".to_string(),
-            (false, turns) => format!("Turns and work today: {turns} turns"),
+            (false, 0) => "Work today".to_string(),
+            (false, 1) => "Work today, 1 turn".to_string(),
+            (false, turns) => format!("Work today, {turns} turns"),
         };
         // M14: the same events as `glasscode events`, one click away.
-        let toggle = div()
-            .id("today-journal-all")
-            .cursor_pointer()
-            .px_1()
+        let toggle = ui::word_link("today-journal-all", if all { "Turns and work only" } else { "Every event" })
             .text_size(theme::sz(12.))
-            .text_color(theme::accent())
-            .child(if all { "Turns and work only" } else { "Every event" })
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.today.journal_all = !this.today.journal_all;
                 cx.notify();
             }));
-        Some(div().flex().flex_col().pt(theme::sz(12.)).child(Self::panel_heading(&heading, Some(lines.len()))).child(toggle).children(rows).into_any_element())
+        let none = lines.is_empty().then(|| div().px(theme::sz(4.)).py(theme::sz(6.)).text_size(theme::sz(12.5)).text_color(theme::muted()).child("No turn and no work yet today."));
+        let head = Self::panel_heading(&heading, (!lines.is_empty()).then_some(lines.len()));
+        Some(div().flex().flex_col().pt(theme::sz(12.)).child(head).children(none).children(rows).child(div().flex().pt(theme::sz(4.)).child(toggle)).into_any_element())
     }
 
     /// v2 (M60): work intake found and left for the person: each item, why intake did not take
@@ -2335,7 +2372,18 @@ impl Workspace {
     }
 }
 
-/// A command for an approval card: at most a few lines, the rest trimmed.
+/// The day in one sentence (`TodayView::summary_with`). It says that nothing waits only when the
+/// page's "Needs you" has nothing either: failing checks and what the manager holds are in there
+/// and not among the board's own things. `needs`: how many rows that card has besides the requests.
+fn day_words(view: &TodayView, sessions: usize, approvals: usize, needs: usize) -> String {
+    let quiet = view.due == 0 && view.asked == 0 && sessions == 0 && approvals == 0;
+    match needs {
+        1 if quiet => "1 thing needs you.".to_string(),
+        n if quiet && n > 1 => format!("{n} things need you."),
+        _ => view.summary_with(sessions, approvals),
+    }
+}
+
 /// Whether card `id` is a pending action (v2), answered through the `approvals.decide` op.
 fn pending_card(ws: &Workspace, id: u64) -> bool {
     ws.control.approvals.iter().any(|a| a.id == id && a.pending.is_some())
