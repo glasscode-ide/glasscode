@@ -377,7 +377,7 @@ impl Workspace {
         out.push(titled_group("Trust level", "What the manager may do in each project. A change shows what it does first, and counts only once you confirm it.", rows));
 
         // What each level allows: the gate's own table.
-        out.push(titled_group("What each level allows", "From the gate's default table; a project's conditions and your own rules come on top.", vec![wide_row(level_table(&table_lines()))]));
+        out.push(titled_group("What each level allows", "What the levels are from the start. A project's conditions and your own rules come on top.", vec![wide_row(level_table(&table_lines()))]));
 
         // Playbooks.
         let mut books: Vec<Div> = Vec::new();
