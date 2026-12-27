@@ -25,15 +25,16 @@ becomes the text of the GitHub release.
   "finished", until you open it. A small model reads only the endings the rules cannot (it runs on
   the session's own account, without tools). The manager knows it too: when it sent the session a
   message, it says the answer in the chat and aloud.
-- Show me how: a short narrated cartoon film that explains a session, a pull request or a topic.
-  "Show me how…" in a session's "…" menu opens a tab where you pick what to explain, the length
-  (30 seconds to 5 minutes), the narrator and the voice. An agent of yours writes the storyboard in
-  a session of its own, and Glasscode draws and records the film on your computer, with the
-  computer's own voice or with Gemini's and a key of yours. You can look at the storyboard before
-  anything is recorded, and ask for changes. A button on a pull request makes a film of it, or plays
-  the one there is; "Catch me up" makes one of what a session did while you were away, and the Films
-  page lists all of them. It needs Node.js 20.9 or newer; the first film fetches the rest. Tried on
-  Windows only
+- Show me how: a narrated cartoon film that explains a session, a pull request or a topic, which
+  can be your code or anything else. "Show me how…" in a session's "…" menu opens a tab where you
+  pick what to explain, the length (as long as it needs, or 30 seconds to 5 minutes), the narrator
+  and the voice. An agent of yours, in a session of its own, first plans the lesson as a plain story
+  with one metaphor and one worked example, and then writes the storyboard. Glasscode draws and
+  records the film on your computer, with the computer's own voice or with Gemini's and a key of
+  yours. You can look at the storyboard before anything is recorded, and ask for changes. A button
+  on a pull request makes a film of it, or plays the one there is; "Catch me up" makes one of what a
+  session did while you were away, and the Films page lists all of them. It needs Node.js 20.9 or
+  newer; the first film fetches the rest. Tried on Windows only
   ([`docs/show-me-how.md`](docs/show-me-how.md)).
 - `glasscode video make`, `list`, `open` and `check`, and the commands an agent makes a film with.
   A command that takes minutes, such as `video render` or `project import`, shows how far it is, and

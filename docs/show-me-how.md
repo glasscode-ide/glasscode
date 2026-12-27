@@ -1,18 +1,21 @@
 # Show me how
 
-Show me how makes a short cartoon film, with a narrator, that explains a session, a pull request
-or a topic. An agent of yours reads what happened, writes a storyboard, and Glasscode draws and
-records it on your computer. The film is an ordinary video file that you can keep or send.
+Show me how makes a cartoon film, with a narrator, that explains a session, a pull request or a
+topic. An agent of yours reads what happened, plans a lesson, writes a storyboard, and Glasscode
+draws and records it on your computer. The film is an ordinary video file that you can keep or send.
 
 A film can be wrong, because an agent wrote it. The last message of its session names its sources
-(files, lines, commits), so check those before you pass a film on.
+(files, lines, commits), so check those before you pass a film on. Of a subject that is not in your
+code it says "general knowledge": then the film is what the agent knows, and nothing here proves it.
 
 ## Make a film
 
 1. Open the "…" menu of a session, in the sidebar or in the session's header, and choose
    **Show me how…**. A tab opens beside the session.
 2. At the top of the box, pick what to explain: this session, its pull request, or a topic you
-   type. The text can narrow a session or a pull request: "only the change in the checker".
+   type. The text can narrow a session or a pull request: "only the change in the checker". A topic
+   can be about your code ("how the cache forgets") or about anything else ("the difference between
+   a support vector machine and logistic regression"). It can also say who the film is for.
 3. Under the text, pick the length, the narrator and the voice, and which agent writes it when you
    have more than one.
 4. Press **Make film**.
@@ -45,18 +48,29 @@ back to the film you have stays above it.
   session that the manager or another program started cannot start a film, and says so.
 - **A terminal.** `glasscode video make` (below).
 
+### How a film explains
+
+The agent plans the lesson before it writes a scene: one question, told as a story for someone who
+has never met the subject, with one metaphor and one example that go through the whole film. The
+jokes come after that. What it planned is in `lesson.md`, beside the storyboard, until the session's
+folder is cleaned.
+
 ### Lengths
 
 | Length | About |
 |---|---|
+| As long as it needs | what the explanation takes: the agent plans it first, then sets the length |
 | Quick | 30 seconds |
 | Standard | 1 minute |
 | Long | 2 minutes |
 | Walkthrough | up to 5 minutes |
 
-The length is what the agent aims at; a film is often a few seconds longer.
+A new film is as long as it needs, unless you pick another length or have one in Settings. With a
+length of your own the agent explains less, not faster. The length is what it aims at; a film is
+often a few seconds longer.
 
-**A walkthrough** that does not fit into five minutes becomes two to four chapters. Each chapter is
+**A film that needs more than five minutes** becomes two to four chapters, when it is as long as it
+needs or a walkthrough. Each chapter is
 a film of its own, and the Films page shows them as one card; a click on it opens the tab, where you
 pick one. The tab says "chapter 2 of 3" while they are made, and you are told once, when all are
 there.
@@ -87,7 +101,8 @@ of only those turns. The tab has the same as "What I missed".
 | This computer's voice | The voice of Windows or macOS. Nothing leaves the computer |
 | None | Text and music |
 
-Gemini needs a key of your own. Google gives them free, with a limit for each day:
+Gemini needs a key of your own. Google gives them free, with a limit for each day, of which a longer
+film uses more:
 
 1. Open **Settings › Integrations › Show me how**. "Add a key" in the tab leads there.
 2. Press **Open Google AI Studio** and make a key.
