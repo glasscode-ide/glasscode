@@ -142,6 +142,17 @@ pub fn chip_width(text: &str) -> f32 {
     2. * 7. + 7. + 5. + text.chars().count() as f32 * 6.2
 }
 
+/// The reader's head is one line. These are its parts: the margins and the gaps, the mark and the
+/// ID, the least of the branch that still says which one it is, "Open on GitHub", and the two icon
+/// buttons at its end.
+const READER_HEAD: [f32; 5] = [24. + 5. * 8., 18. + 72., 90., 140., 2. * 28.];
+
+/// The button that opens a ticket where it is has its words in a reader `width` wide; in a narrower
+/// one it is its icon, and the branch keeps its least.
+pub fn open_has_words(width: f32) -> bool {
+    width >= READER_HEAD.iter().sum::<f32>()
+}
+
 /// The width of "+2".
 const MORE: f32 = 30.;
 
@@ -209,6 +220,13 @@ mod tests {
         let beside = chip_width("Due Dec 4") + ROW_GAP + WORK + ROW_GAP;
         assert_eq!(labels_shown(room, 72., 24, beside, &labels), 3);
         assert!(labels_shown(room, 72., 90, beside, &labels) < 3);
+    }
+
+    /// The reader is 540 wide, 482 in a window 900 wide, and as narrow as 320 when dragged.
+    #[test]
+    fn the_readers_link_is_an_icon_only_in_a_narrow_reader() {
+        assert!(open_has_words(540.) && open_has_words(482.));
+        assert!(!open_has_words(411.) && !open_has_words(320.));
     }
 
     #[test]

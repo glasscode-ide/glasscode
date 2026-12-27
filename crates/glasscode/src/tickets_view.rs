@@ -32,8 +32,6 @@ use crate::ui;
 use crate::workspace::{Side, Workspace};
 
 pub(crate) const READER_WIDTH: f32 = 540.;
-/// From this width on the button that opens a ticket where it is has its words.
-const READER_NAMES_FROM: f32 = 440.;
 /// The strength of the backdrop behind the Board and the Pull requests page: Today's, as they
 /// are pages of the same kind (cards on glass).
 pub(crate) const BACKDROP: f32 = 0.85;
@@ -1356,7 +1354,7 @@ impl Workspace {
             let branch_copy = branch.clone();
             // One line: the branch is what gets shorter, and in a narrow panel the way out to the
             // service is its icon.
-            let named = this.tickets.expanded || this.reader_width() / theme::scale() >= READER_NAMES_FROM;
+            let named = this.tickets.expanded || board_fit::open_has_words(this.reader_width() / theme::scale());
             div()
                 .flex()
                 .flex_none()
