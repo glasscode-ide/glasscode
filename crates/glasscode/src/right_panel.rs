@@ -247,7 +247,18 @@ impl Workspace {
                     .px_2p5()
                     .children(rows)
                     .when(self.changes.is_empty(), |d| {
-                        d.child(div().pt_3().px_1().text_size(theme::sz(13.5)).text_color(theme::muted()).child(if loaded { format!("Clean on {branch}: nothing to commit.") } else { "Checking…".to_string() }))
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .pt_3()
+                                .px_1()
+                                .text_size(theme::sz(13.))
+                                .text_color(theme::muted())
+                                .child(if loaded { "No changes to commit." } else { "Checking…" })
+                                .when(loaded, |d| d.child(div().flex().min_w_0().child(crate::centre_head::path_in("changes-branch", branch.clone(), 12., theme::muted())))),
+                        )
                     }),
             )
             .when(!self.changes.is_empty(), |d| {

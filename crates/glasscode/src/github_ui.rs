@@ -5,11 +5,12 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use gpui::{AnyElement, ClickEvent, Context, Entity, FontWeight, Hsla, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, ClickEvent, Context, Entity, FontWeight, Hsla, SharedString, Window, div, prelude::*, relative};
 use glasscode_core::github::{self, CheckState, PrDetails, PreviewConfig, ReviewThread};
-use glasscode_core::model::AgentKind;
+use glasscode_core::model::{AgentKind, Session};
 
 use crate::center::{Center, open_url};
+use crate::pr_status::PrStatus;
 use crate::text_input::{InputEvent, TextInput};
 use crate::theme;
 use crate::ui;
@@ -228,6 +229,14 @@ pub fn checks_summary(counts: CheckCounts, merge_state: &str, base: &str) -> Str
     parts.join(" · ")
 }
 
+/// The pull request a session's tabs show: the open one of its branch (`own`), else the one that the
+/// session was started to carry on with (`link`), when that is of the same repository. The branch of
+/// that one can be in a fork, where a push of this session's branch does not go, so no tab offers to
+/// push it and open another.
+fn shown_number(own: Option<u64>, link: Option<(String, u64)>, repo: &str) -> Option<u64> {
+    own.or_else(|| link.filter(|(of, _)| of.eq_ignore_ascii_case(repo)).map(|(_, number)| number))
+}
+
 /// The dashed box a switch and what Glasscode does by itself sit in.
 fn auto_box(border: Hsla) -> gpui::Div {
     div().flex().items_start().gap_2p5().mt_2p5().px_3().py_2p5().rounded_lg().border_1().border_dashed().border_color(border)
@@ -240,7 +249,14 @@ impl Workspace {
         }
         let session = self.active_session()?;
         let status = self.prs.map.get(&session.id)?;
-        Some(Target { repo: status.repo.clone()?, number: status.pr.as_ref()?.number, worktree: session.worktree.clone() })
+        let repo = status.repo.clone()?;
+        let number = self.gh_number(session, status, &repo)?;
+        Some(Target { repo, number, worktree: session.worktree.clone() })
+    }
+
+    /// The number of the pull request that the tabs of `session` show ([`shown_number`]).
+    fn gh_number(&self, session: &Session, status: &PrStatus, repo: &str) -> Option<u64> {
+        shown_number(status.pr.as_ref().map(|pr| pr.number), self.state.pr_link(&session.id), repo)
     }
 
     /// Every tick: keep the shown PR fresh while its Checks or Pull request tab is open: every
@@ -529,8 +545,8 @@ impl Workspace {
         let Some(status) = status else {
             return Some(div().p_4().text_size(theme::sz(13.)).text_color(theme::muted()).child("Looking for this branch's pull request…").into_any_element());
         };
-        status.repo.as_ref()?;
-        let Some(pr) = status.pr.as_ref() else {
+        let repo = status.repo.clone()?;
+        let Some(number) = self.gh_number(session, status, &repo) else {
             // No PR yet for this branch.
             let busy = self.gh.busy.clone();
             let account = self.github_account_for(&session.project_id).map(|a| format!(", as {a}")).unwrap_or_default();
@@ -548,7 +564,8 @@ impl Workspace {
                             .border_color(theme::border())
                             .bg(theme::raised())
                             .shadow_sm()
-                            .child(div().text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD).child(format!("No pull request for {}", status.branch)))
+                            .child(div().text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD).child("No pull request yet"))
+                            .child(div().flex().min_w_0().child(crate::centre_head::path_in("gh-branch", status.branch.clone(), 12., theme::text_soft())))
                             .child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(format!("Pushes the branch and opens a draft pull request titled from its commits{account}.")))
                             .child(div().flex().mt_1().child(match busy {
                                 Some(text) => ui::disabled_button("gh-open-draft", text).into_any_element(),
@@ -560,13 +577,12 @@ impl Workspace {
                     .into_any_element(),
             );
         };
-        let repo = status.repo.clone().unwrap_or_default();
-        let key: PrKey = (repo.clone(), pr.number);
+        let key: PrKey = (repo.clone(), number);
         let details = self.gh.details.get(&key);
         let refresh = self.gh_refresh_link(&key, cx);
         let mut body = div().flex().flex_col().gap_2().px_3().pt_3();
         let Some(d) = details else {
-            let text = self.gh.errors.get(&key).cloned().unwrap_or_else(|| format!("Loading #{}…", pr.number));
+            let text = self.gh.errors.get(&key).cloned().unwrap_or_else(|| format!("Loading #{number}…"));
             return Some(body.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(text)).into_any_element());
         };
 
@@ -617,7 +633,18 @@ impl Workspace {
         // The card of its film has "Make a new film" in its menu.
         let film = self.film_of_pull_request(&repo, d.number, &session.id, cx).unwrap_or_else(|| div().flex().mt_1().child(explain).into_any_element());
         let url = d.url.clone();
-        let mut meta: Vec<AnyElement> = vec![div().child(format!("{} → {}", d.head, d.base)).into_any_element()];
+        // A long branch gives way at its start; the base is most often short.
+        let branches = div()
+            .flex()
+            .min_w_0()
+            .max_w_full()
+            .gap(theme::sz(5.))
+            .child(crate::centre_head::path_in("gh-head", d.head.clone(), 12., theme::muted()))
+            .child(div().flex_none().max_w(relative(0.5)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(format!("→ {}", d.base)));
+        let mut meta: Vec<AnyElement> = vec![branches.into_any_element()];
+        if status.pr.is_none() {
+            meta.push(div().child("this session was started from it").into_any_element());
+        }
         match d.merge_state.as_str() {
             "DIRTY" => meta.push(div().text_color(theme::removed()).child("conflicts with base").into_any_element()),
             "BEHIND" => meta.push(div().text_color(theme::modified()).child(format!("behind {}", d.base)).into_any_element()),
@@ -952,14 +979,14 @@ impl Workspace {
             return Some(note("Looking for this branch's pull request…".into()));
         };
         let repo = status.repo.clone()?;
-        let Some(pr) = status.pr.as_ref() else {
-            return Some(note(format!("Checks run on a pull request, and {} has none yet. The Pull request tab opens one.", status.branch)));
+        let Some(number) = self.gh_number(session, status, &repo) else {
+            return Some(note("Checks run on a pull request, and this branch has none yet. The Pull request tab opens one.".into()));
         };
-        let key: PrKey = (repo.clone(), pr.number);
+        let key: PrKey = (repo.clone(), number);
         let refresh = self.gh_refresh_link(&key, cx);
         let mut body = div().flex().flex_col().gap_2().px_3().pt_3();
         let Some(d) = self.gh.details.get(&key) else {
-            let text = self.gh.errors.get(&key).cloned().unwrap_or_else(|| format!("Loading #{}…", pr.number));
+            let text = self.gh.errors.get(&key).cloned().unwrap_or_else(|| format!("Loading #{number}…"));
             return Some(body.child(div().text_size(theme::sz(13.)).text_color(theme::muted()).child(text)).into_any_element());
         };
         let counts = check_counts(&d.checks);
@@ -1302,6 +1329,16 @@ mod tests {
     }
 
     /// The Checks tab and the CI answer of the Pull request tab count the same way.
+    /// A session started from a pull request of a fork shows that one, not an offer to push.
+    #[test]
+    fn a_session_shows_its_branchs_pull_request_or_the_one_it_was_started_from() {
+        let from = || Some(("acme/shop".to_string(), 38));
+        assert_eq!(shown_number(None, from(), "Acme/shop"), Some(38), "the link is kept in small letters");
+        assert_eq!(shown_number(Some(42), from(), "acme/shop"), Some(42), "its own comes first");
+        assert_eq!(shown_number(None, None, "acme/shop"), None);
+        assert_eq!(shown_number(None, from(), "acme/app"), None, "of another repository");
+    }
+
     #[test]
     fn checks_are_counted_and_summed_up() {
         let checks = [
