@@ -656,7 +656,7 @@ impl Workspace {
         let mut text = format!(
             "{} is on ({state}), running on {}.\nNeeds you: {needs_you} · follow-ups open: {follow_ups} · messages waiting for your OK: {waiting}.",
             settings.name,
-            if on_server { "the server" } else { "this Mac" }
+            if on_server { "the server" } else { crate::platform::this_computer() }
         );
         if !ui.caption.trim().is_empty() {
             text.push_str(&format!("\nLast said: “{}”", crate::ops_run::clip(&ui.caption, 160)));

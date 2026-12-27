@@ -137,6 +137,11 @@ pub fn this_computer_label() -> &'static str {
     THIS.this_computer_label
 }
 
+/// A sentence of the core, which says "this Mac" on every system, with the words of this one.
+pub fn said_here(text: &str) -> String {
+    text.replace("this Mac", THIS.this_computer).replace("This Mac", THIS.this_computer_label)
+}
+
 /// The kind of computer alone, as in "the Mac's microphone": "Mac", "PC".
 pub fn computer() -> &'static str {
     THIS.computer
@@ -239,6 +244,14 @@ mod tests {
         if !cfg!(windows) {
             assert_eq!(words(THIS), words(&MAC));
         }
+    }
+
+    #[test]
+    fn a_sentence_of_the_core_names_the_computer_it_shows_on() {
+        let said = said_here("This Mac: what leaves this Mac asks.");
+        assert_eq!(said, format!("{}: what leaves {} asks.", this_computer_label(), this_computer()));
+        assert_eq!(said_here("Macros stay."), "Macros stay.");
+        assert_eq!(said.contains("Mac"), !cfg!(windows));
     }
 
     #[test]

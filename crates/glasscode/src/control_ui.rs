@@ -1870,7 +1870,7 @@ impl Workspace {
         let agent = approval.caller.agent.unwrap_or(AgentKind::Claude);
         let title = card_title(&approval.caller);
         let body = match &approval.why {
-            Some(why) => format!("{}? ({})", capitalize(&approval.what), why),
+            Some(why) => format!("{}? ({})", capitalize(&approval.what), crate::platform::said_here(why)),
             None => format!("{}?", capitalize(&approval.what)),
         };
         // What the manager asks is a card in its conversation too, where the person talks to it

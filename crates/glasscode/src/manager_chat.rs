@@ -354,7 +354,7 @@ impl Workspace {
                     // Forgetting lets go of what the person said: never from a device's words (G06,
                     // tier 2), which a misheard sentence can make.
                     Asked::Forget(what) => match words.as_ref().and_then(glasscode_core::words::find) {
-                        Some(record) if matches!(record.origin, glasscode_core::words::Origin::Device(_)) => "Forgetting needs your own typed words: write it in the Manager chat on your Mac.".to_string(),
+                        Some(record) if matches!(record.origin, glasscode_core::words::Origin::Device(_)) => format!("Forgetting needs your own typed words: write it in the Manager chat on your {}.", crate::platform::computer()),
                         _ => q::forget(&memory, &what),
                     },
                     Asked::Remember(fact) => match words.as_ref().and_then(glasscode_core::words::find) {
@@ -1857,7 +1857,7 @@ impl Workspace {
                     .into_any_element()
             }
             Kind::Error => note().bg(theme::error_bg()).text_color(theme::error_text()).text_size(theme::sz(size - 1.)).child(item.text.clone()).into_any_element(),
-            // An approval card, inline (M21.2): Allow and Deny while it waits (ux-14, M52.2).
+            // An approval card, inline (M21.2): Approve and Deny while it waits (ux-14, M52.2).
             Kind::Card { pending } if self.chat_card_waits(pending) => {
                 let number = self.control.approvals.iter().find(|a| a.pending.as_ref().is_some_and(|p| &p.id == pending)).map(|a| a.id).unwrap_or_default();
                 let decide = |answer: &'static str, label: &'static str, cx: &mut Context<Self>| {
@@ -1873,7 +1873,7 @@ impl Workspace {
                     .text_color(theme::text())
                     .child(div().flex().items_center().gap(theme::sz(6.)).child(crate::ui::dot(theme::attention())).child(small("Waiting for you", theme::text_soft())))
                     .child(item.text.clone())
-                    .child(div().flex().gap(theme::sz(8.)).child(decide("allow", "Allow", cx)).child(decide("deny", "Deny", cx)))
+                    .child(div().flex().gap(theme::sz(8.)).child(decide("allow", "Approve", cx)).child(decide("deny", "Deny", cx)))
                     .into_any_element()
             }
             Kind::Card { .. } => note().border_1().border_color(theme::border()).text_color(theme::text_soft()).child(small("Decided", theme::muted())).child(item.text.clone()).into_any_element(),

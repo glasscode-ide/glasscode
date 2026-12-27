@@ -194,7 +194,7 @@ impl Workspace {
         if self.acts_as_home() {
             self.migration_run(cx);
         } else {
-            self.show_toast("This Mac is not the manager's home right now: the move runs once it is.", cx);
+            self.show_toast(format!("{} is not the manager's home right now: the move runs once it is.", crate::platform::this_computer_label()), cx);
         }
         cx.notify();
     }

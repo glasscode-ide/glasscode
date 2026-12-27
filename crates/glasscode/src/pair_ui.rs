@@ -173,7 +173,7 @@ fn handle(mut stream: TcpStream, token: &str, server: Option<(&RemoteClient, &Se
     let device = match glasscode_core::gate::pin_phone(&phone.key, &phone.name) {
         Ok(device) => device,
         Err(err) => {
-            respond(&mut stream, "500 Internal Server Error", &json!({ "error": format!("This Mac could not keep the phone's key: {err}") }));
+            respond(&mut stream, "500 Internal Server Error", &json!({ "error": format!("{} could not keep the phone's key: {err}", crate::platform::this_computer_label()) }));
             bail!("could not pin the phone's key: {err}")
         }
     };
@@ -229,7 +229,7 @@ impl Workspace {
             }
         };
         if door.addresses.is_empty() {
-            self.show_toast("Tailscale is not running on this Mac. Start it, then pair your glasses.", cx);
+            self.show_toast(format!("Tailscale is not running on {}. Start it, then pair your glasses.", crate::platform::this_computer()), cx);
             return;
         }
         let listener = match TcpListener::bind("0.0.0.0:0") {

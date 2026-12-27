@@ -216,7 +216,7 @@ impl TodayUi {
             }
         })
         .detach();
-        let add = cx.new(|cx| TextInput::new("Add a task — “Ask Sam about the API token by Friday”", cx).bare());
+        let add = cx.new(|cx| TextInput::new("Add a task, like “Ask Sam about the API token by Friday”", cx).bare());
         cx.subscribe(&add, |this: &mut Workspace, _, event: &InputEvent, cx| match event {
             InputEvent::Submit => this.today_add(cx),
             InputEvent::Changed => this.today_hint(cx),
@@ -982,7 +982,7 @@ impl Workspace {
             TodayOp::Decide { approval, allow, launch, key, sig, shown } => {
                 let card = self.control.approvals.iter().find(|a| a.id == approval).map(|a| (glasscode_core::remote::card_payload(&a.command, a.pending.as_ref().and_then(|p| p.op()).as_ref()).chars().count(), a.allow_here));
                 if launch != self.control.launch {
-                    Err("That card was asked before Glasscode on your Mac started again.".to_string())
+                    Err(format!("That card was asked before Glasscode on your {} started again.", crate::platform::computer()))
                 } else if card.is_none() {
                     Err("That card is not waiting any more.".to_string())
                 } else if allow && !phone_may_allow(shown.as_deref(), card.unwrap_or_default()) {
@@ -2499,7 +2499,18 @@ pub fn render_approval(a: &Approval, compact: bool, open: bool, cx: &mut Context
                         .gap(theme::sz(4.))
                         .child(div().font_weight(FontWeight::SEMIBOLD).text_size(theme::sz(13.5)).line_height(theme::sz(19.)).text_color(theme::text_strong()).child(format!("{} to {}", glasscode_core::caller::who_does(&a.caller.who, "ask"), a.what)))
                         .when(!place.is_empty(), |d| d.child(line(place)))
-                        .when_some(a.why.clone().filter(|_| pending.is_some()), |d, why| d.child(line(format!("Why it asks: {why}.")))),
+                        .when_some(a.why.clone().filter(|_| pending.is_some()), |d, why| {
+                            // The person's own rules made it ask: the way to them is right there.
+                            let by_settings = why.contains(glasscode_core::gate::ASKED_BY_SETTINGS);
+                            d.child(line(format!("Why it asks: {}.", crate::platform::said_here(&why)))).when(by_settings, |d| {
+                                d.child(
+                                    div().flex().ml(theme::sz(-4.)).text_size(theme::sz(12.5)).child(
+                                        ui::word_link(SharedString::from(format!("approval-settings-{id}-{compact}")), "Permission settings")
+                                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(crate::settings_ui::Section::Permissions, window, cx))),
+                                    ),
+                                )
+                            })
+                        }),
                 ),
         )
         .when_some(raw, |d, raw| {

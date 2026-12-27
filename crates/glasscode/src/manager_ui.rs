@@ -1375,7 +1375,7 @@ impl Workspace {
             .into_any_element()
     }
 
-    /// Allow and Reject for a message that waits. A message it must never send has no Allow.
+    /// Approve and Reject for a message that waits. A message it must never send has no Approve.
     fn manager_decide_buttons(&self, msg: &OutMessage, allow_id: impl Into<ElementId>, reject_id: impl Into<ElementId>, cx: &mut Context<Self>) -> Div {
         let allow = msg.id.clone();
         let reject = msg.id.clone();
@@ -1385,7 +1385,7 @@ impl Workspace {
             .items_center()
             .gap(theme::sz(6.))
             .when(msg.tier != Tier::Never, |d| {
-                d.child(small_button(allow_id, "Allow", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                d.child(small_button(allow_id, "Approve", true).on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     cx.stop_propagation();
                     this.v2_decide_message(&allow, true, None);
                     cx.notify();

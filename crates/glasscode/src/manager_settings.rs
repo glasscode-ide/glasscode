@@ -872,11 +872,11 @@ impl Workspace {
         let local = settings.voice.local;
         let local_detail = match &self.vserver.status {
             crate::voice_server::Status::Off if local => "Starts in a moment…".to_string(),
-            crate::voice_server::Status::Off => "Off: nothing of it runs. On: Glasscode runs LiveKit and the voice worker on this Mac, and your glasses reach it over Tailscale.".to_string(),
+            crate::voice_server::Status::Off => format!("Off: nothing of it runs. On: Glasscode runs LiveKit and the voice worker on {}, and your glasses reach it over Tailscale.", crate::platform::this_computer()),
             crate::voice_server::Status::Preparing(what) => what.clone(),
             crate::voice_server::Status::Running => match self.vserver.phone_url() {
-                Some(phone) => format!("Running on this Mac ({}); your glasses reach it at {phone}.", self.vserver.url()),
-                None => format!("Running on this Mac ({}). Tailscale is not running, so only this Mac reaches it.", self.vserver.url()),
+                Some(phone) => format!("Running on {} ({}); your glasses reach it at {phone}.", crate::platform::this_computer(), self.vserver.url()),
+                None => format!("Running on {here} ({}). Tailscale is not running, so only {here} reaches it.", self.vserver.url(), here = crate::platform::this_computer()),
             },
             crate::voice_server::Status::Failed(why) => why.clone(),
         };
@@ -896,7 +896,7 @@ impl Workspace {
                 "In Glasscode, on the phone and on the glasses",
                 Some(self.manager_choice("manager-listen", &[(Listen::Wake, "On the wake word"), (Listen::Hold, "While you hold"), (Listen::Never, "Never")], settings.listen, |m, listen| m.listen = listen, cx)),
             ),
-            row("On this Mac", local_detail, Some(local_control)),
+            row(format!("On {}", crate::platform::this_computer()), local_detail, Some(local_control)),
         ];
         if local {
             let secrets_note = form.secrets_note.borrow().clone().map(|note| format!("{note} ")).unwrap_or_default();

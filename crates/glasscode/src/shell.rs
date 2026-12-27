@@ -845,7 +845,8 @@ impl Workspace {
                         .child(div().flex_shrink(1.).min_w_0().overflow_hidden().text_ellipsis().child(project))
                         .when(!worktree.is_empty(), |d| {
                             d.child(div().flex_none().text_color(theme::faint()).child("/"))
-                                .child(div().flex_shrink(5.).min_w_0().overflow_hidden().text_ellipsis().font_family(theme::MONO_FONT).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(worktree))
+                                // A branch is in the code font; the service of a page is a name.
+                                .child(div().flex_shrink(5.).min_w_0().overflow_hidden().text_ellipsis().when(!matches!(self.view, View::Board | View::PullRequests), |d| d.font_family(theme::MONO_FONT)).text_size(theme::sz(12.)).text_color(theme::text_soft()).child(worktree))
                         }),
                 )
             }))

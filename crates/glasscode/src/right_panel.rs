@@ -20,11 +20,11 @@ fn pull_request_label(width: f32, others: &[&str]) -> &'static str {
 impl Workspace {
     pub(crate) fn render_right_panel(&self, cx: &mut Context<Self>) -> AnyElement {
         if let crate::center::Center::Server(id) = &self.center {
-            // The files are on the server; this Mac's git view would show the wrong worktree.
+            // The files are on the server; this computer's git view would show the wrong worktree.
             let folder = self.server.session(id).map(|s| s.session.worktree.display().to_string()).unwrap_or_default();
             return self
                 .side_frame(Side::Right)
-                .child(div().flex().items_center().h(theme::sz(38.)).px_3().border_b_1().border_color(theme::border()).child(ui::caps_label(format!("ON {}", self.server.name().to_uppercase()))))
+                .child(div().flex().items_center().h(theme::sz(38.)).px_3().border_b_1().border_color(theme::border()).child(crate::heads::label(format!("On {}", self.server.name()))))
                 .child(
                     div()
                         .p_4()
@@ -35,7 +35,7 @@ impl Workspace {
                         .text_color(theme::muted())
                         .child(div().text_color(theme::text()).child("This session's files are on the server."))
                         .child(div().font_family(theme::MONO_FONT).text_size(theme::sz(11.5)).child(folder))
-                        .child("Ask the agent for a diff or to commit and push; the Git panel for server worktrees comes with laptop ⇄ server sync."),
+                        .child("Ask the agent there to show what changed, or to commit and push it."),
                 )
                 .into_any_element();
         }

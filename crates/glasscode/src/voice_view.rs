@@ -953,7 +953,7 @@ impl Workspace {
                     .text_size(sz(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::card_soft_text())
-                    .child(shown.mode.word().to_uppercase()),
+                    .child(shown.mode.word()),
             )
             .child(
                 div()

@@ -691,7 +691,7 @@ impl Workspace {
                         .h(theme::sz(28.))
                         .px(theme::sz(6.))
                         .child(ui::dot(dot))
-                        .child(ui::caps_label(format!("ON {} · KEEPS RUNNING", name.to_uppercase())).flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis())
+                        .child(crate::heads::label(format!("On {name} · keeps running")).flex_1())
                         .child(sidebar::row_button(
                             SharedString::from("server-new"),
                             crate::icons::PLUS,

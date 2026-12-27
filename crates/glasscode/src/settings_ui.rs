@@ -299,7 +299,7 @@ cards! {
     BrowserReset in Browser, "": "Start over", "Quits the Glasscode Browser and forgets everything it knows: sign-ins, history, extensions.";
 
     Server in Server, "": "Server", "Your always-on machine: sessions there keep running, and the iPhone reaches them.";
-    Phones in Server, "": "Glasses", "The Glasscode app on your iPhone, with your Ray-Ban Display: it talks to the manager on this Mac, and on your server while the Mac sleeps, over Tailscale.";
+    Phones in Server, "": "Glasses", "The Glasscode app on your iPhone, with your Ray-Ban Display: it talks to the manager on this computer, and on your server while the computer sleeps, over Tailscale.";
     Voice in Server, "": "Reach from the glasses", "Your glasses reach this computer's device door over Tailscale, with the key you paired in Glasses above. Nothing else on your network can.";
 
     UpdateStatus in Updates, "": "Glasscode updates", "A release comes from Glasscode's GitHub releases and is installed only with the signature of the release key.";
@@ -1811,7 +1811,7 @@ impl Workspace {
                     1 => "1 session kept".to_string(),
                     n => format!("{n} sessions kept"),
                 };
-                format!("{name} is hidden — off the sidebar, the CLI and Glasscode ({kept}). Switch it back on here anytime.")
+                format!("{name} is hidden from the sidebar, the CLI and Glasscode ({kept}). Switch it back on here at any time.")
             } else {
                 format!("{name} is back in Glasscode.")
             },

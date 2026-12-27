@@ -2194,7 +2194,7 @@ impl Workspace {
         self.restart_session(&session.id, window, cx);
         self.show_toast(
             format!(
-                "Switched to {} · {} — same conversation.",
+                "Switched to {} · {}. It is the same conversation.",
                 session.agent.name(),
                 to.label
             ),

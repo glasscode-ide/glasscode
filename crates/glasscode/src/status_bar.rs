@@ -1096,17 +1096,8 @@ fn small(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-fn caps(text: impl Into<SharedString>) -> Div {
-    div()
-        .flex_1()
-        .min_w_0()
-        .overflow_hidden()
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .text_size(sz(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::card_soft_text())
-        .child(text.into())
+fn group_name(text: impl Into<SharedString>) -> Div {
+    crate::heads::label(text).flex_1()
 }
 
 fn mini(id: impl Into<ElementId>, label: &'static str) -> Stateful<Div> {
@@ -1888,7 +1879,7 @@ impl Workspace {
         for project in &resources.projects {
             rows.push(
                 group_row()
-                    .child(caps(project.name.to_uppercase()))
+                    .child(group_name(project.name.clone()))
                     .child(number(project.cpu.clone(), 48.))
                     .child(number(project.memory.clone(), 64.))
                     .child(no_button())
@@ -2122,7 +2113,7 @@ impl Workspace {
                             s.with_transformation(Transformation::rotate(percentage(0.75)))
                         }),
                     )
-                    .child(caps("OTHER PORTS"))
+                    .child(group_name("Other ports"))
                     .child(
                         div()
                             .flex_none()

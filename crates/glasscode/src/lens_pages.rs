@@ -123,11 +123,11 @@ impl Workspace {
             "pull-requests" => self.lens_prs(),
             "films" => Page::new("films", "films", "Films").eyebrow("Glasscode").body(&format!("Films are watched on the {}.", crate::platform::computer())),
             "usage" => self.lens_usage(),
-            "settings" => Page::new("settings", "settings", "Settings").eyebrow("Glasscode").body("Settings are changed on the Mac."),
+            "settings" => Page::new("settings", "settings", "Settings").eyebrow("Glasscode").body(&format!("Settings are changed on the {}.", crate::platform::computer())),
             "sessions" | "" => self.lens_sessions(),
             id => match self.state.session(id) {
                 Some(s) => self.lens_session(s, cx),
-                None => Page::new("sessions", id, "Not found").eyebrow("Glasscode").body("That place is not on this Mac now."),
+                None => Page::new("sessions", id, "Not found").eyebrow("Glasscode").body(&format!("That place is not on {} now.", crate::platform::this_computer())),
             },
         }
     }
@@ -298,7 +298,7 @@ impl Workspace {
             };
             return Page::new("pr", &place, &r.hit.title).eyebrow(format!("Review #{number} · {}", r.repo)).status(merge.0, merge.1).body(&format!("{} asks you to review it.", r.hit.author)).beside(&self.lens_ticket_places());
         }
-        Page::new("pr", &place, &format!("Pull request #{number}")).eyebrow("GitHub").body("Not on this Mac's list now.")
+        Page::new("pr", &place, &format!("Pull request #{number}")).eyebrow("GitHub").body(&format!("Not on {}'s list now.", crate::platform::this_computer()))
     }
 
     fn lens_usage(&self) -> Page {

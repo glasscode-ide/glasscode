@@ -572,7 +572,7 @@ impl Workspace {
     /// `text` of the policy with each project's name where it has the project's key.
     fn with_project_names(&self, text: &str) -> String {
         let named = self.control.project_keys.iter().filter_map(|(id, key)| Some((key.to_string(), self.state.project(id)?.name.clone())));
-        named.fold(text.to_string(), |text, (key, name)| text.replace(&key, &name))
+        named.fold(crate::platform::said_here(text), |text, (key, name)| text.replace(&key, &name))
     }
 
     /// Ctrl+Enter (Cmd+Enter) in a dialog, from any of its fields: its main button, where Enter

@@ -438,7 +438,7 @@ impl Workspace {
 /// this computer by its name (the core's sentence says "this Mac").
 fn level_words(level: Level) -> String {
     let words = level.describe();
-    let words = words.strip_prefix("the manager ").unwrap_or(words).replace("this Mac", crate::platform::this_computer());
+    let words = crate::platform::said_here(words.strip_prefix("the manager ").unwrap_or(words));
     format!("{}.", sentence_case(&words))
 }
 
@@ -463,7 +463,7 @@ fn extra(kind: &'static str, says: impl Into<SharedString>, note: impl Into<Shar
         .flex()
         .items_center()
         .gap(theme::sz(10.))
-        .child(div().flex_none().w(theme::sz(74.)).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::card_soft_text()).child(kind.to_uppercase()))
+        .child(div().flex_none().w(theme::sz(74.)).text_size(theme::sz(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::card_soft_text()).child(kind))
         .child(
             div()
                 .flex()

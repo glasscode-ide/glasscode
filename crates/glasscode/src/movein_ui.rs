@@ -845,7 +845,7 @@ fn render_study(form: &MoveIn, cx: &mut Context<Workspace>) -> AnyElement {
     let open = progress.open();
     match (open.first(), &form.answer) {
         (Some(question), Some(input)) => {
-            rows.push(div().pt_2().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(format!("{} ({})", question.text, question.project_name)).into_any_element());
+            rows.push(div().pt_2().text_size(theme::sz(13.)).text_color(theme::text_strong()).child(crate::platform::said_here(&format!("{} ({})", question.text, question.project_name))).into_any_element());
             let hint = match (&question.said, &question.ask) {
                 (Some(level), _) => format!("You said {level}: it changes once you confirm it in the preview. Answer again to choose another."),
                 (None, movein::Ask::Other) => format!("Your answer is kept as you write it, so make it a whole sentence. If you skip it: {}.", question.default),

@@ -309,8 +309,8 @@ fn compare(scene: &Scene, shown: &Shown) -> AnyElement {
         .flex_wrap()
         .items_start()
         .gap_3()
-        .child(side("BEFORE", &scene.before, shown.steps > 1 && shown.at == 0))
-        .child(side("AFTER", &scene.after, last))
+        .child(side("Before", &scene.before, shown.steps > 1 && shown.at == 0))
+        .child(side("After", &scene.after, last))
         .into_any_element()
 }
 

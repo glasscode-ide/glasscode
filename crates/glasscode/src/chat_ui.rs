@@ -543,7 +543,7 @@ impl Workspace {
                             c.set_text(message.clone(), cx);
                         }
                     });
-                    this.show_toast("Couldn't confirm that message sent — it's back in the box. Press send again.".to_string(), cx);
+                    this.show_toast("Glasscode could not confirm that the message was sent, so it is back in the box. Press send again.".to_string(), cx);
                 }
                 cx.notify();
             });

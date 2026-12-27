@@ -6,7 +6,7 @@
 //!
 //! The card is one calm surface (the owner, 2026-11-21): the agent's mark, what happened with
 //! its state as a small dot, the session's title on up to two lines, and the actions as a row of
-//! quiet words under it, with Dismiss as a cross in the corner. A request keeps Allow or Review
+//! quiet words under it, with Dismiss as a cross in the corner. A request keeps Approve or Review
 //! and Deny, and has no cross: it is answered, not put away.
 //!
 //! Debug builds: `GLASSCODE_DEBUG_NOTIFY=done|needs|approval|review|manager|ticket|film|long|all`
@@ -147,7 +147,7 @@ pub struct Popup {
     title: SharedString,
     body: SharedString,
     needs_you: bool,
-    /// An agent's request waiting for the person: Allow and Deny instead of Open.
+    /// An agent's request waiting for the person: Approve and Deny instead of Open.
     approval: Option<u64>,
     /// The request leaves the Mac or removes something: Review (on its card, with the full
     /// payload) instead of Allow (M21.2).
@@ -231,7 +231,7 @@ impl Popup {
     }
 }
 
-/// The action the notification is for ("Open", "Allow", "Review"): the strongest word of the
+/// The action the notification is for ("Open", "Approve", "Review"): the strongest word of the
 /// row, on a faint tint, not a filled block.
 fn main_action(id: &'static str, label: &'static str) -> gpui::Stateful<gpui::Div> {
     action_base(id, label).bg(theme::selected()).text_color(theme::text_strong()).font_weight(FontWeight::SEMIBOLD).hover(|s| s.bg(theme::border_strong()))
@@ -283,7 +283,7 @@ impl Render for Popup {
                 })))
             })
             .when(self.approval.is_some() && !self.review, |d| {
-                d.child(main_action("popup-allow", "Allow").ml(theme::sz(10.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(true, window, cx))))
+                d.child(main_action("popup-allow", "Approve").ml(theme::sz(10.)).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(true, window, cx))))
                     .child(action("popup-deny", "Deny").on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.decide(false, window, cx))))
             })
             .when(self.approval.is_some() && self.review, |d| {
@@ -367,7 +367,7 @@ impl Workspace {
         self.notify("manager", About::Manager(initials.into()), agent, title, body, true, None, true, cx);
     }
 
-    /// An agent asks to do something: Allow and Deny right in the notification; for what leaves the
+    /// An agent asks to do something: Approve and Deny right in the notification; for what leaves the
     /// Mac or removes something (`review`), Review, which opens its card.
     pub fn notify_approval(&mut self, id: u64, agent: AgentKind, title: String, body: String, review: bool, cx: &mut Context<Self>) {
         self.notify(&format!("approval:{id}"), About::Session, agent, title, body, true, Some((id, review)), false, cx);

@@ -368,6 +368,10 @@ pub enum Decision {
     Never { why: String },
 }
 
+/// How the reason of an ask starts when the person's own rules (Settings › Permissions) made it one:
+/// the card with it leads there.
+pub const ASKED_BY_SETTINGS: &str = "Your permission settings ask";
+
 impl Decision {
     pub fn rule(&self) -> Rule {
         match self {
@@ -799,7 +803,7 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     if ceiling == Rule::Never || base == Rule::Never {
         return Decision::never(match class {
             Class::Manager | Class::Automation => format!("{who} never {what}"),
-            _ => format!("Settings › Permissions never let {who} {what}"),
+            _ => format!("Your permission settings never let {who} {what} (Settings › Permissions)"),
         });
     }
     // An explicit ask: the project's list, then its conditions.
@@ -816,7 +820,7 @@ fn decide_place(class: Class, caller: &Caller, op: &Op, targets: &Targets, set: 
     let default_why = || match class {
         Class::Manager | Class::Automation => format!("{at} is {level}: {who} asks before it {what}"),
         Class::PersonSession if !place.own => format!("{at} is {level} and not this session's project: it asks before {who} can {what}"),
-        _ => format!("Settings › Permissions ask before {who} can {what}"),
+        _ => format!("{ASKED_BY_SETTINGS} before {who} can {what}"),
     };
     if base == Rule::Allow {
         return Decision::Allow;

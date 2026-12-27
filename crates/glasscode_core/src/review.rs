@@ -279,7 +279,7 @@ pub fn comment(review: &Review) -> String {
             out.push_str(&format!("- `{}`: {}\n", clip(&point.file, 120).replace('`', "'"), tame(&clip(&point.note, NOTE_CAP))));
         }
     }
-    out.push_str("\n---\n<sub>Local, automated overview from Glasscode — a comment, not an approval. Turn it off for this repository in Glasscode → Settings › Automation › Auto-review.</sub>");
+    out.push_str("\n---\n<sub>Local, automated overview from Glasscode: a comment, not an approval. Turn it off for this repository in Glasscode → Settings › Automation › Auto-review.</sub>");
     out
 }
 
