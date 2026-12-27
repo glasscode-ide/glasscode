@@ -1950,8 +1950,9 @@ impl Workspace {
             .gap(theme::sz(2.))
             .invisible()
             .group_hover(group.clone(), |s| s.visible())
-            // In a narrow page they lie over the end of the row, and the words keep its width.
-            .when(cards::actions_over(self.panels().centre), |d| d.absolute().top(theme::sz(4.)).right(theme::sz(4.)).p(theme::sz(2.)).rounded(theme::sz(10.)).border_1().border_color(theme::border()).bg(theme::dialog()))
+            // In a narrow page they lie over the end of the row's last line, which is short: a title
+            // keeps the width of the row and can be read under the pointer.
+            .when(cards::actions_over(self.panels().centre), |d| d.absolute().bottom(theme::sz(4.)).right(theme::sz(4.)).p(theme::sz(2.)).rounded(theme::sz(10.)).border_1().border_color(theme::border()).bg(theme::dialog()))
             .when(!done && !is_recurring, |row| {
                 row.child(
                     icon_button(format!("today-star-{index}"), if b.focus { icons::STAR_FILLED } else { icons::STAR }, if b.focus { crate::sidebar::attention() } else { theme::card_soft_text() })
