@@ -300,6 +300,8 @@ pub const INVENTORY: &[Capability] = &[
     op("Tree sidebar", "a session's row", "select_session", "session.open"),
     op("Tree sidebar", "rename a session", "open_rename", "session.rename"),
     op("Tree sidebar", "a worktree's menu: remove", "open_remove_worktrees", "worktree.remove"),
+    op("Tree sidebar", "a project's menu: open the main worktree, at the session there", "open_main_worktree", "session.open"),
+    op("Tree sidebar", "a project's menu: open the main worktree, with a new shell", "open_main_worktree", "session.new"),
     op("Tree sidebar", "clean up worktrees", "open_remove_worktrees", "worktree.clean"),
     op("Tree sidebar", "a worktree's menu: open in the editor", "open_in_editor", "worktree.open"),
     planned("Tree sidebar", "pin a session", "toggle_pin", "worktree.pin"),

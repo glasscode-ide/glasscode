@@ -36,6 +36,10 @@ becomes the text of the GitHub release.
   session did while you were away, and the Films page lists all of them. It needs Node.js 20.9 or
   newer; the first film fetches the rest. Tried on Windows only
   ([`docs/show-me-how.md`](docs/show-me-how.md)).
+- "Open main worktree" in a project's "…" menu opens the project's own folder: the session last
+  used there, or a shell when there is none, with its files beside it. The Files tab now opens the
+  folders git ignores too, finds ignored files such as `.env`, and shows the files of a project
+  without git (there the menu says "Open project folder").
 - `glasscode video make`, `list`, `open` and `check`, and the commands an agent makes a film with.
   A command that takes minutes, such as `video render` or `project import`, shows how far it is, and
   `--detach` answers at once with a number for `glasscode wait` and `glasscode cancel`.
