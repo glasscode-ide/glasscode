@@ -42,7 +42,7 @@ impl Workspace {
         let tab_shown = self.right_tab;
         let plain_folder = self.active_session().is_some_and(|s| !self.is_git_project(&s.project_id));
         let content: AnyElement = match tab_shown {
-            RightTab::PullRequest | RightTab::Checks | RightTab::Changes | RightTab::Files if plain_folder => self.render_no_git(cx),
+            RightTab::PullRequest | RightTab::Checks | RightTab::Changes if plain_folder => self.render_no_git(cx),
             RightTab::Checks => self.manager_mark_any("checks", div()
                 .id("checks-scroll")
                 .flex()

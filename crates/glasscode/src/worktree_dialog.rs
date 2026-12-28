@@ -11,13 +11,14 @@ use gpui::{
     prelude::*, relative,
 };
 use glasscode_core::git::{self, Worktree, WorktreeCheck};
+use glasscode_core::model::{AgentKind, Session};
 
 use crate::dialog_frame::MainAction;
 use crate::dialogs::Modal;
 use crate::icons;
 use crate::theme;
 use crate::ui;
-use crate::workspace::Workspace;
+use crate::workspace::{RightTab, Side, Workspace};
 
 /// The open ⋯ menu of a worktree row (`worktree: Some`) or a project header (`None`).
 pub struct RowMenu {
@@ -143,6 +144,13 @@ fn status_of(item: &RemoveItem) -> (String, gpui::Hsla) {
         return (format!("clean · {} not pushed", plural(check.branch_only_commits, "commit", "commits")), theme::modified());
     }
     ("clean".into(), theme::added())
+}
+
+/// Of a project's `sessions`, the one "Open main worktree" goes to: the one last opened in the
+/// main checkout, else its newest. One that makes a film is no place to work in.
+fn session_in_main<'a>(sessions: impl Iterator<Item = &'a Session>, root: &Path, last: Option<&str>) -> Option<String> {
+    let here: Vec<&Session> = sessions.filter(|s| s.film.is_none() && glasscode_core::switch::is_main_checkout(root, &s.worktree)).collect();
+    here.iter().find(|s| Some(s.id.as_str()) == last).or_else(|| here.iter().max_by_key(|s| s.created_at)).map(|s| s.id.clone())
 }
 
 fn with_form(ws: &mut Workspace, f: impl FnOnce(&mut RemoveForm)) {
@@ -273,6 +281,15 @@ impl Workspace {
                         }))
                         .into_any_element(),
                 );
+                let main_id = project_id.clone();
+                items.push(
+                    item("menu-project-main", if self.is_git_project(&project_id) { "Open main worktree" } else { "Open project folder" }.into(), false)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            this.row_menu = None;
+                            this.open_main_worktree(&main_id, window, cx);
+                        }))
+                        .into_any_element(),
+                );
                 if let Some(root) = root {
                     items.push(
                         item("menu-project-finder", format!("Show in {}", crate::platform::file_manager()), false)
@@ -321,6 +338,61 @@ impl Workspace {
         Some(deferred(anchored().position(menu.position).snap_to_window_with_margin(theme::sz(8.)).child(list)).with_priority(4).into_any_element())
     }
 
+    /// "Open main worktree" in a project's menu: the project's own folder, with everything in it
+    /// (also what git ignores, such as `.env`), and its files beside it. It goes to the session
+    /// there, or starts a shell when there is none. A project without git has only this folder.
+    pub(crate) fn open_main_worktree(&mut self, project_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.state.project(project_id).map(|p| p.root.clone()) else { return };
+        // As git lists it: the tree finds a worktree's sessions by this path.
+        let folder = self.worktrees.get(project_id).and_then(|list| list.iter().find(|w| w.is_main)).map(|w| w.path.clone()).unwrap_or_else(|| root.clone());
+        let last = self.last_in_worktree.get(&folder).map(String::as_str);
+        if let Some(id) = session_in_main(self.state.sessions.iter().filter(|s| s.project_id == project_id), &root, last) {
+            self.open_session(&id, window, cx);
+            self.show_files_beside();
+            return;
+        }
+        if !folder.is_dir() {
+            self.show_toast(format!("Folder {} no longer exists", folder.display()), cx);
+            return;
+        }
+        let git = self.is_git_project(project_id);
+        let spec = crate::commands::NewSpec {
+            project_id: project_id.to_string(),
+            agent: AgentKind::Shell,
+            account_id: None,
+            title: Some(if git { "Main worktree" } else { "Project folder" }.into()),
+            branch: None,
+            // Without git a session starts in the project's folder by itself, and has no branch.
+            worktree: git.then_some(folder),
+            from: None,
+            ticket: None,
+            pr: None,
+            review: None,
+            model: None,
+            mode: None,
+            message: None,
+            message_origin: None,
+            open: true,
+            on_server: false,
+            started_by: "You".into(),
+        };
+        let done = crate::control_ui::Responder::local(|ws: &mut Workspace, reply| match reply {
+            glasscode_core::control::Reply::Done { code: 0, .. } => ws.show_files_beside(),
+            glasscode_core::control::Reply::Done { text, .. } => ws.toast = Some((text.clone(), std::time::Instant::now())),
+            _ => {}
+        });
+        self.start_session(spec, done, window, cx);
+    }
+
+    /// The Files tab beside the session on screen. In a window too small for both it is only made
+    /// the panel's tab, as it would cover the session.
+    fn show_files_beside(&mut self) {
+        self.right_tab = RightTab::Files;
+        if !self.side_lies_over(Side::Right) {
+            self.show_side(Side::Right, true);
+        }
+    }
+
     /// Developer aid (GLASSCODE_DEBUG_OPEN=wt-…): step 0 opens, step 1 acts.
     pub fn debug_worktrees(&mut self, mode: &str, step: u8, window: &mut Window, cx: &mut Context<Self>) {
         let Some(project_id) = self.active_session().map(|s| s.project_id.clone()).or_else(|| self.state.projects.first().map(|p| p.id.clone())) else { return };
@@ -332,6 +404,7 @@ impl Workspace {
             .map(|w| w.path.clone());
         match (verb, step) {
             ("wt-menu", 0) => self.open_row_menu(project_id, path, gpui::point(theme::sz(250.), theme::sz(200.)), cx),
+            ("wt-main", 0) => self.open_main_worktree(&project_id, window, cx),
             ("wt-project-menu", 0) => self.open_row_menu(project_id, None, gpui::point(theme::sz(250.), theme::sz(130.)), cx),
             ("wt-remove" | "wt-remove-go", 0) => self.open_remove_worktrees(project_id, path, cx),
             ("wt-cleanup" | "wt-cleanup-go", 0) => self.open_remove_worktrees(project_id, None, cx),
@@ -900,6 +973,43 @@ mod tests {
         assert_eq!(one.label, "Remove 1 worktree");
         let unsaved = Some(WorktreeCheck { changed: 2, ..Default::default() });
         assert_eq!(remove_action(&form(false, vec![item(true, clean()), item(true, unsaved)])).label, "Remove 2 (1 with unsaved work)");
+    }
+
+    fn session(id: &str, worktree: &Path, created_at: u64) -> Session {
+        Session {
+            id: id.into(),
+            project_id: "p".into(),
+            worktree: worktree.to_path_buf(),
+            branch: "main".into(),
+            title: id.into(),
+            agent: AgentKind::Shell,
+            account_id: None,
+            agent_session_id: None,
+            transcript_path: None,
+            lineage: Vec::new(),
+            initial_prompt: None,
+            team_task: None,
+            review: None,
+            film: None,
+            model: None,
+            mode: None,
+            created_at,
+        }
+    }
+
+    #[test]
+    fn open_main_worktree_goes_to_the_session_there() {
+        let (root, other) = (Path::new("/code/app"), Path::new("/worktrees/app/one"));
+        let mut sessions = vec![session("old", root, 1), session("new", root, 3), session("elsewhere", other, 9)];
+        let pick = |sessions: &[Session], last: Option<&str>| session_in_main(sessions.iter(), root, last);
+        assert_eq!(pick(&sessions, None).as_deref(), Some("new"), "the newest in the main worktree");
+        assert_eq!(pick(&sessions, Some("old")).as_deref(), Some("old"), "the one last opened there");
+        assert_eq!(pick(&sessions, Some("closed")).as_deref(), Some("new"));
+        // None there, or only one that makes a film: a shell starts.
+        assert_eq!(pick(&sessions[2..], None), None);
+        sessions[1].film = serde_json::from_value(serde_json::json!({ "folder": "a-video", "subject": { "kind": "topic", "reference": "the cache" } })).ok();
+        assert!(sessions[1].film.is_some());
+        assert_eq!(pick(&sessions[1..], Some("new")), None);
     }
 
     #[test]

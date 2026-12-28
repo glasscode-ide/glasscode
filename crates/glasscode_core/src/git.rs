@@ -1330,6 +1330,35 @@ pub fn listed_files(dir: &Path) -> anyhow::Result<Vec<String>> {
     Ok(files)
 }
 
+/// The most files [`findable_files`] reads of a folder without git.
+const WALKED_FILES: usize = 20_000;
+
+/// The files "Find a file" looks in: what git tracks or would add, and the single files of
+/// `ignored` ([`ignored_paths`]; `.env`), but not what is in an ignored folder. A folder without
+/// git is read itself, without `node_modules`.
+pub fn findable_files(dir: &Path, ignored: &[String]) -> anyhow::Result<Vec<String>> {
+    let mut files = Vec::new();
+    if dir.join(".git").exists() {
+        files = listed_files(dir)?;
+        files.extend(ignored.iter().filter(|path| !path.ends_with('/')).cloned());
+    } else {
+        let mut folders = vec![String::new()];
+        while let Some(folder) = folders.pop().filter(|_| files.len() < WALKED_FILES) {
+            for entry in list_dir(dir, &folder).unwrap_or_default() {
+                let path = if folder.is_empty() { entry.name.clone() } else { format!("{folder}/{}", entry.name) };
+                if !entry.is_dir {
+                    files.push(path);
+                } else if entry.name != "node_modules" {
+                    folders.push(path);
+                }
+            }
+        }
+    }
+    files.sort();
+    files.dedup();
+    Ok(files)
+}
+
 // ----- a pull request a film is about (`video::start`) ----------------------------------------
 
 /// Whether `dir` is a worktree that Glasscode made for a pull request, to review it, to film it or
@@ -1464,6 +1493,23 @@ mod tree_tests {
         assert_eq!(top.iter().map(|e| (e.name.as_str(), e.is_dir)).collect::<Vec<_>>(), [("src", true), ("target", true), (".gitignore", false), ("notes.md", false)]);
         assert_eq!(ignored_paths(root).unwrap(), ["target/"]);
         assert_eq!(listed_files(root).unwrap(), [".gitignore", "notes.md", "src/main.rs"]);
+        // The filter finds an ignored file, not what is in an ignored folder; the tree lists both.
+        std::fs::write(root.join(".gitignore"), "target/\n.env\n").unwrap();
+        std::fs::write(root.join(".env"), "KEY=1\n").unwrap();
+        assert_eq!(findable_files(root, &ignored_paths(root).unwrap()).unwrap(), [".env", ".gitignore", "notes.md", "src/main.rs"]);
+        assert_eq!(list_dir(root, "target/debug").unwrap(), [DirEntry { name: "app".into(), is_dir: false }]);
+    }
+
+    #[test]
+    fn finds_the_files_of_a_folder_without_git() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("notes/old")).unwrap();
+        std::fs::create_dir_all(root.join("node_modules/left-pad")).unwrap();
+        for file in [".env", "plan.md", "notes/old/a.txt", "node_modules/left-pad/index.js"] {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        assert_eq!(findable_files(root, &[]).unwrap(), [".env", "notes/old/a.txt", "plan.md"]);
     }
 }
 

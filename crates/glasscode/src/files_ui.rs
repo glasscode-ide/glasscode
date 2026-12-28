@@ -1,10 +1,10 @@
 //! The Files tab: the session's worktree as a tree, like an editor's project panel. Folders
 //! open one at a time (each read when opened); names carry git's status (modified, added,
 //! deleted, conflicted, untracked), folders count the changes inside them, and what git
-//! ignores is dimmed and not listed. A filter finds any file, "Changed" shows only the changed
-//! ones, and the file the agent edited last is one click away. Clicking a file opens it in a tab
-//! of the centre (`file_view.rs`; its diff when it changed), which has Open in editor, Copy path
-//! and Mention in session; the row of the file in front is marked.
+//! ignores is dimmed. A filter finds any file (not those in an ignored folder), "Changed" shows
+//! only the changed ones, and the file the agent edited last is one click away. Clicking a file
+//! opens it in a tab of the centre (`file_view.rs`; its diff when it changed), which has Open in
+//! editor, Copy path and Mention in session; the row of the file in front is marked.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -38,7 +38,7 @@ pub struct FilesUi {
     dirs: HashMap<String, Vec<DirEntry>>,
     /// What git ignores (folders end with "/").
     ignored: Vec<String>,
-    /// Every file git tracks or would add, for the filter (read when the filter is used).
+    /// The files the filter looks in (`git::findable_files`), read when the filter is used.
     all_files: Option<Vec<String>>,
     loading_all: bool,
     refreshed: Option<Instant>,
@@ -78,6 +78,47 @@ impl FilesUi {
     /// Debug screenshots: start with only the changed files.
     pub fn debug_changed_only(&mut self) {
         self.changed_only = true;
+    }
+
+    /// The rows of `folder` and of the open folders in it. `gone`: the deleted files among `changes`.
+    fn walk(&self, folder: &str, depth: usize, changes: &HashMap<String, char>, gone: &[&str], rows: &mut Vec<Row>) {
+        let Some(list) = self.dirs.get(folder) else {
+            rows.push(Row { path: format!("{folder}/…"), name: String::new(), depth, is_dir: false, open: false, ignored: false, status: None, count: 0, worst: None, note: Some("Reading…") });
+            return;
+        };
+        let join = |name: &str| if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
+        let mut entries: Vec<DirEntry> = list.clone();
+        // Deleted files are gone from the disk; they still show, struck through.
+        for path in gone {
+            let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+            if parent == folder && !entries.iter().any(|e| e.name == name) {
+                entries.push(DirEntry { name: name.to_string(), is_dir: false });
+            }
+        }
+        git::sort_entries(&mut entries);
+        for entry in entries {
+            if rows.len() >= MAX_ROWS * 4 {
+                // Said once, by the folder it stopped in: an open node_modules can fill the tree.
+                if rows.last().is_none_or(|row| row.note.is_none()) {
+                    rows.push(Row { path: format!("{folder}/…more"), name: String::new(), depth, is_dir: false, open: false, ignored: false, status: None, count: 0, worst: None, note: Some("Too many files to list. Close a folder to see the rest.") });
+                }
+                return;
+            }
+            let path = join(&entry.name);
+            let ignored = git::is_ignored(&self.ignored, &path);
+            if entry.is_dir {
+                let open = self.open.contains(&path);
+                let prefix = format!("{path}/");
+                let inside: Vec<char> = changes.iter().filter(|(p, _)| p.starts_with(&prefix)).map(|(_, s)| *s).collect();
+                let worst = inside.iter().copied().min_by_key(|s| status_rank(*s));
+                rows.push(Row { path: path.clone(), name: entry.name.clone(), depth, is_dir: true, open, ignored, status: None, count: if open { 0 } else { inside.len() }, worst, note: None });
+                if open {
+                    self.walk(&path, depth + 1, changes, gone, rows);
+                }
+            } else {
+                rows.push(Row { status: changes.get(&path).copied(), path, name: entry.name, depth, is_dir: false, open: false, ignored, count: 0, worst: None, note: None });
+            }
+        }
     }
 
     fn query_text(&self, cx: &gpui::App) -> String {
@@ -312,10 +353,9 @@ impl Workspace {
             let ignored = git::ignored_paths(&root).unwrap_or_default();
             let dirs: Vec<(String, Vec<DirEntry>)> = folders
                 .into_iter()
-                .filter(|f| f.is_empty() || !git::is_ignored(&ignored, f))
                 .filter_map(|f| git::list_dir(&root, &f).ok().map(|list| (f, list)))
                 .collect();
-            let all = if with_all { git::listed_files(&root).ok() } else { None };
+            let all = if with_all { git::findable_files(&root, &ignored).ok() } else { None };
             let last_edit = transcript.and_then(|t| last_edited_file(&t, &root));
             (root, ignored, dirs, all, last_edit)
         });
@@ -335,7 +375,7 @@ impl Workspace {
                 // shown from Changes or Jump) stays open.
                 let read: HashSet<String> = dirs.iter().map(|(f, _)| f.clone()).collect();
                 let open = files.open.len();
-                files.open.retain(|f| !asked.contains(f) || read.contains(f) || git::is_ignored(&files.ignored, f));
+                files.open.retain(|f| !asked.contains(f) || read.contains(f));
                 changed |= files.open.len() != open;
                 for (folder, list) in dirs {
                     if files.dirs.get(&folder) != Some(&list) {
@@ -362,7 +402,8 @@ impl Workspace {
         }
         let Some(root) = self.gh.files.root.clone() else { return };
         self.gh.files.loading_all = true;
-        let task = cx.background_spawn(async move { git::listed_files(&root).unwrap_or_default() });
+        let ignored = self.gh.files.ignored.clone();
+        let task = cx.background_spawn(async move { git::findable_files(&root, &ignored).unwrap_or_default() });
         cx.spawn(async move |this, cx| {
             let all = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -379,7 +420,7 @@ impl Workspace {
         files.menu = None;
         if !files.open.remove(&path) {
             files.open.insert(path.clone());
-            if !files.dirs.contains_key(&path) && !git::is_ignored(&files.ignored, &path) {
+            if !files.dirs.contains_key(&path) {
                 if let Some(root) = files.root.clone() {
                     let folder = path.clone();
                     let task = cx.background_spawn(async move { git::list_dir(&root, &folder).ok() });
@@ -482,49 +523,9 @@ impl Workspace {
             return tree_rows(&paths, &changes);
         }
         let mut rows: Vec<Row> = Vec::new();
-        self.files_walk("", 0, &changes, &mut rows);
+        let gone: Vec<&str> = self.changes.iter().filter(|c| c.status == 'D').map(|c| c.path.as_str()).collect();
+        files.walk("", 0, &changes, &gone, &mut rows);
         rows
-    }
-
-    fn files_walk(&self, folder: &str, depth: usize, changes: &HashMap<String, char>, rows: &mut Vec<Row>) {
-        let files = &self.gh.files;
-        let Some(list) = files.dirs.get(folder) else {
-            rows.push(Row { path: format!("{folder}/…"), name: String::new(), depth, is_dir: false, open: false, ignored: false, status: None, count: 0, worst: None, note: Some("Reading…") });
-            return;
-        };
-        let join = |name: &str| if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") };
-        let mut entries: Vec<DirEntry> = list.clone();
-        // Deleted files are gone from the disk; they still show, struck through.
-        for change in self.changes.iter().filter(|c| c.status == 'D') {
-            let (parent, name) = change.path.rsplit_once('/').unwrap_or(("", change.path.as_str()));
-            if parent == folder && !entries.iter().any(|e| e.name == name) {
-                entries.push(DirEntry { name: name.to_string(), is_dir: false });
-            }
-        }
-        git::sort_entries(&mut entries);
-        for entry in entries {
-            if rows.len() >= MAX_ROWS * 4 {
-                return;
-            }
-            let path = join(&entry.name);
-            let ignored = git::is_ignored(&files.ignored, &path);
-            if entry.is_dir {
-                let open = files.open.contains(&path);
-                let prefix = format!("{path}/");
-                let inside: Vec<char> = changes.iter().filter(|(p, _)| p.starts_with(&prefix)).map(|(_, s)| *s).collect();
-                let worst = inside.iter().copied().min_by_key(|s| status_rank(*s));
-                rows.push(Row { path: path.clone(), name: entry.name.clone(), depth, is_dir: true, open, ignored, status: None, count: if open { 0 } else { inside.len() }, worst, note: None });
-                if open {
-                    if ignored {
-                        rows.push(Row { path: format!("{path}/…"), name: String::new(), depth: depth + 1, is_dir: false, open: false, ignored: true, status: None, count: 0, worst: None, note: Some("Ignored by git: not listed") });
-                    } else {
-                        self.files_walk(&path, depth + 1, changes, rows);
-                    }
-                }
-            } else {
-                rows.push(Row { status: changes.get(&path).copied(), path, name: entry.name, depth, is_dir: false, open: false, ignored, count: 0, worst: None, note: None });
-            }
-        }
     }
 
     fn files_row(&self, row: Row, editing: Option<&str>, front: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
@@ -681,7 +682,7 @@ impl Workspace {
             let n = rows.iter().filter(|r| !r.is_dir).count();
             Some(if files.all_files.is_none() { "Looking…".to_string() } else if n == 0 { format!("No file matches “{query}”") } else { format!("{n} file{} match", if n == 1 { "" } else { "s" }) })
         } else if files.changed_only {
-            Some(if changed == 0 { format!("Nothing changed on {}", session.branch) } else { format!("{changed} changed file{} on {}", if changed == 1 { "" } else { "s" }, session.branch) })
+            Some(if session.branch.is_empty() { "This folder has no git, so its changes are not known.".to_string() } else if changed == 0 { format!("Nothing changed on {}", session.branch) } else { format!("{changed} changed file{} on {}", if changed == 1 { "" } else { "s" }, session.branch) })
         } else {
             None
         };
@@ -845,6 +846,57 @@ mod tests {
             [(0, "apps", true), (1, "web", true), (2, "page.tsx", false), (0, "services", true), (1, "iam", true), (2, "src", true), (3, "mcp-oauth.ts", false), (2, "package.json", false), (0, "README.md", false)]
         );
         assert_eq!(rows.last().unwrap().status, Some('M'));
+    }
+
+    #[test]
+    fn the_tree_lists_what_git_ignores() {
+        let dir = std::env::temp_dir().join(format!("glasscode-files-tree-test-{}", std::process::id()));
+        let root = dir.as_path();
+        std::fs::create_dir_all(root.join("node_modules/left-pad")).unwrap();
+        for file in [".env", "main.rs", "node_modules/left-pad/index.js"] {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let open = |files: &mut FilesUi, folder: &str| {
+            files.open.insert(folder.to_string());
+            files.dirs.insert(folder.to_string(), git::list_dir(root, folder).unwrap());
+        };
+        let shown = |files: &FilesUi| -> Vec<(usize, String, bool)> {
+            let mut rows = Vec::new();
+            files.walk("", 0, &HashMap::new(), &[], &mut rows);
+            assert!(rows.iter().all(|r| r.note.is_none()));
+            rows.into_iter().map(|r| (r.depth, r.name, r.ignored)).collect()
+        };
+        let row = |depth: usize, name: &str, ignored: bool| (depth, name.to_string(), ignored);
+
+        // With git: what it ignores is there, dimmed, and an ignored folder opens like any other.
+        let mut files = FilesUi { ignored: vec![".env".into(), "node_modules/".into()], ..Default::default() };
+        open(&mut files, "");
+        assert_eq!(shown(&files), [row(0, "node_modules", true), row(0, ".env", true), row(0, "main.rs", false)]);
+        open(&mut files, "node_modules");
+        open(&mut files, "node_modules/left-pad");
+        assert_eq!(shown(&files)[..3], [row(0, "node_modules", true), row(1, "left-pad", true), row(2, "index.js", true)]);
+
+        // Without git nothing is known to be ignored: the same files, none dimmed.
+        let mut plain = FilesUi::default();
+        open(&mut plain, "");
+        assert_eq!(shown(&plain), [row(0, "node_modules", false), row(0, ".env", false), row(0, "main.rs", false)]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_folder_too_big_for_the_tree_says_so_once() {
+        let many = |n: usize| (0..n).map(|i| DirEntry { name: format!("f{i:06}"), is_dir: false }).collect::<Vec<_>>();
+        let mut files = FilesUi::default();
+        // Two open folders deep, so three levels stop at the cap.
+        files.dirs.insert(String::new(), [vec![DirEntry { name: "a".into(), is_dir: true }], many(5)].concat());
+        files.dirs.insert("a".into(), [vec![DirEntry { name: "b".into(), is_dir: true }], many(5)].concat());
+        files.dirs.insert("a/b".into(), many(MAX_ROWS * 4 + 10));
+        files.open.extend(["a".to_string(), "a/b".to_string()]);
+        let mut rows = Vec::new();
+        files.walk("", 0, &HashMap::new(), &[], &mut rows);
+        assert_eq!(rows.len(), MAX_ROWS * 4 + 1);
+        assert_eq!(rows.iter().filter(|r| r.note.is_some()).count(), 1);
+        assert!(rows.last().unwrap().note.unwrap().starts_with("Too many files"));
     }
 
     #[test]
