@@ -19,7 +19,7 @@ use glasscode_core::video::catch_up;
 use glasscode_core::video::digest::{Input, Link};
 use glasscode_core::video::films::Length;
 use glasscode_core::video::make::Unmade;
-use glasscode_core::video::start::{self, Asked, Left, Matter, Order, Pull, Reads, Ready, What, Wishes};
+use glasscode_core::video::start::{self, Asked, Left, Matter, Order, Pull, Reads, Ready, Talk, What, Wishes};
 use glasscode_core::video::voice::{Narrator, Reader};
 use glasscode_core::{activity, paths};
 use gpui::{AppContext as _, Context, Window};
@@ -74,6 +74,13 @@ impl Ask {
             _ => self.asker.as_ref(),
         };
         ws.state.session(id?).filter(|session| session.agent != AgentKind::Shell)
+    }
+
+    /// The session a topic was asked in, when there is a conversation here to read: a terminal has
+    /// none, one on the server has its file there, and that of another project is not about this one.
+    fn asked_in<'a>(&self, ws: &'a Workspace) -> Option<&'a Session> {
+        let session = ws.state.session(self.asker.as_ref()?)?;
+        (session.agent != AgentKind::Shell && session.film.is_none() && session.project_id == self.project && !ws.runs_elsewhere(&session.id)).then_some(session)
     }
 
     fn maker(&self, ws: &Workspace) -> Result<(AgentKind, Option<String>), Reply> {
@@ -198,17 +205,19 @@ pub(crate) fn start(ws: &mut Workspace, ask: Ask, r: Responder, window: &mut Win
 fn order(ws: &Workspace, ask: &Ask) -> Result<Order, Reply> {
     let project = ws.state.project(&ask.project).ok_or_else(|| failed("That project is gone."))?;
     let matter = match &ask.what {
-        What::Session(id) => {
-            let session = ws.state.session(id).ok_or_else(|| failed("That session is gone."))?;
-            let config_dir = session.account_id.as_deref().and_then(|id| ws.state.account(id)).map(|account| account.effective_dir());
-            let config_dir = config_dir.or_else(|| Some(paths::home().join(if session.agent == AgentKind::Codex { ".codex" } else { ".claude" })));
-            Matter::Session { input: Box::new(input(ws, session, ask.since_ms)), session: Box::new(session.clone()), config_dir }
-        }
+        What::Session(id) => Matter::Session(talk(ws, ws.state.session(id).ok_or_else(|| failed("That session is gone."))?, ask.since_ms)),
         What::PullRequest { number, .. } => Matter::PullRequest(*number),
-        What::Topic { worktree, .. } => Matter::Topic(worktree.clone()),
+        What::Topic { worktree, .. } => Matter::Topic { worktree: worktree.clone(), asked_in: ask.asked_in(ws).map(|session| talk(ws, session, None)) },
         What::Branch { worktree, .. } => Matter::Branch(worktree.clone()),
     };
     Ok(Order { root: paths::root(), env: (*ws.env).clone(), matter, request: ask.request.clone(), checkout: project.root.clone(), project_name: project.name.clone(), strangers: strangers(ws)? })
+}
+
+/// What the film session is to read of `session`.
+fn talk(ws: &Workspace, session: &Session, since_ms: Option<u64>) -> Talk {
+    let config_dir = session.account_id.as_deref().and_then(|id| ws.state.account(id)).map(|account| account.effective_dir());
+    let config_dir = config_dir.or_else(|| Some(paths::home().join(if session.agent == AgentKind::Codex { ".codex" } else { ".claude" })));
+    Talk { input: Box::new(input(ws, session, since_ms)), session: Box::new(session.clone()), config_dir }
 }
 
 /// What the app knows of a session, for its digest.

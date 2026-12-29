@@ -235,11 +235,12 @@ fn refusal(line: &Value) -> Failure {
 /// Whether a warning says that a script is too long, though it fits a film of `length` seconds. The
 /// engine says it of every script over 180 words ("length: 270 spoken words make about 180 seconds; a
 /// cartoon that long loses people. Aim for 90-100 words"), whatever its storyboard aims for, and an
-/// agent that listens cuts the explanation. `preview` compares with the storyboard's own length: a
-/// quarter over it is still right there, and here.
+/// agent that listens cuts the explanation. Its seconds are a guess at one and a half words for each,
+/// and a film that explains says two or more, so it is a quarter shorter than that. `preview` compares
+/// with the storyboard's own length: a quarter over it is still right there, and here.
 fn says_too_long(warning: &str, length: f64) -> bool {
     let after = warning.strip_prefix("length: ").and_then(|rest| rest.split_once(" spoken words make about "));
-    after.and_then(|(_, rest)| rest.split(' ').next()?.parse::<f64>().ok()).is_some_and(|seconds| seconds <= length * 1.25)
+    after.and_then(|(_, rest)| rest.split(' ').next()?.parse::<f64>().ok()).is_some_and(|seconds| seconds * 0.75 <= length * 1.25)
 }
 
 /// How far a render is, from a piece of its stderr (`12% `).
@@ -547,8 +548,10 @@ mod tests {
     fn a_script_is_too_long_only_for_the_length_its_storyboard_has() {
         // Word for word as the engine says it (`storyboard.mjs`, `lintStoryboard`).
         let says = |words: u32| format!("length: {words} spoken words make about {} seconds; a cartoon that long loses people. Aim for 90-100 words", (f64::from(words) / 15.).round() * 10.);
-        assert!(says_too_long(&says(270), 180.) && says_too_long(&says(450), 300.) && says_too_long(&says(200), 120.));
-        assert!(!says_too_long(&says(270), 60.) && !says_too_long(&says(700), 300.));
+        assert!(says_too_long(&says(360), 180.) && says_too_long(&says(600), 300.) && says_too_long(&says(200), 120.));
+        assert!(!says_too_long(&says(270), 60.) && !says_too_long(&says(800), 300.));
+        // A film that was made: 504 words, and 221 seconds for them. A length of 240 is right for it.
+        assert!(says_too_long(&says(504), 240.));
         for other in ["scenes[0]: 40 words in one line; split it", "length: is the length you are aiming for in seconds, 10..300"] {
             assert!(!says_too_long(other, 300.), "{other}");
         }

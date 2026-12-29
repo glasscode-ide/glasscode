@@ -15,7 +15,8 @@ code it says "general knowledge": then the film is what the agent knows, and not
 2. At the top of the box, pick what to explain: this session, its pull request, or a topic you
    type. The text can narrow a session or a pull request: "only the change in the checker". A topic
    can be about your code ("how the cache forgets") or about anything else ("the difference between
-   a support vector machine and logistic regression"). It can also say who the film is for.
+   a support vector machine and logistic regression"). It can also say who the film is for, and ask
+   for "a short film" or "a long one".
 3. Under the text, pick the length, the narrator and the voice, and which agent writes it when you
    have more than one.
 4. Press **Make film**.
@@ -44,17 +45,30 @@ back to the film you have stays above it.
   with "Make a new film" in its "…" menu.
 - **Jump.** Type "Show me how…". Words that match nothing else become a topic.
 - **The Films page.** "New film".
-- **In plain words.** Ask an agent in a session: "make a short video that explains what you just
+- **In plain words.** Ask an agent in a session: "make a video that explains what you just
   did". It runs `glasscode video make`. If you have other tools for videos, say "with Glasscode". A
   session that the manager or another program started cannot start a film, and says so.
 - **A terminal.** `glasscode video make` (below).
 
 ### How a film explains
 
-The agent plans the lesson before it writes a scene: one question, told as a story for someone who
-has never met the subject, with one metaphor and one example that go through the whole film. The
-jokes come after that. What it planned is in `lesson.md`, beside the storyboard, until the session's
-folder is cleaned.
+A film speaks to someone who knows what the product is for and does not read code, such as a manager.
+It is not for children, and not only for programmers. The agent plans the lesson before it writes a
+scene:
+
+- **One story, with one example.** Somebody wants something, and the film follows that through the
+  whole system. For a change it goes that way twice: how it went before, and how it goes now.
+- **Real names, each explained once.** The film says "Postgres", and then what that is, what it does
+  in the example, and why it was taken.
+- **For work that was done:** how it was before, what changed, why, and what it means for whom. Not a
+  tour of the diff.
+- **Nothing important is left out.** The agent lists all that matters first, and checks that the
+  story says it. What had no room, it names in its last message.
+- **A topic is explained with your work,** when the two belong together: the agent reads what went on
+  in the session you asked in, and takes the example from there.
+
+The jokes come after that. What it planned is in `lesson.md`, beside the storyboard, until the
+session's folder is cleaned.
 
 ### Lengths
 
@@ -66,9 +80,10 @@ folder is cleaned.
 | Long | 2 minutes |
 | Walkthrough | up to 5 minutes |
 
-A new film is as long as it needs, unless you pick another length or have one in Settings. With a
-length of your own the agent explains less, not faster. The length is what it aims at; a film is
-often a few seconds longer.
+A new film is as long as it needs, unless you pick another length or have one in Settings, or your
+text asks for a short film (about a minute) or a long one (up to five). With a length of your own
+the agent explains less, not faster. The length is what it aims at; a film is often a few seconds
+longer.
 
 **A film that needs more than five minutes** becomes two to four chapters, when it is as long as it
 needs or a walkthrough. Each chapter is
@@ -91,8 +106,8 @@ go on.
 ### Catch me up
 
 Open a session that you have not looked at for a day or more, and that finished turns since, and a
-strip says "5 turns since you were last here" and offers **Catch me up**. That makes a film of about a minute
-of only those turns. The tab has the same as "What I missed".
+strip says "5 turns since you were last here" and offers **Catch me up**. That makes a film of only
+those turns, as long as your settings say. The tab has the same as "What I missed".
 
 ## Voices and the Gemini key
 
@@ -178,8 +193,9 @@ ARM there is none to fetch, so install ffmpeg yourself there.
   and the film do not.
 - **With this computer's voice or none**, making the film sends nothing.
 - **The agent that writes it** is your Claude or Codex session. What it reads goes to its maker, as in
-  every session: for a film of a session that is a summary of your messages, the agent's replies and
-  the diff. Glasscode writes that summary without a model and takes out the secrets it recognises.
+  every session: for a film of a session, and for a topic you ask about in one, that is a summary of
+  your messages, the agent's replies and the diff. Glasscode writes that summary without a model and
+  takes out the secrets it recognises.
 - **A project that "stays on this computer"** never uses Gemini.
 - **First use** fetches the files above. Saving a key asks Google once whether it is good.
 
