@@ -28,13 +28,16 @@ becomes the text of the GitHub release.
 - Show me how: a narrated cartoon film that explains a session, a pull request or a topic, which
   can be your code or anything else. "Show me how…" in a session's "…" menu opens a tab where you
   pick what to explain, the length (as long as it needs, or 30 seconds to 5 minutes), the narrator
-  and the voice. An agent of yours, in a session of its own, first plans the lesson as a plain story
-  with one metaphor and one worked example, and then writes the storyboard. Glasscode draws and
-  records the film on your computer, with the computer's own voice or with Gemini's and a key of
-  yours. You can look at the storyboard before anything is recorded, and ask for changes. A button
-  on a pull request makes a film of it, or plays the one there is; "Catch me up" makes one of what a
-  session did while you were away, and the Films page lists all of them. It needs Node.js 20.9 or
-  newer; the first film fetches the rest. Tried on Windows only
+  and the voice. An agent of yours, in a session of its own, first plans the lesson for someone who
+  does not read code: one story with one example from start to end, every service and technical name
+  explained when it first comes up, and nothing important left out. Of a change it tells how it was
+  before, what is different, why, and what that means. A topic is explained with the work of the
+  session you ask in. Then the agent writes the storyboard, and Glasscode draws and records the film
+  on your computer, with the computer's own voice or with Gemini's and a key of yours. You can look
+  at the storyboard before anything is recorded, and ask for changes. A button on a pull request
+  makes a film of it, or plays the one there is; "Catch me up" makes one of what a session did while
+  you were away, and the Films page lists all of them. It needs Node.js 20.9 or newer; the first film
+  fetches the rest. Tried on Windows only
   ([`docs/show-me-how.md`](docs/show-me-how.md)).
 - "Open main worktree" in a project's "…" menu opens the project's own folder: the session last
   used there, or a shell when there is none, with its files beside it. The Files tab now opens the

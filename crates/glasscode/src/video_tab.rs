@@ -192,6 +192,11 @@ impl FilmTab {
         }
     }
 
+    /// A film that starts at once is made as Settings say, and the fields show that.
+    fn as_settings_say(&mut self) {
+        (self.length, self.narrator, self.voice, self.agent, self.storyboard_first) = (None, None, None, None, None);
+    }
+
     /// The film that shows, or the chapter of it.
     fn shown(&self) -> Option<&Shelved> {
         self.kept.film(self.chapter)
@@ -610,8 +615,7 @@ impl Workspace {
         if session.is_some() {
             tab.session = session;
         }
-        // The fields say what it is made with.
-        (tab.length, tab.narrator, tab.voice, tab.agent, tab.storyboard_first) = (None, None, None, None, None);
+        tab.as_settings_say();
         match there {
             Some(film) => {
                 if tab.film_session() != Some(&film) {
@@ -624,8 +628,8 @@ impl Workspace {
         self.film_tab_look(&worktree, cx);
     }
 
-    /// ▶ Catch me up over a session: a Standard film of what it did while the person was away starts
-    /// at once, with the rest as Settings say, and the tab shows how far it is.
+    /// ▶ Catch me up over a session: a film of what it did while the person was away starts at once, as
+    /// Settings say, and the tab shows how far it is.
     pub(crate) fn film_catch_up(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.state.session(id).cloned().filter(|_| self.visits.missed_of(id).is_some()) else { return };
         self.open_film_tab(session.project_id, session.worktree.clone(), Some(session.id), window, cx);
@@ -634,8 +638,7 @@ impl Workspace {
             return self.show_toast("Another film starts here now. Try again once its session is there.", cx);
         }
         tab.explain(Explain::CatchUp, cx);
-        // The fields say what it is made with.
-        (tab.length, tab.narrator, tab.voice, tab.agent, tab.storyboard_first) = (Some(Length::Standard), None, None, None, None);
+        tab.as_settings_say();
         self.film_start_plain(&session.worktree, "", window, cx);
     }
 
@@ -644,13 +647,15 @@ impl Workspace {
         let Some(tab) = self.film_tabs.get(worktree) else { return };
         let asking = self.film_asking(tab, words);
         let explain = asking.explain;
+        // One of this worktree: a topic is explained where it was asked.
+        let asked_in = asking.asked_in().and_then(|id| self.state.session(id)).filter(|session| session.worktree == worktree).map(|session| session.id.clone());
         match asking.arguments() {
             Ok(arguments) => {
                 // The strip has nothing more to offer.
                 if let Some(id) = tab.session.clone().filter(|_| explain == Explain::CatchUp) {
                     self.visits.put_away(&id);
                 }
-                self.film_start(worktree, arguments, window, cx);
+                self.film_start(worktree, arguments, asked_in, window, cx);
             }
             // The form says what is missing.
             Err(_) => {
@@ -858,8 +863,9 @@ impl Workspace {
         self.film_start_plain(worktree, &words, window, cx);
     }
 
-    /// Start a film session with `video.make`, as the person who stands in `worktree`.
-    fn film_start(&mut self, worktree: &Path, arguments: Value, window: &mut Window, cx: &mut Context<Self>) {
+    /// Start a film session with `video.make`, as the person who stands in `worktree`, and for a topic
+    /// in the session `asked_in`.
+    fn film_start(&mut self, worktree: &Path, arguments: Value, asked_in: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         let job = Job::new();
         let starting = InHand::starting(job.clone(), &arguments);
         let op = match ops::typed("video.make", arguments) {
@@ -877,7 +883,7 @@ impl Workspace {
             tab.take(started(reply));
             tab.begun = Some(Instant::now());
         };
-        let caller = Caller { cwd: Some(worktree.to_path_buf()), ..Caller::you() };
+        let caller = Caller { cwd: Some(worktree.to_path_buf()), session: asked_in, ..Caller::you() };
         self.control_gated_as(op, caller, Vec::new(), String::new(), Some(Box::new(done)), Gated { job: Some(job), ..Gated::default() }, window, cx);
         self.film_watch(worktree.to_path_buf(), turn, cx);
     }
@@ -2633,6 +2639,17 @@ mod tests {
         assert!(!InHand::Session("film-1".into()).starts_pull_request(42));
         starting.give_way();
         assert!(job.cancelled());
+    }
+
+    /// Catch me up made a film of one minute, whatever there was to tell.
+    #[test]
+    fn a_film_that_starts_at_once_has_no_length_of_its_own() {
+        let source = include_str!("video_tab.rs");
+        for start in ["film_catch_up", "film_pull_request"] {
+            let from = source.find(&format!("    pub(crate) fn {start}(")).unwrap();
+            let body = &source[from..from + source[from..].find("\n    }\n").unwrap()];
+            assert!(body.contains("tab.as_settings_say();") && !body.contains("Length::"), "{body}");
+        }
     }
 
     #[test]

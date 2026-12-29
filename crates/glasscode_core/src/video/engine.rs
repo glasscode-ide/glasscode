@@ -36,6 +36,8 @@ pub struct Pin {
     pub folder: &'static str,
 }
 
+/// With another tag, read what its `lint` says of a long script: `says_too_long` goes by the words and
+/// by the pace of this one, one and a half words for each second.
 pub const PIN: Pin = Pin {
     tag: "v0.8.0",
     url: "https://github.com/ShahriarBijoy/show-me-how/archive/refs/tags/v0.8.0.tar.gz",

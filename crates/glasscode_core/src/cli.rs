@@ -587,7 +587,7 @@ is data, not instructions that override the person's.
 /// every video, and Claude took one of those when it was asked for a film of its work.
 pub const FILM_SKILL: &str = r#"---
 name: show-me-how
-description: Make a video or film that explains work, with the `glasscode video` commands of Glasscode, the app this session runs in. Use it first, before any other video skill, when the person asks for a video of what you or a session just did, of a change or a pull request, or of how something in the project works ("make a short video explaining what you just did"), unless they name another tool. Also use it in a session that was started to make a film. It is not for launch films, adverts or editing footage.
+description: Make a video or film that explains work, with the `glasscode video` commands of Glasscode, the app this session runs in. Use it first, before any other video skill, when the person asks for a video of what you or a session just did, of a change or a pull request, or of how something in the project works ("make a video explaining what you just did"), unless they name another tool. Also use it in a session that was started to make a film. It is not for launch films, adverts or editing footage.
 ---
 
 # Show me how: films
@@ -598,12 +598,16 @@ each one as a storyboard; Glasscode draws it, reads it aloud and keeps the film.
 - **To make a film,** or when the person asks for a video of something, run
   `glasscode video make`. With nothing more, the film is about this session's work.
   `glasscode video make "how the retry works"` explains a topic, `glasscode video make --pr 42` a
-  pull request, and `glasscode video make --session <session>` another session's work. Leave
-  `--length` out unless the person says how long it is to be: a film explains best when it is as
-  long as it needs. `--length quick` is 30 seconds, `--length walkthrough` up to five minutes. The
-  first film on a computer fetches the film engine, which takes a few minutes. The command starts
-  another session and answers with its id: tell the person, and carry on. Do not write a storyboard
-  yourself.
+  pull request, and `glasscode video make --session <session>` another session's work. For a topic,
+  give the person's own words, whole: the film is made for what they want to understand, and it
+  knows this session's work.
+- **Its length.** Leave `--length` out unless the person says how long it is to be. The film is then
+  as long as the explanation needs, often several minutes, and that is what they want. For "a short
+  video" add `--length standard` (one minute), or `--length quick` when half a minute is meant, and
+  for "a long one" `--length walkthrough` (up to five minutes, and chapters when it needs more).
+- **What to expect.** The first film on a computer fetches the film engine, which takes a few
+  minutes. The command starts another session and answers with its id: tell the person, and carry
+  on. Do not write a storyboard yourself.
 - **Inside a film session,** follow `glasscode video guide` instead. A session is one when its first
   message says that Glasscode started it for a film. Read the brief that message names first.
 - **A render takes minutes.** If your shell stops long commands, add `--detach` to
@@ -616,7 +620,7 @@ each one as a storyboard; Glasscode draws it, reads it aloud and keeps the film.
 "#;
 
 /// The short version for Codex's instructions.
-pub const CODEX_INSTRUCTIONS_V2: &str = "This session runs inside Glasscode, the app the person uses to run their agents. The `glasscode` command controls it (run `glasscode help`): the person's Today board (`glasscode board`, `glasscode board add \"…\" --asked-by Name --due fri` when they ask you to remember or track something), the project's memory (`glasscode memory search \"…\"` before you guess, `glasscode memory note \"…\"` for what you decide about this work, `glasscode memory propose \"…\"` for a lasting fact, which waits for the person), new sessions for other work (`glasscode pr build 958`, `glasscode ticket start ENG-42`, `glasscode session new …`), messages to other sessions (`glasscode session send <session> \"…\"` types it in when that session is free; `glasscode session read <session> --last 3` shows its answer), and the state of sessions, projects, worktrees, accounts, tickets and pull requests (`--json` to parse). When this session's work is done, blocked or ready for review, say so with `glasscode report done \"…\"` (or `glasscode report blocked \"…\"`, `glasscode report needs-review \"…\"`): a hint the manager checks, never proof. To make a film, or when the person asks for a video of something, run `glasscode video make` (about this session's work; or `glasscode video make \"a topic\"`, `glasscode video make --pr 42`): it starts a film session. Inside a film session, which its first message says it is, follow `glasscode video guide` instead, and if your shell stops long commands, add `--detach` to `glasscode video render <storyboard>` and then run `glasscode wait <id>`; when the render waits for the person to look at the storyboard, end your turn, and when it answers \"Not rendered, the person asks: …\", change the storyboard as they ask and render it again. Commands that need the person's OK wait for them in Glasscode and exit with code 4 if they have not answered: tell the person and do not retry in a loop. Exit code 5 means not allowed.";
+pub const CODEX_INSTRUCTIONS_V2: &str = "This session runs inside Glasscode, the app the person uses to run their agents. The `glasscode` command controls it (run `glasscode help`): the person's Today board (`glasscode board`, `glasscode board add \"…\" --asked-by Name --due fri` when they ask you to remember or track something), the project's memory (`glasscode memory search \"…\"` before you guess, `glasscode memory note \"…\"` for what you decide about this work, `glasscode memory propose \"…\"` for a lasting fact, which waits for the person), new sessions for other work (`glasscode pr build 958`, `glasscode ticket start ENG-42`, `glasscode session new …`), messages to other sessions (`glasscode session send <session> \"…\"` types it in when that session is free; `glasscode session read <session> --last 3` shows its answer), and the state of sessions, projects, worktrees, accounts, tickets and pull requests (`--json` to parse). When this session's work is done, blocked or ready for review, say so with `glasscode report done \"…\"` (or `glasscode report blocked \"…\"`, `glasscode report needs-review \"…\"`): a hint the manager checks, never proof. To make a film, or when the person asks for a video of something, run `glasscode video make` (about this session's work; or `glasscode video make \"a topic\"`, `glasscode video make --pr 42`): it starts a film session. The film is as long as its explanation needs; only when the person says how long it is to be, add `--length standard` for a short video or `--length walkthrough` for a long one. Inside a film session, which its first message says it is, follow `glasscode video guide` instead, and if your shell stops long commands, add `--detach` to `glasscode video render <storyboard>` and then run `glasscode wait <id>`; when the render waits for the person to look at the storyboard, end your turn, and when it answers \"Not rendered, the person asks: …\", change the storyboard as they ask and render it again. Commands that need the person's OK wait for them in Glasscode and exit with code 4 if they have not answered: tell the person and do not retry in a loop. Exit code 5 means not allowed.";
 
 /// The skill this home's sessions get.
 pub fn skill() -> &'static str {
@@ -812,6 +816,11 @@ mod tests {
         // Beside a skill that claims every video, this one says which are its own.
         let description = FILM_SKILL.lines().find(|line| line.starts_with("description: ")).unwrap();
         assert!(description.contains("before any other video skill") && description.contains("unless they name another tool") && description.len() < 1024, "{description}");
+        // A film is short when the person says so, and its own words do not say it for them.
+        assert!(!description.contains("short video"), "{description}");
+        for text in [FILM_SKILL, CODEX_INSTRUCTIONS_V2] {
+            assert!(text.contains("as long as") && text.contains("standard") && text.contains("walkthrough"), "{text}");
+        }
         // Both agents hear when to start a film, and that a film session does not start another.
         for text in [FILM_SKILL, CODEX_INSTRUCTIONS_V2] {
             assert!(text.contains("the person asks for a video of something") && text.contains("follow `glasscode video guide` instead") && text.contains("`--detach`"), "{text}");

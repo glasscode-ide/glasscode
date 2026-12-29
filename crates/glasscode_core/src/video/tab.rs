@@ -103,7 +103,7 @@ pub struct Asking<'a> {
     pub storyboard_first: bool,
 }
 
-impl Asking<'_> {
+impl<'a> Asking<'a> {
     /// The arguments of `video.make`, or what is still to be said.
     pub fn arguments(&self) -> Result<Value, &'static str> {
         let words = self.words.trim();
@@ -128,6 +128,12 @@ impl Asking<'_> {
             arguments["voice"] = json!(voice.key());
         }
         Ok(arguments)
+    }
+
+    /// The session a topic is asked in, whose work may be what it is about (`start::Matter::Topic`).
+    /// The other films name what they are about.
+    pub fn asked_in(&self) -> Option<&'a str> {
+        self.session.filter(|_| self.explain == Explain::Topic)
     }
 }
 
@@ -578,6 +584,8 @@ mod tests {
         assert_eq!((pull.text("session"), pull.number("pr")), (None, Some(42)));
         let topic = of(asking(Explain::Topic, "how the cache works"));
         assert_eq!((topic.text("session"), topic.number("pr"), topic.text("topic")), (None, None, Some("how the cache works")));
+        // The session beside the tab is where a topic is asked, and not what the film is about.
+        assert_eq!([Explain::Topic, Explain::Session, Explain::CatchUp, Explain::Branch, Explain::PullRequest].map(|explain| asking(explain, "x").asked_in()), [Some("s-1"), None, None, None, None]);
         assert!([&session, &narrowed, &pull, &topic].iter().all(|op| op.text("since").is_none()));
         let missed = of(asking(Explain::CatchUp, ""));
         assert_eq!((missed.text("session"), missed.text("since"), missed.number("pr")), (Some("s-1"), Some("1798102800000"), None));
